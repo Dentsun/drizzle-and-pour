@@ -144,7 +144,7 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 
 ### Property tests
 
-`TestProperty_*` in `internal/service` use `pgregory.net/rapid`: each draws up to six waves of up to eight calls (valid, refused and invalid), runs a wave's calls concurrently and the waves one after another, against one database shared by the property's sequences (each under its own account and key prefix). 100 sequences per property on every push; `RAPID_SEQUENCES=1000` for the nightly run, and rapid's own `-rapid.checks`, `-rapid.seed` and `-rapid.v` flags work as usual. A tally fails a property whose generator stops reaching a call kind.
+`TestProperty_*` in `internal/service` use `pgregory.net/rapid`: each draws up to six waves of up to eight calls (valid, refused and invalid), runs a wave's calls concurrently and the waves one after another, against one database shared by the property's sequences (each under its own account and key prefix). 100 sequences per property on every push; the nightly contract is `make properties-nightly` (`RAPID_SEQUENCES=1000`, about 8 minutes, needs Docker, not run in CI by default), and rapid's own `-rapid.checks`, `-rapid.seed` and `-rapid.v` flags work as usual. A tally fails a property whose generator stops reaching a call kind.
 
 | Property | Asserts | INV |
 | --- | --- | --- |

@@ -120,3 +120,44 @@ func TestInvariantJob_RunTicksUntilCancelled(t *testing.T) {
 		t.Fatal("Run did not return after cancel")
 	}
 }
+
+// Shutdown cancels a check that is still reading. That is not a database fault and must not count as one.
+func TestInvariantJob_CancelledCheckIsNotAReadError(t *testing.T) {
+	d := ledgertest.New(t)
+	seed(t, d)
+	job := invariantjob.New(d.App, time.Minute)
+	ctx := context.Background()
+
+	// An exclusive lock as the owner holds the check's first read until the lock is released.
+	lock, err := d.Owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, `lock table transactions in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	tickCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { _, err := job.Tick(tickCtx); done <- err }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var blocked bool
+		err := d.Owner.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database())`).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the check never blocked on the lock")
+		}
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("a cancelled check returned no error")
+	}
+	if got := metric(job, "ledger_invariant_check_errors_total"); got != "0" {
+		t.Fatalf("ledger_invariant_check_errors_total = %s after a cancelled check, want 0", got)
+	}
+}

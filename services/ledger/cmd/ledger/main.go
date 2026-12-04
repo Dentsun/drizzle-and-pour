@@ -23,7 +23,10 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
 
-const healthPollInterval = 2 * time.Second
+const (
+	healthPollInterval   = 2 * time.Second
+	metricsShutdownGrace = 5 * time.Second // lets an in-flight scrape finish
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -84,7 +87,11 @@ func serveMetrics(ctx context.Context, addr string, h http.Handler) {
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
-		_ = srv.Close()
+		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), metricsShutdownGrace)
+		defer cancel()
+		if err := srv.Shutdown(grace); err != nil {
+			slog.Error("ledger metrics server shutdown", "addr", addr, "err", err)
+		}
 	}()
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("ledger metrics server stopped", "addr", addr, "err", err)

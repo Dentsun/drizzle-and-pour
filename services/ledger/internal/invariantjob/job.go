@@ -40,6 +40,9 @@ func (j *Job) ServeHTTP(w http.ResponseWriter, r *http.Request) { j.metrics.Serv
 func (j *Job) Tick(ctx context.Context) (replay.Report, error) {
 	report, err := replay.Check(ctx, j.pool)
 	if err != nil {
+		if ctx.Err() != nil {
+			return report, err // shutting down: a cancelled read is not a database fault
+		}
 		j.metrics.readFailed()
 		slog.Error("ledger invariant check could not read the database", "err", err)
 		return report, err

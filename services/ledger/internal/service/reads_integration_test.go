@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/replay"
 )
 
 // lastCommitted is the created_at of the newest transaction: the point in time a later as_of must separate.
@@ -292,5 +293,26 @@ func TestTrialBalance_AsOfListsAnAccountPostedToBeforeItsCreatedAt(t *testing.T)
 	}
 	if got := accountOf(t, tb, "customer:alice").PostedMinor; got != 500 {
 		t.Fatalf("alice = %d, want 500", got)
+	}
+}
+
+// A missing balances row is corruption that replay.Check names; a trial balance must not paper over it with a zero.
+func TestTrialBalance_SkipsAnAccountWithNoBalanceRowAndReplayFlagsIt(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	if _, err := e.db.Owner.Exec(ctxT(t), `delete from balances where account_id = (select id from accounts where code = 'customer:alice')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range e.trialBalance(t, nil).Accounts {
+		if a.AccountCode == "customer:alice" {
+			t.Fatal("the trial balance listed an account with no balances row")
+		}
+	}
+	r, err := replay.Check(ctxT(t), e.db.App)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Mismatches) != 1 || r.Mismatches[0].Check != replay.MissingBalance {
+		t.Fatalf("replay reported %v, want one %s", r.Mismatches, replay.MissingBalance)
 	}
 }

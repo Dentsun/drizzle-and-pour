@@ -141,6 +141,9 @@ func trialAccounts(ctx context.Context, q *db.Queries, as *timestamppb.Timestamp
 	if as == nil {
 		rows, err := q.ListAccountsWithBalances(ctx)
 		for _, r := range rows {
+			if !r.HasBalance {
+				continue // replay.Check reports it as missing_balance; the books are not summed over a made-up zero
+			}
 			out = append(out, trialAccount{r.Kind, balanceProto(r.ID, r.Code, r.Currency, r.PostedMinor, r.HeldMinor)})
 		}
 		return out, err
