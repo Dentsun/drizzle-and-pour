@@ -21,7 +21,7 @@ RACE ?=
 .PHONY: help tools lint test
 
 help:
-	@echo "targets: tools lint test up down demo gen test-int test-e2e test-chaos load"
+	@echo "targets: tools lint test up down connector demo gen test-int test-e2e test-chaos load"
 
 # buf, sqlc and goose need Go 1.26 or newer; go install downloads it unless GOTOOLCHAIN=local.
 tools:
