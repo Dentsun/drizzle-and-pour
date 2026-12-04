@@ -21,10 +21,8 @@ const (
 	pgCheckViolation  = "23514"
 	pgOutOfRange      = "22003"
 
-	constraintIdempotencyKey = "transactions_idempotency_key_key"
-	constraintReverses       = "transactions_reverses_key"
-	constraintReversesFK     = "transactions_reverses_fkey"
-	constraintAccountCode    = "accounts_code_key"
+	constraintReverses   = "transactions_reverses_key"
+	constraintReversesFK = "transactions_reverses_fkey"
 )
 
 // refusal returns a status error whose details carry the typed Reason.

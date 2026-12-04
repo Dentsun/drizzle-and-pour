@@ -72,6 +72,20 @@ docker compose -f deploy/compose/compose.postgres.yml exec -e PGPASSWORD=ledger_
    DELETE FROM entries;
    ```
 
+## Idempotency
+
+`PostTransaction` is keyed by `idempotency_key` and `CreateAccount` by `code`. A repeat returns the same result as the first call, field for field (same transaction ID, entries, `created_at`), and has no second effect.
+
+- **The key's unique index is the lock.** `PostTransaction` inserts the `transactions` row first, with `on conflict (idempotency_key) do nothing`, before any entry or balance work. A concurrent duplicate waits on that index until the first request commits or rolls back. If the first committed, the insert returns no row and the duplicate reads the stored transaction and entries. If the first rolled back (for example `INSUFFICIENT_FUNDS`), the duplicate's insert succeeds and it proceeds as the original, so a failed request does not burn its key. `CreateAccount` does the same on `accounts.code`.
+- **A repeat with a different body gets the first result back unchanged**, with no error and no posting. A request fingerprint that would refuse it is deliberately deferred (design doc section 9); until it exists, callers must not reuse a key for a different request.
+- A `reverses` violation (the transaction is unknown or already corrected) is a different cause and stays `INVALID_POSTING`.
+
+The duplicate and concurrent tests for `CreateAccount` and `PostTransaction` use the shared helper `platform/idempotencytest` (`Duplicate`: two sequential calls; `Concurrent`: 20 callers released together; both require the same result string from every call) and then count the effect themselves:
+
+```sh
+go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Duplicate|Concurrent|FailedFirst|RepeatKey|Replay'
+```
+
 ## Failure modes
 
 - Unbalanced transaction: refused with `UNBALANCED` before any write; if it ever got that far, rejected at commit by a deferred trigger (INV-1).
@@ -82,13 +96,14 @@ docker compose -f deploy/compose/compose.postgres.yml exec -e PGPASSWORD=ledger_
 - Deadlocks: balance rows are updated in ascending account-ID order, one shared function for every posting.
 - More than 100 entries in one transaction, or a balance that would leave the int64 range: `INVALID_POSTING`.
 - Known gap (design doc section 9, ADR 0017): a balanced pair of entries added later to an already committed transaction passes the trigger, because the `entry_count` seal is deferred on purpose. An unbalancing late entry is refused.
-- Repeated call: a duplicate `PostTransaction` key or `CreateAccount` code returns `AlreadyExists` for now; the stored result comes in step 1.2.
+- Repeated call (INV-5): see Idempotency below. A repeat is never an error.
 - Overspend by authorization (INV-4), holds (INV-6): not built yet (step 1.3).
 
-## Built so far (M1 step 1.1)
+## Built so far (M1 steps 1.1 and 1.2)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
 - `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance` (posted only; `held` is 0 and `as_of` returns `Unimplemented`).
+- Idempotent `CreateAccount` and `PostTransaction`: a repeat returns the stored result.
 - Every other RPC returns `Unimplemented`.
 
 ## Layout

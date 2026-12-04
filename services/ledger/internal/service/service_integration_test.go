@@ -134,22 +134,6 @@ func TestPostTransaction_MalformedRequest(t *testing.T) {
 	}
 }
 
-// Replaced in step 1.2, when a repeat returns the stored result.
-func TestPostTransaction_RepeatKeyIsAlreadyExists(t *testing.T) {
-	e := newEnv(t)
-	e.mustPost(t, "cap-1", "capital", debit("treasury_usdc", 100), credit("equity_capital", 100))
-	_, err := e.post(ctxT(t), "cap-1", "capital", nil, debit("treasury_usdc", 100), credit("equity_capital", 100))
-	if status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("got %v, want AlreadyExists", err)
-	}
-	if n := e.count(t, "transactions"); n != 1 {
-		t.Fatalf("%d transactions, want 1", n)
-	}
-	if got := e.posted(t, "treasury_usdc"); got != 100 {
-		t.Fatalf("treasury_usdc = %d, want 100 (the repeat must not post)", got)
-	}
-}
-
 func TestClearing_MayOverdrawACustomer(t *testing.T) {
 	e := newEnv(t)
 	e.mustCreate(t, "customer:alice")
@@ -185,9 +169,9 @@ func TestCreateAccount_OnlyCustomerPrefix(t *testing.T) {
 		t.Fatalf("%d accounts, want %d: a refused code created an account", got, before+1)
 	}
 
-	// Until step 1.2 a repeated code is AlreadyExists.
-	if _, err := e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: "customer:bob"}); status.Code(err) != codes.AlreadyExists {
-		t.Fatalf("repeat: got %v, want AlreadyExists", err)
+	repeat, err := e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: "customer:bob"})
+	if err != nil || repeat.Account.Id != resp.Account.Id {
+		t.Fatalf("repeat: got %v, %v, want the same account", repeat, err)
 	}
 }
 

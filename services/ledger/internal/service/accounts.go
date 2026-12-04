@@ -16,7 +16,8 @@ import (
 
 // CreateAccount creates a customer account and its balance row. Any other code, including a system code
 // or an unknown prefix, is refused with REASON_INVALID_POSTING: there is no closer Reason, and a typo must
-// never create a phantom system account. A repeated code returns AlreadyExists until step 1.2 returns the stored account.
+// never create a phantom system account. The code is the idempotency key (INV-5): a repeat returns the
+// existing account and creates no second balance row.
 func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
 	if !posting.IsCustomerCode(req.GetCode()) {
 		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
@@ -26,8 +27,10 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 	err := l.inTx(ctx, "create account", func(q *db.Queries) error {
 		var err error
 		account, err = q.CreateAccount(ctx, db.CreateAccountParams{Code: req.GetCode(), Kind: posting.KindLiability})
-		if violates(err, pgUniqueViolation, constraintAccountCode) {
-			return status.Errorf(codes.AlreadyExists, "account %s already exists", req.GetCode())
+		if errors.Is(err, pgx.ErrNoRows) {
+			existing, err := q.GetAccountByCode(ctx, req.GetCode())
+			account = db.CreateAccountRow(existing)
+			return err
 		}
 		if err != nil {
 			return err
