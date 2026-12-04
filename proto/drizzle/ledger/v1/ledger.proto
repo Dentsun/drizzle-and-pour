@@ -227,7 +227,9 @@ message GetBalanceRequest {
     string account_id = 1;
     string account_code = 2;
   }
-  // Posted balance rebuilt from entries of transactions created at or before this instant; held is 0.
+  // Posted balance rebuilt from entries of transactions created at or before this instant; held is 0 and
+  // available equals posted, because holds keep no history. An instant later than the database clock is refused
+  // with INVALID_ARGUMENT. Absent: the stored balance now, with held.
   google.protobuf.Timestamp as_of = 3;
 }
 
@@ -272,6 +274,7 @@ message ListHoldsResponse {
 }
 
 message TrialBalanceRequest {
+  // Same as GetBalance.as_of for every account. Absent: the stored balances now, with held.
   google.protobuf.Timestamp as_of = 1;
 }
 

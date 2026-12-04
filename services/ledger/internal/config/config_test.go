@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestLoadDefaults(t *testing.T) {
 	for _, k := range []string{"LEDGER_ADDR", "LEDGER_PG_USER", "LEDGER_PG_PASSWORD", "LEDGER_PG_DATABASE", "PG_HOST", "PG_PORT"} {
@@ -54,5 +57,32 @@ func TestLoadRejectsBadPort(t *testing.T) {
 	t.Setenv("DRIZZLE_PG_PORT", "nope")
 	if _, err := Load(); err == nil {
 		t.Fatal("want error")
+	}
+}
+
+func TestLoadInvariantJobSettings(t *testing.T) {
+	t.Setenv("DRIZZLE_LEDGER_INVARIANT_INTERVAL", "")
+	t.Setenv("DRIZZLE_LEDGER_METRICS_ADDR", "")
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.InvariantInterval != time.Minute || got.MetricsAddr != ":9102" {
+		t.Fatalf("defaults: interval %s, metrics %s", got.InvariantInterval, got.MetricsAddr)
+	}
+
+	t.Setenv("DRIZZLE_LEDGER_INVARIANT_INTERVAL", "5s")
+	t.Setenv("DRIZZLE_LEDGER_METRICS_ADDR", "127.0.0.1:19102")
+	if got, err = Load(); err != nil || got.InvariantInterval != 5*time.Second || got.MetricsAddr != "127.0.0.1:19102" {
+		t.Fatalf("overrides: %+v, %v", got, err)
+	}
+}
+
+func TestLoadRejectsBadInvariantInterval(t *testing.T) {
+	for _, v := range []string{"soon", "0s", "-1m", "60"} {
+		t.Setenv("DRIZZLE_LEDGER_INVARIANT_INTERVAL", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("interval %q: want error", v)
+		}
 	}
 }

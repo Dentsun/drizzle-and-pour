@@ -8,11 +8,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
@@ -337,22 +335,6 @@ func TestGetBalance_AccountLookup(t *testing.T) {
 	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND)
 	if _, err = e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("no account set: got %v", err)
-	}
-}
-
-func TestUnbuiltRPCsAreUnimplemented(t *testing.T) {
-	e := newEnv(t)
-	ctx := ctxT(t)
-	asOf := &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "suspense"}, AsOf: timestamppb.New(time.Unix(1, 0))}
-	calls := map[string]error{}
-	_, calls["GetBalance as_of"] = e.client.GetBalance(ctx, asOf)
-	_, calls["ListTransactions"] = e.client.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{})
-	_, calls["ListHolds"] = e.client.ListHolds(ctx, &ledgerv1.ListHoldsRequest{})
-	_, calls["TrialBalance"] = e.client.TrialBalance(ctx, &ledgerv1.TrialBalanceRequest{})
-	for name, err := range calls {
-		if status.Code(err) != codes.Unimplemented {
-			t.Errorf("%s: got %v, want Unimplemented", name, err)
-		}
 	}
 }
 

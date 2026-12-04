@@ -85,6 +85,13 @@ func setup(ctx context.Context, ctr *tcpostgres.PostgresContainer) error {
 	return err
 }
 
+// TB is the part of testing.TB the assertions use, so a property-test runner can pass its own T.
+type TB interface {
+	Helper()
+	Errorf(format string, args ...any)
+	Fatal(args ...any)
+}
+
 // DB is one test database. Owner is the superuser that ran the migrations; App connects as ledger_app,
 // the role the service uses. Both pools close with the test.
 type DB struct {
@@ -193,7 +200,7 @@ func (d *DB) TrialBalance(ctx context.Context) (debitNormal, creditNormal int64,
 // AssertHeldMatchesActiveHolds fails the test unless, for every account, balances.held_minor equals the sum of
 // its active holds' held_minor (INV-4 and INV-6 bookkeeping), and no hold that left active still holds funds.
 // It reads committed rows on its own connection, so call it after the calls under test have returned.
-func (d *DB) AssertHeldMatchesActiveHolds(t testing.TB) {
+func (d *DB) AssertHeldMatchesActiveHolds(t TB) {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := d.Owner.Query(ctx, `

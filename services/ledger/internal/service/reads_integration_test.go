@@ -1,0 +1,272 @@
+//go:build integration
+
+package service_test
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+)
+
+// lastCommitted is the created_at of the newest transaction: the point in time a later as_of must separate.
+func (e *env) lastCommitted(t *testing.T) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := e.db.Owner.QueryRow(ctxT(t), `select max(created_at) from transactions`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func (e *env) trialBalance(t *testing.T, asOf *timestamppb.Timestamp) *ledgerv1.TrialBalanceResponse {
+	t.Helper()
+	resp, err := e.client.TrialBalance(ctxT(t), &ledgerv1.TrialBalanceRequest{AsOf: asOf})
+	if err != nil {
+		t.Fatalf("trial balance: %v", err)
+	}
+	return resp
+}
+
+func TestTrialBalance_AsOfIgnoresLaterPostings(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	e.mustPost(t, "cap-1", "capital", debit("treasury_usdc", 1000), credit("equity_capital", 1000))
+	e.mustPost(t, "dep-1", "deposit_usdc", debit("deposit_usdc", 500), credit("customer:alice", 500))
+	cut := timestamppb.New(e.lastCommitted(t))
+	time.Sleep(20 * time.Millisecond)
+	e.mustPost(t, "dep-2", "deposit_usdc", debit("deposit_usdc", 300), credit("customer:alice", 300))
+
+	then := e.trialBalance(t, cut)
+	if !then.Balanced || then.DebitNormalMinor != 1500 || then.CreditNormalMinor != 1500 {
+		t.Fatalf("as of the cut: balanced=%v debit-normal %d credit-normal %d, want 1500 each", then.Balanced, then.DebitNormalMinor, then.CreditNormalMinor)
+	}
+	alice := accountOf(t, then, "customer:alice")
+	if alice.PostedMinor != 500 || alice.HeldMinor != 0 || alice.AvailableMinor != 500 {
+		t.Fatalf("alice as of the cut: %v, want posted 500", alice)
+	}
+
+	now := e.trialBalance(t, nil)
+	if !now.Balanced || now.DebitNormalMinor != 1800 || now.CreditNormalMinor != 1800 {
+		t.Fatalf("now: balanced=%v debit-normal %d credit-normal %d, want 1800 each", now.Balanced, now.DebitNormalMinor, now.CreditNormalMinor)
+	}
+	if got := accountOf(t, now, "customer:alice").PostedMinor; got != 800 {
+		t.Fatalf("alice now = %d, want 800", got)
+	}
+
+	before := e.trialBalance(t, timestamppb.New(time.Unix(1, 0)))
+	if !before.Balanced || before.DebitNormalMinor != 0 || len(before.Accounts) != 0 {
+		t.Fatalf("before the ledger existed: %v, want no accounts and zero totals", before)
+	}
+}
+
+func TestTrialBalance_FutureAsOfIsRefused(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.client.TrialBalance(ctxT(t), &ledgerv1.TrialBalanceRequest{AsOf: timestamppb.New(time.Now().Add(time.Hour))})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("got %v, want InvalidArgument", err)
+	}
+	_, err = e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{
+		Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "suspense"}, AsOf: timestamppb.New(time.Now().Add(time.Hour)),
+	})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("GetBalance: got %v, want InvalidArgument", err)
+	}
+}
+
+func TestTrialBalance_CurrentCarriesHeld(t *testing.T) {
+	e := newEnv(t)
+	id := e.customer(t, "alice", 1000)
+	e.mustPlace(t, "p1", id, "L1", 400)
+
+	alice := accountOf(t, e.trialBalance(t, nil), "customer:alice")
+	if alice.PostedMinor != 1000 || alice.HeldMinor != 400 || alice.AvailableMinor != 600 {
+		t.Fatalf("alice = %v, want posted 1000 held 400 available 600", alice)
+	}
+}
+
+func accountOf(t *testing.T, tb *ledgerv1.TrialBalanceResponse, code string) *ledgerv1.Balance {
+	t.Helper()
+	for _, a := range tb.Accounts {
+		if a.AccountCode == code {
+			return a
+		}
+	}
+	t.Fatalf("no %s in the trial balance", code)
+	return nil
+}
+
+func TestGetBalance_AsOfRebuildsPostedFromEntries(t *testing.T) {
+	e := newEnv(t)
+	id := e.customer(t, "alice", 500)
+	cut := timestamppb.New(e.lastCommitted(t))
+	time.Sleep(20 * time.Millisecond)
+	e.mustPost(t, "dep-2", "deposit_usdc", debit("deposit_usdc", 300), credit("customer:alice", 300))
+	e.mustPlace(t, "p1", id, "L1", 200)
+
+	for _, account := range []*ledgerv1.GetBalanceRequest{
+		{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "customer:alice"}, AsOf: cut},
+		{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: id}, AsOf: cut},
+	} {
+		resp, err := e.client.GetBalance(ctxT(t), account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := resp.Balance
+		if b.AccountId != id || b.AccountCode != "customer:alice" || b.PostedMinor != 500 || b.HeldMinor != 0 || b.AvailableMinor != 500 {
+			t.Fatalf("as of the cut: %v, want posted 500, held 0, available 500", b)
+		}
+	}
+	if b := e.balance(t, "customer:alice"); b.PostedMinor != 800 || b.HeldMinor != 200 {
+		t.Fatalf("now: %v, want posted 800 held 200", b)
+	}
+	_, err := e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{
+		Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "customer:nobody"}, AsOf: cut,
+	})
+	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND)
+}
+
+// drain pages through a list RPC and returns the IDs in the order served.
+func drain(t *testing.T, limit int32, page func(limit int32, token string) (ids []string, next string, err error)) []string {
+	t.Helper()
+	var all []string
+	token := ""
+	for range 10_000 {
+		ids, next, err := page(limit, token)
+		if err != nil {
+			t.Fatalf("page after %q: %v", token, err)
+		}
+		all = append(all, ids...)
+		if next == "" {
+			return all
+		}
+		token = next
+	}
+	t.Fatal("paging did not end")
+	return nil
+}
+
+// requireStablePaging checks the keyset contract: ascending order, no repeat, and every row committed before the
+// first page was read is served exactly once, however many rows arrive while paging.
+func requireStablePaging(t *testing.T, existing, served []string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for i, id := range served {
+		if seen[id] {
+			t.Fatalf("%s served twice", id)
+		}
+		seen[id] = true
+		if i > 0 && served[i-1] >= id {
+			t.Fatalf("page order broke: %s after %s", id, served[i-1])
+		}
+	}
+	for _, id := range existing {
+		if !seen[id] {
+			t.Fatalf("%s existed before paging started and was skipped", id)
+		}
+	}
+}
+
+// insertWhile runs insert on several goroutines until stop closes, so rows keep arriving while a test pages.
+func insertWhile(stop <-chan struct{}, workers int, insert func(worker, n int)) *sync.WaitGroup {
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+					insert(w, n)
+				}
+			}
+		}()
+	}
+	return &wg
+}
+
+func TestListTransactions_KeysetPagingStable(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	var existing []string
+	for i := range 25 {
+		existing = append(existing, e.mustPost(t, fmt.Sprintf("seed-%d", i), "deposit_usdc", debit("deposit_usdc", 10), credit("customer:alice", 10)).Id)
+	}
+	stop := make(chan struct{})
+	writers := insertWhile(stop, 3, func(w, n int) {
+		_, _ = e.post(context.Background(), fmt.Sprintf("live-%d-%d", w, n), "deposit_usdc", nil, debit("deposit_usdc", 1), credit("customer:alice", 1))
+	})
+
+	served := drain(t, 4, func(limit int32, token string) ([]string, string, error) {
+		resp, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{Limit: limit, PageToken: token})
+		var ids []string
+		for _, tx := range resp.GetTransactions() {
+			ids = append(ids, tx.Id)
+			if len(tx.Entries) != 2 {
+				t.Errorf("transaction %s lists %d entries, want 2", tx.Id, len(tx.Entries))
+			}
+		}
+		return ids, resp.GetNextPageToken(), err
+	})
+	close(stop)
+	writers.Wait()
+	requireStablePaging(t, existing, served)
+}
+
+func TestListTransactions_PageSizeAndToken(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	for i := range 3 {
+		e.mustPost(t, fmt.Sprintf("p-%d", i), "deposit_usdc", debit("deposit_usdc", 10), credit("customer:alice", 10))
+	}
+	first, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{Limit: 3})
+	if err != nil || len(first.Transactions) != 3 || first.NextPageToken != "" {
+		t.Fatalf("a page that holds everything: %d rows, token %q, %v; want 3 rows and no token", len(first.GetTransactions()), first.GetNextPageToken(), err)
+	}
+	_, err = e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{PageToken: "not-a-token"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("bad token: got %v, want InvalidArgument", err)
+	}
+	_, err = e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{Limit: -1})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("negative limit: got %v, want InvalidArgument", err)
+	}
+	all, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{Limit: 100_000})
+	if err != nil || len(all.Transactions) != 3 {
+		t.Fatalf("a limit above the maximum is clamped, not refused: %v, %v", all, err)
+	}
+}
+
+func TestListHolds_KeysetPagingStable(t *testing.T) {
+	e := newEnv(t)
+	id := e.customer(t, "alice", 1_000_000)
+	var existing []string
+	for i := range 15 {
+		existing = append(existing, e.mustPlace(t, fmt.Sprintf("seed-%d", i), id, fmt.Sprintf("seed-L%d", i), 10).Id)
+	}
+	stop := make(chan struct{})
+	writers := insertWhile(stop, 3, func(w, n int) {
+		_, _ = e.place(context.Background(), fmt.Sprintf("live-%d-%d", w, n), id, fmt.Sprintf("live-L%d-%d", w, n), 1)
+	})
+
+	served := drain(t, 4, func(limit int32, token string) ([]string, string, error) {
+		resp, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{Limit: limit, PageToken: token})
+		var ids []string
+		for _, h := range resp.GetHolds() {
+			ids = append(ids, h.Id)
+		}
+		return ids, resp.GetNextPageToken(), err
+	})
+	close(stop)
+	writers.Wait()
+	requireStablePaging(t, existing, served)
+}

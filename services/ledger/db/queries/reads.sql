@@ -1,0 +1,37 @@
+-- name: IsFuture :one
+-- The database clock decides what "future" means: the ledger has no clock of its own.
+select @at::timestamptz > now() as future;
+
+-- name: ListAccountsWithBalances :many
+-- has_balance is false for an account whose balance row is missing, which only a broken ledger has.
+select a.id, a.code, a.kind, a.currency,
+       coalesce(b.posted_minor, 0)::bigint as posted_minor, coalesce(b.held_minor, 0)::bigint as held_minor,
+       (b.account_id is not null)::boolean as has_balance
+  from accounts a left join balances b on b.account_id = a.id
+ order by a.code;
+
+-- name: ListAccountsCreatedBy :many
+select id, code, kind, currency from accounts where created_at <= @as_of order by code;
+
+-- name: SumEntriesByAccount :many
+-- Debit and credit totals per account over the entries of transactions created at or before as_of (all of them when
+-- as_of is null), for one account when account_id is set. created_at is the ledger's only point in time (ADR 0020).
+select e.account_id, e.direction, sum(e.amount_minor)::bigint as total_minor
+  from entries e join transactions t on t.id = e.transaction_id
+ where (sqlc.narg('as_of')::timestamptz is null or t.created_at <= sqlc.narg('as_of'))
+   and (sqlc.narg('account_id')::uuid is null or e.account_id = sqlc.narg('account_id'))
+ group by e.account_id, e.direction;
+
+-- name: ListTransactionsAfter :many
+select id, idempotency_key, type, business_date, reference, reverses, created_at
+  from transactions where id > @after order by id limit @page_size::int;
+
+-- name: ListEntriesByTransactions :many
+select e.transaction_id, a.code, e.direction, e.amount_minor
+  from entries e join accounts a on a.id = e.account_id
+ where e.transaction_id = any(@transaction_ids::uuid[])
+ order by e.transaction_id, e.id;
+
+-- name: ListHoldsAfter :many
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds where id > @after order by id limit @page_size::int;
