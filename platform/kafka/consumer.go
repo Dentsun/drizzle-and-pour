@@ -40,15 +40,14 @@ func NewConsumer(brokers []string, group string, topics ...string) (*Consumer, e
 	return &Consumer{cl: cl}, nil
 }
 
-// Poll blocks until at least one record arrives or ctx ends. A cancelled ctx returns ctx.Err().
+// Poll blocks until at least one record arrives or ctx ends. Records are returned even when err is
+// not nil (ctx ended, or one partition failed while others delivered), because the client counts
+// them as polled and Commit would commit past any that are dropped. Process the records, then act on err.
 func (c *Consumer) Poll(ctx context.Context) ([]Record, error) {
-	fetches := c.cl.PollFetches(ctx)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if errs := fetches.Errors(); len(errs) > 0 {
-		return nil, fmt.Errorf("kafka: poll %s[%d]: %w", errs[0].Topic, errs[0].Partition, errs[0].Err)
-	}
+	return collect(ctx, c.cl.PollFetches(ctx))
+}
+
+func collect(ctx context.Context, fetches kgo.Fetches) ([]Record, error) {
 	var out []Record
 	fetches.EachRecord(func(r *kgo.Record) {
 		h := make(map[string]string, len(r.Headers))
@@ -57,6 +56,12 @@ func (c *Consumer) Poll(ctx context.Context) ([]Record, error) {
 		}
 		out = append(out, Record{Topic: r.Topic, Partition: r.Partition, Offset: r.Offset, Key: r.Key, Value: r.Value, Headers: h})
 	})
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	if errs := fetches.Errors(); len(errs) > 0 {
+		return out, fmt.Errorf("kafka: poll %s[%d]: %w", errs[0].Topic, errs[0].Partition, errs[0].Err)
+	}
 	return out, nil
 }
 

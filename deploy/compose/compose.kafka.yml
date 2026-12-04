@@ -42,6 +42,10 @@ services:
       OFFSET_STORAGE_REPLICATION_FACTOR: 1
       STATUS_STORAGE_REPLICATION_FACTOR: 1
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      DRIZZLE_PG_USER: ${DRIZZLE_PG_USER:-drizzle}
+      DRIZZLE_PG_PASSWORD: ${DRIZZLE_PG_PASSWORD:-drizzle}
     ports:
       - "127.0.0.1:${DRIZZLE_CONNECT_PORT:-19083}:8083"
     mem_limit: 1024m

@@ -50,7 +50,20 @@ create table inbox (
   primary key (consumer, event_id)
 );`
 
-const connectorFile = "../../deploy/compose/debezium/outbox.json"
+// Not the compose default, so the connector can only log in through the env vars it is given.
+const (
+	pgUser     = "drizzle"
+	pgPassword = "not-the-default-pw"
+)
+
+// connectorName matches CONNECTOR_NAME in make/kafka.mk.
+const (
+	connectorName = "outbox-ledger"
+	connectorFile = "../../deploy/compose/debezium/outbox.json"
+	rawTopic      = "ledger.public.outbox"
+)
+
+var httpClient = &http.Client{Timeout: 10 * time.Second}
 
 type stack struct {
 	pool       *pgxpool.Pool
@@ -71,7 +84,7 @@ func startStack(t *testing.T) stack {
 	t.Cleanup(func() { _ = nw.Remove(ctx) })
 
 	pgc, err := tcpostgres.Run(ctx, postgresImage,
-		tcpostgres.WithUsername("drizzle"), tcpostgres.WithPassword("drizzle"), tcpostgres.WithDatabase("ledger"),
+		tcpostgres.WithUsername(pgUser), tcpostgres.WithPassword(pgPassword), tcpostgres.WithDatabase("ledger"),
 		testcontainers.WithCmd("postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10"),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second)),
@@ -126,15 +139,19 @@ func startStack(t *testing.T) stack {
 
 	cc, err := testcontainers.Run(ctx, connectImage,
 		testcontainers.WithEnv(map[string]string{
-			"BOOTSTRAP_SERVERS":                 "kafka:9092",
-			"GROUP_ID":                          "drizzle-connect",
-			"CONFIG_STORAGE_TOPIC":              "connect_configs",
-			"OFFSET_STORAGE_TOPIC":              "connect_offsets",
-			"STATUS_STORAGE_TOPIC":              "connect_statuses",
-			"CONFIG_STORAGE_REPLICATION_FACTOR": "1",
-			"OFFSET_STORAGE_REPLICATION_FACTOR": "1",
-			"STATUS_STORAGE_REPLICATION_FACTOR": "1",
-			"KAFKA_HEAP_OPTS":                   "-Xms256m -Xmx512m",
+			"BOOTSTRAP_SERVERS":                  "kafka:9092",
+			"GROUP_ID":                           "drizzle-connect",
+			"CONFIG_STORAGE_TOPIC":               "connect_configs",
+			"OFFSET_STORAGE_TOPIC":               "connect_offsets",
+			"STATUS_STORAGE_TOPIC":               "connect_statuses",
+			"CONFIG_STORAGE_REPLICATION_FACTOR":  "1",
+			"OFFSET_STORAGE_REPLICATION_FACTOR":  "1",
+			"STATUS_STORAGE_REPLICATION_FACTOR":  "1",
+			"KAFKA_HEAP_OPTS":                    "-Xms256m -Xmx512m",
+			"CONNECT_CONFIG_PROVIDERS":           "env",
+			"CONNECT_CONFIG_PROVIDERS_ENV_CLASS": "org.apache.kafka.common.config.provider.EnvVarConfigProvider",
+			"DRIZZLE_PG_USER":                    pgUser,
+			"DRIZZLE_PG_PASSWORD":                pgPassword,
 		}),
 		testcontainers.WithExposedPorts("8083/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/connectors").WithPort("8083/tcp").WithStartupTimeout(180*time.Second)),
@@ -158,7 +175,7 @@ func startStack(t *testing.T) stack {
 		t.Fatal(err)
 	}
 	port, _ := strconv.Atoi(pport.Port())
-	pool, err := pg.NewPool(ctx, pg.Config{Host: host, Port: port, User: "drizzle", Password: "drizzle", Database: "ledger"})
+	pool, err := pg.NewPool(ctx, pg.Config{Host: host, Port: port, User: pgUser, Password: pgPassword, Database: "ledger"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,18 +196,38 @@ func kafkaBrokers(ctx context.Context, kc testcontainers.Container) ([]string, e
 	return []string{addr}, err
 }
 
-// registerConnector posts the committed connector JSON and waits until the connector and its task run.
+type connectorStatus struct {
+	Connector struct{ State string }
+	Tasks     []struct{ State, Trace string }
+}
+
+func (st connectorStatus) running() bool {
+	return st.Connector.State == "RUNNING" && len(st.Tasks) == 1 && st.Tasks[0].State == "RUNNING"
+}
+
+func getConnectorStatus(connectURL string) (connectorStatus, error) {
+	var st connectorStatus
+	r, err := httpClient.Get(connectURL + "/connectors/" + connectorName + "/status")
+	if err != nil {
+		return st, err
+	}
+	defer func() { _ = r.Body.Close() }()
+	return st, json.NewDecoder(r.Body).Decode(&st)
+}
+
+// registerConnector PUTs the committed connector config and waits until the connector and its task run.
 func registerConnector(t *testing.T, connectURL string) {
 	t.Helper()
 	body, err := os.ReadFile(connectorFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var def struct{ Name string }
-	if err := json.Unmarshal(body, &def); err != nil {
+	req, err := http.NewRequest(http.MethodPut, connectURL+"/connectors/"+connectorName+"/config", bytes.NewReader(body))
+	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(connectURL+"/connectors", "application/json", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,14 +239,8 @@ func registerConnector(t *testing.T, connectURL string) {
 
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		var st struct {
-			Connector struct{ State string }
-			Tasks     []struct{ State, Trace string }
-		}
-		if r, err := http.Get(connectURL + "/connectors/" + def.Name + "/status"); err == nil {
-			_ = json.NewDecoder(r.Body).Decode(&st)
-			_ = r.Body.Close()
-			if st.Connector.State == "RUNNING" && len(st.Tasks) == 1 && st.Tasks[0].State == "RUNNING" {
+		if st, err := getConnectorStatus(connectURL); err == nil {
+			if st.running() {
 				return
 			}
 			if len(st.Tasks) == 1 && st.Tasks[0].State == "FAILED" {
@@ -353,10 +384,36 @@ func TestOutboxRowBecomesKafkaRecord(t *testing.T) {
 		}
 	})
 
-	t.Run("prune delete produces no record or tombstone", func(t *testing.T) {
+	t.Run("prune delete leaves no record or tombstone and the connector keeps running", func(t *testing.T) {
+		raw, err := kafka.NewConsumer(s.brokers, "outbox-it-raw", rawTopic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+
 		if _, err := s.pool.Exec(ctx, "delete from outbox"); err != nil {
 			t.Fatal(err)
 		}
 		expectSilence(t, c, 10*time.Second)
+
+		// WAL order puts the delete (and any tombstone) ahead of this insert, so once the insert
+		// has arrived the raw topic would already hold anything the delete produced.
+		id3 := uuid.Must(uuid.NewV7())
+		insertAndCommit(t, s, outbox.Event{
+			ID: id3, AggregateType: "account", AggregateID: "acct-3",
+			EventType: "account.created", Payload: envelope(t, id3, "account.created", "acct-3"),
+		})
+		if r := expectRecord(t, c); string(r.Key) != "acct-3" {
+			t.Fatalf("record after prune has key %q, want acct-3", r.Key)
+		}
+		expectSilence(t, raw, 5*time.Second)
+
+		st, err := getConnectorStatus(s.connectURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.running() {
+			t.Fatalf("connector not running after the delete: %+v", st)
+		}
 	})
 }
