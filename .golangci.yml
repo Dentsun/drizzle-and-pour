@@ -1,0 +1,364 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - errcheck
+    - ineffassign
+    - unused
+    - gosec
+    - bodyclose
+    - sqlclosecheck
+    - depguard
+  settings:
+    # ADR 0011: a component imports only platform/, gen/ and its own code. One rule per component,
+    # each denying the other eleven (and platform denies all twelve). Add a rule when a component is added.
+    depguard:
+      rules:
+        card-auth:
+          files:
+            - "**/services/card-auth/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: card-auth must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: card-auth must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: card-auth must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: card-auth must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: card-auth must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: card-auth must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: card-auth must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: card-auth must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: card-auth must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: card-auth must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: card-auth must not import drizzlectl; use gRPC or events (ADR 0011)
+        policy:
+          files:
+            - "**/services/policy/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: policy must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: policy must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: policy must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: policy must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: policy must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: policy must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: policy must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: policy must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: policy must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: policy must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: policy must not import drizzlectl; use gRPC or events (ADR 0011)
+        ledger:
+          files:
+            - "**/services/ledger/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: ledger must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: ledger must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: ledger must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: ledger must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: ledger must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: ledger must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: ledger must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: ledger must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: ledger must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: ledger must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: ledger must not import drizzlectl; use gRPC or events (ADR 0011)
+        accounts-api:
+          files:
+            - "**/services/accounts-api/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: accounts-api must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: accounts-api must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: accounts-api must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: accounts-api must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: accounts-api must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: accounts-api must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: accounts-api must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: accounts-api must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: accounts-api must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: accounts-api must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: accounts-api must not import drizzlectl; use gRPC or events (ADR 0011)
+        pour:
+          files:
+            - "**/services/pour/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: pour must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: pour must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: pour must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: pour must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: pour must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: pour must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: pour must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: pour must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: pour must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: pour must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: pour must not import drizzlectl; use gRPC or events (ADR 0011)
+        treasury:
+          files:
+            - "**/services/treasury/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: treasury must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: treasury must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: treasury must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: treasury must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: treasury must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: treasury must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: treasury must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: treasury must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: treasury must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: treasury must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: treasury must not import drizzlectl; use gRPC or events (ADR 0011)
+        signer:
+          files:
+            - "**/services/signer/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: signer must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: signer must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: signer must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: signer must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: signer must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: signer must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: signer must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: signer must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: signer must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: signer must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: signer must not import drizzlectl; use gRPC or events (ADR 0011)
+        recon:
+          files:
+            - "**/services/recon/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: recon must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: recon must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: recon must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: recon must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: recon must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: recon must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: recon must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: recon must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: recon must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: recon must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: recon must not import drizzlectl; use gRPC or events (ADR 0011)
+        network-sim:
+          files:
+            - "**/sims/network-sim/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: network-sim must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: network-sim must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: network-sim must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: network-sim must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: network-sim must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: network-sim must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: network-sim must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: network-sim must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: network-sim must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: network-sim must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: network-sim must not import drizzlectl; use gRPC or events (ADR 0011)
+        bank-sim:
+          files:
+            - "**/sims/bank-sim/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: bank-sim must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: bank-sim must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: bank-sim must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: bank-sim must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: bank-sim must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: bank-sim must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: bank-sim must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: bank-sim must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: bank-sim must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: bank-sim must not import dashboard; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: bank-sim must not import drizzlectl; use gRPC or events (ADR 0011)
+        dashboard:
+          files:
+            - "**/apps/dashboard/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: dashboard must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: dashboard must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: dashboard must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: dashboard must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: dashboard must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: dashboard must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: dashboard must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: dashboard must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: dashboard must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: dashboard must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: dashboard must not import drizzlectl; use gRPC or events (ADR 0011)
+        drizzlectl:
+          files:
+            - "**/apps/drizzlectl/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: drizzlectl must not import card-auth; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: drizzlectl must not import policy; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: drizzlectl must not import ledger; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: drizzlectl must not import accounts-api; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: drizzlectl must not import pour; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: drizzlectl must not import treasury; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: drizzlectl must not import signer; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: drizzlectl must not import recon; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: drizzlectl must not import network-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: drizzlectl must not import bank-sim; use gRPC or events (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: drizzlectl must not import dashboard; use gRPC or events (ADR 0011)
+        platform:
+          files:
+            - "**/platform/**"
+          deny:
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/card-auth
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/policy
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/ledger
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/accounts-api
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/pour
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/treasury
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/signer
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/services/recon
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/network-sim
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/sims/bank-sim
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/dashboard
+              desc: platform never imports a service, simulator or app (ADR 0011)
+            - pkg: github.com/Dentsun/drizzle-and-pour/apps/drizzlectl
+              desc: platform never imports a service, simulator or app (ADR 0011)
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
