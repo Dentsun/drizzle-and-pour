@@ -152,6 +152,10 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 
 Go monorepo, PostgreSQL, gRPC, Kafka with a transactional outbox, Temporal workflows, `moov-io/iso8583`, `go-ethereum` with Anvil, SoftHSM2 for keys, and OpenTelemetry with Grafana.
 
+## Checks
+
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
+
 ## Roadmap
 
 | Milestone | Focus |

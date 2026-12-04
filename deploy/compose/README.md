@@ -1,6 +1,6 @@
 # Compose stacks
 
-One file per part, `compose.<part>.yml`; the Makefile joins every file it finds, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone.
+One file per part, `compose.<part>.yml`; the Makefile joins every file it finds, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone. To start only some parts, name them: `make up STACKS="postgres temporal obs"` (and the same for `make down`). Unset, `STACKS` means every file, which is what CI runs.
 
 | File | Services | Host ports (env var, default) |
 | --- | --- | --- |
