@@ -8,6 +8,8 @@ The stack uses these Go libraries, and no others without a new ADR: `pgx` v5 wit
 
 A library enters `go.mod` in the pull request that first imports it, not before. `rapid` and `oapi-codegen` are approved now but arrive with the ledger and the public API.
 
+The module is on Go 1.25, so several libraries are held below their newest release (the newer ones need Go 1.26). The pinned versions and the reason for each are in `docs/deps.md`; do not bump them together without checking that the module still builds.
+
 ## Considered Options
 
 - **GORM:** hides the SQL that the ledger's invariants depend on. Rejected.

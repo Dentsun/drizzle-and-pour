@@ -13,4 +13,4 @@ status: accepted
 
 ## Consequences
 
-The first `make tools` run takes a minute or two. `go install pkg@vX.Y.Z` is used for the Go tools, and the official release binary for `golangci-lint`. If `go install` fails for a tool on Windows, that tool uses its release binary instead.
+`go install pkg@vX.Y.Z` is used for the Go tools, and the official release binary (checked against checksums pinned in `scripts/install-golangci-lint.sh`) for `golangci-lint`. `buf`, `sqlc` and `goose` need Go 1.26 to build, so `go install` downloads that toolchain while the module stays on Go 1.25. The first `make tools` took about 15 minutes for that reason. CI must allow the toolchain download (not set `GOTOOLCHAIN=local`) or cache `./bin`. If `go install` fails for a tool on Windows, that tool uses its release binary instead.
