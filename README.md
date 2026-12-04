@@ -13,86 +13,65 @@ A stablecoin-settled card issuer processor. It approves card taps in real time a
 
 ## System overview
 
-Solid arrows are synchronous calls (gRPC, REST, ISO 8583 over TCP). Dotted arrows are events: each service writes them to its own outbox table, and Debezium publishes them to Kafka.
+Blue is Drizzle, orange is Pour, green is the ledger, grey is the simulated outside world. Arrows are the main synchronous calls (gRPC, REST, ISO 8583 over TCP), pointing from caller to callee.
 
 ```mermaid
-flowchart LR
-  subgraph outside["Outside world (simulated)"]
-    net["network-sim<br/>merchant, acquirer, network"]
-    bank["bank-sim<br/>Drizzle's bank"]
-    chain[("Base Sepolia / Anvil<br/>USDC")]
+flowchart TB
+  classDef sim fill:#f1f5f9,stroke:#64748b,color:#0f172a
+  classDef app fill:#ede9fe,stroke:#7c3aed,color:#0f172a
+  classDef dz fill:#dbeafe,stroke:#2563eb,color:#0f172a
+  classDef pr fill:#ffedd5,stroke:#ea580c,color:#0f172a
+  classDef led fill:#dcfce7,stroke:#16a34a,stroke-width:3px,color:#0f172a
+
+  subgraph world["OUTSIDE WORLD, simulated"]
+    net["network-sim<br/>card network"]:::sim
+    bank["bank-sim"]:::sim
+    chain[("Base Sepolia<br/>USDC")]:::sim
   end
 
-  subgraph people["People"]
-    holder(["Cardholder"])
-    op(["Operator"])
+  subgraph drizzle["DRIZZLE"]
+    ca["card-auth"]:::dz
+    pol["policy"]:::dz
+    api["accounts-api"]:::dz
   end
 
-  subgraph apps["Apps"]
-    dash["dashboard"]
-    ctl["drizzlectl"]
+  subgraph pour["POUR"]
+    pr["pour"]:::pr
+    tre["treasury"]:::pr
+    rec["recon"]:::pr
+    sig["signer<br/>SoftHSM keys"]:::pr
   end
 
-  subgraph drizzle["Drizzle: authorization, real time"]
-    ca["card-auth"]
-    pol["policy"]
-    api["accounts-api"]
-  end
+  led[("ledger<br/>double-entry source of truth")]:::led
+  apps["dashboard and drizzlectl<br/>web UI and CLI"]:::app
 
-  led[("ledger<br/>source of truth for money")]
+  net -->|"ISO 8583"| ca
+  bank -->|ACH| api
+  ca --> pol
+  ca -->|holds| led
+  api --> led
 
-  subgraph pour["Pour: clearing and settlement, day end"]
-    pr["pour"]
-    tre["treasury"]
-    sig["signer<br/>SoftHSM keys"]
-    rec["recon"]
-  end
+  pr -->|"clearing file"| net
+  pr -->|"capture, post"| led
+  pr --> tre
+  pr --> rec
+  tre --> sig
+  tre -->|USDC| chain
+  tre -->|ramp| bank
 
-  kafka{{"Kafka<br/>events via Debezium outbox"}}
+  apps --> api
+  apps --> pr
 
-  holder --> dash
-  op --> ctl
-  dash -->|REST| api
-  dash -->|read-only gRPC| led
-  dash -->|"read-only gRPC, ops actions"| pr
-  dash -->|"read-only gRPC, ops actions"| rec
-  ctl -->|REST| api
-  ctl -->|control API| net
-  ctl -->|control API| bank
-  ctl -->|"ops gRPC: CloseDay, ResumeDay"| pr
-  ctl -->|"ops gRPC: ResolveException"| rec
-
-  net -->|"ISO 8583 0100/0400"| ca
-  ca -->|Authorize| pol
-  ca -->|"PlaceHold / ReleaseHold"| led
-  api -->|"accounts, balances"| led
-  api -->|deposit address| tre
-  bank -->|ACH webhook| api
-
-  pr -->|"clearing file, advice"| net
-  pr -->|"CaptureHold, postings"| led
-  pr -->|"EnsureLiquidity, SendSettlement"| tre
-  pr -->|Run| rec
-  pr -->|"ResolveCard (force posts)"| pol
-  tre -->|sign| sig
-  tre -->|"transfers, deposit scan"| chain
-  tre -->|ramp debit| bank
-  net -->|watches settlement wallet| chain
-  rec -->|read only| led
-  rec -->|read only| tre
-  rec -->|read only| pr
-  rec -->|statement| bank
-
-  ca -.-> kafka
-  led -.-> kafka
-  api -.-> kafka
-  tre -.-> kafka
-  pr -.-> kafka
-  rec -.-> kafka
-  kafka -.->|"card, account, hold.released events"| pol
-  kafka -.->|"deposit and sweep events"| led
-  kafka -.->|live updates| dash
+  style world fill:#f8fafc,stroke:#94a3b8,stroke-dasharray:5 5
+  style drizzle fill:#eff6ff,stroke:#2563eb,stroke-width:2px
+  style pour fill:#fff7ed,stroke:#ea580c,stroke-width:2px
 ```
+
+Not drawn, to keep the picture readable:
+
+- **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard uses them for live updates.
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`.
+- **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
 
 ### Drizzle: one tap
 
