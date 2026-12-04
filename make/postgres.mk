@@ -1,0 +1,17 @@
+# Postgres stack and migrations (ADR 0013).
+export COMPOSE_PROJECT_NAME ?= drizzle-and-pour
+
+.PHONY: up down migrate test-int
+
+up:
+	docker compose $(COMPOSE_FILES) up -d --wait
+
+# -v removes the data volume, so the next `make up` re-runs the init scripts.
+down:
+	docker compose $(COMPOSE_FILES) down -v
+
+migrate:
+	scripts/migrate.sh up
+
+test-int:
+	go test -tags integration ./...
