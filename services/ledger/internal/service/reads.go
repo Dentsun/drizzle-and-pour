@@ -148,7 +148,7 @@ func trialAccounts(ctx context.Context, q *db.Queries, as *timestamppb.Timestamp
 	if err := checkAsOf(ctx, q, as); err != nil {
 		return nil, err
 	}
-	accounts, err := q.ListAccountsCreatedBy(ctx, as.AsTime())
+	accounts, err := q.ListAccounts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -156,12 +156,22 @@ func trialAccounts(ctx context.Context, q *db.Queries, as *timestamppb.Timestamp
 	if err != nil {
 		return nil, err
 	}
+	// created_at is a transaction's start time, so a posting can start before its account's creating transaction and
+	// still commit after it: an account is listed if it existed by as_of or if entries up to as_of name it.
+	hasEntries := make(map[uuid.UUID]bool, len(sums))
+	for _, s := range sums {
+		hasEntries[s.AccountID] = true
+	}
 	kinds := make(map[uuid.UUID]string, len(accounts))
+	var listed []db.Account
 	for _, a := range accounts {
-		kinds[a.ID] = a.Kind
+		if !a.CreatedAt.After(as.AsTime()) || hasEntries[a.ID] {
+			kinds[a.ID] = a.Kind
+			listed = append(listed, a)
+		}
 	}
 	posted := rebuiltPosted(sums, kinds)
-	for _, a := range accounts {
+	for _, a := range listed {
 		out = append(out, trialAccount{a.Kind, balanceProto(a.ID, a.Code, a.Currency, posted[a.ID], 0)})
 	}
 	return out, nil

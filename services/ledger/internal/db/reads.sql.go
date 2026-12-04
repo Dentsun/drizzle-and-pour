@@ -25,31 +25,25 @@ func (q *Queries) IsFuture(ctx context.Context, at time.Time) (bool, error) {
 	return future, err
 }
 
-const listAccountsCreatedBy = `-- name: ListAccountsCreatedBy :many
-select id, code, kind, currency from accounts where created_at <= $1 order by code
+const listAccounts = `-- name: ListAccounts :many
+select id, code, kind, currency, created_at from accounts order by code
 `
 
-type ListAccountsCreatedByRow struct {
-	ID       uuid.UUID
-	Code     string
-	Kind     string
-	Currency string
-}
-
-func (q *Queries) ListAccountsCreatedBy(ctx context.Context, asOf time.Time) ([]ListAccountsCreatedByRow, error) {
-	rows, err := q.db.Query(ctx, listAccountsCreatedBy, asOf)
+func (q *Queries) ListAccounts(ctx context.Context) ([]Account, error) {
+	rows, err := q.db.Query(ctx, listAccounts)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAccountsCreatedByRow
+	var items []Account
 	for rows.Next() {
-		var i ListAccountsCreatedByRow
+		var i Account
 		if err := rows.Scan(
 			&i.ID,
 			&i.Code,
 			&i.Kind,
 			&i.Currency,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -270,3 +270,27 @@ func TestListHolds_KeysetPagingStable(t *testing.T) {
 	writers.Wait()
 	requireStablePaging(t, existing, served)
 }
+
+// created_at is a transaction's start time, so a posting can start before the transaction that created its account
+// and still commit after it. An as_of between the two must not drop that account from the list while counting its entries.
+func TestTrialBalance_AsOfListsAnAccountPostedToBeforeItsCreatedAt(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	e.mustPost(t, "dep-1", "deposit_usdc", debit("deposit_usdc", 500), credit("customer:alice", 500))
+	var depositAt time.Time
+	if err := e.db.Owner.QueryRow(ctxT(t), `select created_at from transactions where idempotency_key = 'dep-1'`).Scan(&depositAt); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.db.Owner.Exec(ctxT(t), `update accounts set created_at = $1 where code = 'customer:alice'`, depositAt.Add(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tb := e.trialBalance(t, timestamppb.New(depositAt))
+	if !tb.Balanced || tb.DebitNormalMinor != 500 || tb.CreditNormalMinor != 500 {
+		t.Fatalf("balanced=%v debit-normal %d credit-normal %d, want 500 each", tb.Balanced, tb.DebitNormalMinor, tb.CreditNormalMinor)
+	}
+	if got := accountOf(t, tb, "customer:alice").PostedMinor; got != 500 {
+		t.Fatalf("alice = %d, want 500", got)
+	}
+}

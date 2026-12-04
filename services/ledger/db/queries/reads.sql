@@ -10,8 +10,8 @@ select a.id, a.code, a.kind, a.currency,
   from accounts a left join balances b on b.account_id = a.id
  order by a.code;
 
--- name: ListAccountsCreatedBy :many
-select id, code, kind, currency from accounts where created_at <= @as_of order by code;
+-- name: ListAccounts :many
+select id, code, kind, currency, created_at from accounts order by code;
 
 -- name: SumEntriesByAccount :many
 -- Debit and credit totals per account over the entries of transactions created at or before as_of (all of them when
