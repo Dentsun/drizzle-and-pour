@@ -43,6 +43,16 @@ func TestFakeSetAndAdvance(t *testing.T) {
 	}
 }
 
+func TestFakeSetReturnsUTC(t *testing.T) {
+	zone := time.FixedZone("X", 3600)
+	f := clock.NewFake(time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
+	at := time.Date(2026, 12, 5, 10, 0, 0, 0, zone)
+	f.Set(at)
+	if got := f.Now(); got.Location() != time.UTC || !got.Equal(at) {
+		t.Fatalf("after Set Now() = %v, want %v in UTC", got, at)
+	}
+}
+
 func TestFakeConcurrentUse(t *testing.T) {
 	f := clock.NewFake(time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC))
 	const goroutines, steps = 8, 100

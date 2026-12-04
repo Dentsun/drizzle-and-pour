@@ -3,6 +3,7 @@ package money_test
 import (
 	"errors"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/money"
@@ -21,6 +22,10 @@ func TestNew(t *testing.T) {
 		{"digit", "US1", true},
 		{"empty", "", true},
 		{"non-ASCII", "ÜSD", true},
+		{"two-letter non-ASCII", "ÜS", true},
+		{"lowest letters", "AAA", false},
+		{"highest letters", "ZZZ", false},
+		{"mixed bounds", "AZN", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -57,12 +62,14 @@ func TestAddSub(t *testing.T) {
 		{"add zero", "add", 0, 0, "USD", 0, nil},
 		{"add negative", "add", 100, -300, "USD", -200, nil},
 		{"add reaches max", "add", math.MaxInt64 - 1, 1, "USD", math.MaxInt64, nil},
+		{"add reaches min", "add", math.MinInt64 + 1, -1, "USD", math.MinInt64, nil},
 		{"add overflows max", "add", math.MaxInt64, 1, "USD", 0, money.ErrOverflow},
 		{"add overflows min", "add", math.MinInt64, -1, "USD", 0, money.ErrOverflow},
 		{"add min and max", "add", math.MinInt64, math.MaxInt64, "USD", -1, nil},
 		{"add currency mismatch", "add", 1, 1, "EUR", 0, money.ErrCurrencyMismatch},
 		{"sub", "sub", 1250, 350, "USD", 900, nil},
 		{"sub below zero", "sub", 100, 300, "USD", -200, nil},
+		{"sub reaches max", "sub", math.MaxInt64 - 1, -1, "USD", math.MaxInt64, nil},
 		{"sub reaches min", "sub", math.MinInt64 + 1, 1, "USD", math.MinInt64, nil},
 		{"sub overflows min", "sub", math.MinInt64, 1, "USD", 0, money.ErrOverflow},
 		{"sub overflows max", "sub", math.MaxInt64, -1, "USD", 0, money.ErrOverflow},
@@ -96,14 +103,17 @@ func FuzzAddSub(f *testing.F) {
 	f.Add(int64(math.MinInt64), int64(-1))
 	f.Add(int64(math.MinInt64), int64(math.MaxInt64))
 	f.Add(int64(math.MaxInt64), int64(math.MinInt64))
+	f.Add(int64(math.MinInt64+1), int64(-1))
+	f.Add(int64(math.MaxInt64-1), int64(1))
 	f.Fuzz(func(t *testing.T, x, y int64) {
 		a, b := mustNew(t, x, "USD"), mustNew(t, y, "USD")
 		sum, err := a.Add(b)
-		if errors.Is(err, money.ErrOverflow) {
-			return
+		exact := new(big.Int).Add(big.NewInt(x), big.NewInt(y))
+		if fits := exact.IsInt64(); fits == errors.Is(err, money.ErrOverflow) {
+			t.Fatalf("Add(%d, %d) error = %v, but exact sum %v fits int64 = %v", x, y, err, exact, fits)
 		}
 		if err != nil {
-			t.Fatal(err)
+			return
 		}
 		back, err := sum.Sub(b)
 		if err != nil {
