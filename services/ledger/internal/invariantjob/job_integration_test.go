@@ -62,7 +62,7 @@ func TestInvariantJob_DetectsCorruptedBalance(t *testing.T) {
 		t.Fatalf("clean ledger: report %+v, err %v, gauge %s; want ok and 1", r.Mismatches, err, metric(job, "ledger_invariant_ok"))
 	}
 
-	// As the table owner: ledger_app cannot even reach this statement shape on entries, and balances are the thing under test.
+	// As the table owner, so the corruption does not depend on what ledger_app is allowed to write.
 	const corrupt = `update balances set posted_minor = posted_minor + 1 where account_id = (select id from accounts where code = 'customer:alice')`
 	if _, err := d.Owner.Exec(ctx, corrupt); err != nil {
 		t.Fatal(err)

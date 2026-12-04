@@ -4,8 +4,10 @@ package replay_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -159,5 +161,42 @@ func TestCheck_ReportsAnUnbalancedTransaction(t *testing.T) {
 	}
 	if got := kinds(check(t, d)); !slices.Contains(got, replay.UnbalancedTransaction) {
 		t.Fatalf("reported %v, want %s among them", got, replay.UnbalancedTransaction)
+	}
+}
+
+// The job checks while the ledger takes calls. Without one snapshot for all of the check's statements, a commit
+// between reading the balances and summing the entries would read as drift.
+func TestCheck_NoFalseAlarmUnderConcurrentWrites(t *testing.T) {
+	d := ledgertest.New(t)
+	seed(t, d)
+	svc := service.New(d.App)
+	stop := make(chan struct{})
+	var writers sync.WaitGroup
+	for w := range 4 {
+		writers.Add(1)
+		go func() {
+			defer writers.Done()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _ = svc.PostTransaction(context.Background(), &ledgerv1.PostTransactionRequest{
+					IdempotencyKey: fmt.Sprintf("w-%d-%d", w, n), Type: "deposit_usdc", BusinessDate: "2026-12-04",
+					Entries: []*ledgerv1.Entry{
+						{AccountCode: "deposit_usdc", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: 1},
+						{AccountCode: "customer:alice", Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: 1},
+					},
+				})
+			}
+		}()
+	}
+	defer writers.Wait()
+	defer close(stop)
+	for range 60 {
+		if r := check(t, d); !r.OK() {
+			t.Fatalf("a check under concurrent writes reported %v", r.Mismatches[0])
+		}
 	}
 }

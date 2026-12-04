@@ -174,6 +174,8 @@ func newWorld(t *rapid.T, e *env, c *tally) *world {
 	seqCounter.Unlock()
 	w := &world{e: e, tally: c, prefix: prefix}
 	ctx := context.Background()
+	// Scarce funds are what make a missing funds check show: with plenty, no sequence ever asks for more than there is.
+	funds := rapid.Int64Range(50, 600).Draw(t, "funds")
 	for i := range nCustomers {
 		w.codes[i] = fmt.Sprintf("customer:%s-%d", prefix, i)
 		resp, err := e.client.CreateAccount(ctx, &ledgerv1.CreateAccountRequest{Code: w.codes[i]})
@@ -183,7 +185,7 @@ func newWorld(t *rapid.T, e *env, c *tally) *world {
 		w.ids[i] = resp.Account.Id
 		_, err = e.client.PostTransaction(ctx, &ledgerv1.PostTransactionRequest{
 			IdempotencyKey: prefix + "-seed-" + w.codes[i], Type: "deposit_usdc", BusinessDate: "2026-12-04",
-			Entries: []*ledgerv1.Entry{debit("deposit_usdc", 800), credit(w.codes[i], 800)},
+			Entries: []*ledgerv1.Entry{debit("deposit_usdc", funds), credit(w.codes[i], funds)},
 		})
 		if err != nil {
 			t.Fatalf("fund %s: %v", w.codes[i], err)
