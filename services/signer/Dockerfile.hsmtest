@@ -1,0 +1,21 @@
+# Runs the softhsm-tagged tests against a real SoftHSM2 token. Build context: repository root.
+FROM golang:1.25.4-bookworm
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends softhsm2 \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG GOLANGCI_LINT_VERSION
+COPY scripts/install-golangci-lint.sh /tmp/
+RUN bash /tmp/install-golangci-lint.sh "$GOLANGCI_LINT_VERSION" /usr/local/bin
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+# Throwaway test credentials for an empty token that lives only in this container.
+ENV DRIZZLE_HSM_TOKEN=test \
+    DRIZZLE_HSM_PIN=1234
+
+CMD ["sh", "-c", "softhsm2-util --init-token --free --label \"$DRIZZLE_HSM_TOKEN\" --so-pin 5678 --pin \"$DRIZZLE_HSM_PIN\" && export DRIZZLE_HSM_LIB=\"$(find /usr/lib -name libsofthsm2.so | head -n 1)\" && golangci-lint run --build-tags softhsm,integration ./services/signer/... && go vet -tags softhsm,integration ./services/signer/... && go test -v -count=1 -tags softhsm,integration ./services/signer/..."]
