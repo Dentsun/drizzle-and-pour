@@ -82,14 +82,16 @@ create index transactions_created_at_idx on transactions (created_at);
 create index holds_active_expires_at_idx on holds (expires_at) where status = 'active';
 
 -- INV-1: checked at commit, from both tables, so a transaction with no entries is caught too.
+-- The pinned search_path and public. names stop a session shadowing entries with a temp table.
 -- +goose StatementBegin
-create function assert_balanced(t uuid) returns void language plpgsql as $$
+create function assert_balanced(t uuid) returns void language plpgsql
+  set search_path = public, pg_temp as $$
 declare r record;
 begin
   select count(*) n,
          coalesce(sum(amount_minor) filter (where direction = 'D'), 0) d,
          coalesce(sum(amount_minor) filter (where direction = 'C'), 0) c
-    into r from entries where transaction_id = t;
+    into r from public.entries where transaction_id = t;
   if r.n < 2 or r.d <> r.c then
     raise exception 'transaction % is unbalanced', t using errcode = 'check_violation';
   end if;
@@ -98,9 +100,10 @@ end $$;
 
 -- tg_argv[0] names the column that holds the transaction ID on the firing table.
 -- +goose StatementBegin
-create function assert_balanced_trigger() returns trigger language plpgsql as $$
+create function assert_balanced_trigger() returns trigger language plpgsql
+  set search_path = public, pg_temp as $$
 begin
-  perform assert_balanced((to_jsonb(new) ->> tg_argv[0])::uuid);
+  perform public.assert_balanced((to_jsonb(new) ->> tg_argv[0])::uuid);
   return null;
 end $$;
 -- +goose StatementEnd

@@ -280,3 +280,40 @@ func TestDB_LateUnbalancingEntryRejected(t *testing.T) {
 		t.Fatalf("an entry that unbalances a committed transaction must be refused at commit, got %v", err)
 	}
 }
+
+// A session can create a temp table named entries; an unqualified `from entries` inside the trigger
+// function would read it instead of public.entries and see a fake balanced pair.
+func TestDB_TempTableCannotShadowEntries(t *testing.T) {
+	ctx := context.Background()
+	d := ledgertest.New(t)
+
+	tx, err := d.App.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `create temp table entries (transaction_id uuid, direction char(1), amount_minor bigint) on commit drop`); err != nil {
+		t.Fatal(err)
+	}
+	var id uuid.UUID
+	err = tx.QueryRow(ctx,
+		`insert into public.transactions (idempotency_key, type, business_date, reference) values ('shadow', 'capital', '2026-12-04', '{}') returning id`).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The unqualified name now means the temp table: a fake balanced pair.
+	if _, err := tx.Exec(ctx, `insert into entries values ($1, 'D', 1), ($1, 'C', 1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx,
+		`insert into public.entries (transaction_id, account_id, direction, amount_minor) select $1, id, 'D', 1000000 from public.accounts where code = 'treasury_usdc'`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tx.Commit(ctx)
+	if err == nil || !strings.Contains(err.Error(), "is unbalanced") {
+		t.Fatalf("commit with a shadowed entries table: want an 'unbalanced' refusal, got %v", err)
+	}
+	if n := countTransactions(ctx, t, d); n != 0 {
+		t.Fatalf("%d transactions persisted", n)
+	}
+}
