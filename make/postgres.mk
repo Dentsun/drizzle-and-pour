@@ -11,7 +11,7 @@ down:
 	docker compose $(COMPOSE_FILES) down -v
 
 migrate:
-	scripts/migrate.sh up
+	bash scripts/migrate.sh up
 
 test-int:
 	go test -tags integration ./...

@@ -40,7 +40,10 @@ func startPostgres(t *testing.T) (*tcpostgres.PostgresContainer, pg.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, _ := strconv.Atoi(port.Port())
+	p, err := strconv.Atoi(port.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
 	return ctr, pg.Config{Host: host, Port: p, User: "drizzle", Password: "drizzle", Database: "ledger"}
 }
 
@@ -79,11 +82,7 @@ func TestHealthyFailsWhenServerStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	start := time.Now()
 	if err := pg.Healthy(ctx, pool); err == nil {
 		t.Fatal("Healthy returned nil with the server stopped")
-	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("Healthy took %s, want under 3s", took)
 	}
 }

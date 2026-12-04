@@ -3,6 +3,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -41,6 +42,14 @@ func LoadConfig() (Config, error) {
 	return c, nil
 }
 
+// String redacts the password so logging a Config never leaks it.
+func (c Config) String() string {
+	return fmt.Sprintf("pg.Config{host=%s port=%d user=%s database=%s password=<redacted>}", c.Host, c.Port, c.User, c.Database)
+}
+
+// GoString makes %#v redact the password too.
+func (c Config) GoString() string { return c.String() }
+
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -70,6 +79,9 @@ func NewPool(ctx context.Context, c Config) (*pgxpool.Pool, error) {
 
 // Healthy pings the server and returns an error if it does not answer within two seconds.
 func Healthy(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return errors.New("pg: not healthy: nil pool")
+	}
 	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
 	defer cancel()
 	if err := pool.Ping(ctx); err != nil {
