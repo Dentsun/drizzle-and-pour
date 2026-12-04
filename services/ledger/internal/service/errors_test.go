@@ -35,3 +35,10 @@ func TestFailed_PassesStatusErrorsAndContextErrors(t *testing.T) {
 		t.Fatalf("got %v, want DeadlineExceeded", got)
 	}
 }
+
+func TestFailed_BalanceOverflowIsInvalidPosting(t *testing.T) {
+	err := failed("post transaction", &pgconn.PgError{Code: "22003", Message: "bigint out of range"})
+	if status.Code(err) != codes.InvalidArgument || ReasonOf(err) != ledgerv1.Reason_REASON_INVALID_POSTING {
+		t.Fatalf("got %v (reason %s)", err, ReasonOf(err))
+	}
+}

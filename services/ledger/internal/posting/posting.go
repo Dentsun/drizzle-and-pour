@@ -48,6 +48,9 @@ const (
 // CustomerPrefix starts the code of every runtime account; the system chart has no such prefix.
 const CustomerPrefix = "customer:"
 
+// MaxEntries caps the entries in one transaction: the commit-time balance check runs per entry, so its cost grows quadratically.
+const MaxEntries = 100
+
 // Currency is the only currency v1 posts in.
 const Currency = "USD"
 
@@ -125,6 +128,9 @@ func Validate(t Type, entries []Entry, reference map[string]any) error {
 	rule, ok := rules[t]
 	if !ok {
 		return fmt.Errorf("%w: unknown type %q", ErrInvalidPosting, t)
+	}
+	if len(entries) > MaxEntries {
+		return fmt.Errorf("%w: %d entries, at most %d", ErrInvalidPosting, len(entries), MaxEntries)
 	}
 	for _, e := range entries {
 		if err := validateEntry(e); err != nil {

@@ -8,7 +8,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Interfaces
 
-- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each returns an `XxxResponse` message. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (the enum values carry a `REASON_` prefix, for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand).
+- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand).
 - **Calls:** Nothing.
 - **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` (not built yet).
 
@@ -23,6 +23,14 @@ The service connects as the `ledger_app` role, never as the table owner. Compose
 ```sh
 make up && make migrate                  # Postgres with the ledger database, role and schema
 go run ./services/ledger/cmd/ledger      # gRPC on :9101
+```
+
+The server has no reflection, so with [grpcurl](https://github.com/fullstorydev/grpcurl) installed, pass the proto file:
+
+```sh
+grpcurl -plaintext -import-path proto -proto drizzle/ledger/v1/ledger.proto \
+  -d '{"idempotency_key": "cap-1", "type": "capital", "business_date": "2026-12-04", "entries": [{"account_code": "treasury_usdc", "direction": "DIRECTION_DEBIT", "amount_minor": 100}, {"account_code": "equity_capital", "direction": "DIRECTION_CREDIT", "amount_minor": 100}]}' \
+  localhost:9101 drizzle.ledger.v1.LedgerService/PostTransaction
 ```
 
 A data volume created before this role existed needs it once: `docker compose -f deploy/compose/compose.postgres.yml exec postgres psql -U drizzle -d postgres -c "create role ledger_app login password 'ledger_app'"`, or `make down && make up`.
@@ -72,6 +80,8 @@ docker compose -f deploy/compose/compose.postgres.yml exec -e PGPASSWORD=ledger_
 - Unknown account code: `ACCOUNT_NOT_FOUND`.
 - Customer overdraft: only `clearing` and `ach_return` can debit a customer without a funds check. An `adjustment` may debit a customer only within `posted - held`, in the same `UPDATE` that applies it; otherwise `INSUFFICIENT_FUNDS` and nothing is written.
 - Deadlocks: balance rows are updated in ascending account-ID order, one shared function for every posting.
+- More than 100 entries in one transaction, or a balance that would leave the int64 range: `INVALID_POSTING`.
+- Known gap (design doc section 9, ADR 0017): a balanced pair of entries added later to an already committed transaction passes the trigger, because the `entry_count` seal is deferred on purpose. An unbalancing late entry is refused.
 - Repeated call: a duplicate `PostTransaction` key or `CreateAccount` code returns `AlreadyExists` for now; the stored result comes in step 1.2.
 - Overspend by authorization (INV-4), holds (INV-6): not built yet (step 1.3).
 

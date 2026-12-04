@@ -239,3 +239,19 @@ func TestDelta_PostedMovesInTheNormalDirection(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_EntryCountCap(t *testing.T) {
+	pairs := func(n int) []Entry {
+		var es []Entry
+		for range n / 2 {
+			es = append(es, d("treasury_usdc", 1), c("equity_capital", 1))
+		}
+		return es
+	}
+	if err := Validate(Capital, pairs(MaxEntries), nil); err != nil {
+		t.Fatalf("%d balanced entries: %v", MaxEntries, err)
+	}
+	if err := Validate(Capital, pairs(MaxEntries+2), nil); !errors.Is(err, ErrInvalidPosting) {
+		t.Fatalf("%d entries: got %v, want ErrInvalidPosting", MaxEntries+2, err)
+	}
+}

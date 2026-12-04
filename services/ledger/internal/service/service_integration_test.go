@@ -4,6 +4,7 @@ package service_test
 
 import (
 	"fmt"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -369,5 +370,20 @@ func TestUnbuiltRPCsAreUnimplemented(t *testing.T) {
 		if status.Code(err) != codes.Unimplemented {
 			t.Errorf("%s: got %v, want Unimplemented", name, err)
 		}
+	}
+}
+
+func TestPostTransaction_BalanceOverflowIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.mustPost(t, "cap-max", "capital", debit("treasury_usdc", math.MaxInt64), credit("equity_capital", math.MaxInt64))
+	txBefore, entriesBefore := e.count(t, "transactions"), e.count(t, "entries")
+
+	_, err := e.post(ctxT(t), "cap-1", "capital", nil, debit("treasury_usdc", 1), credit("equity_capital", 1))
+	requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	if e.count(t, "transactions") != txBefore || e.count(t, "entries") != entriesBefore {
+		t.Fatal("the refused post wrote rows")
+	}
+	if got := e.posted(t, "treasury_usdc"); got != math.MaxInt64 {
+		t.Fatalf("treasury_usdc = %d, want unchanged", got)
 	}
 }

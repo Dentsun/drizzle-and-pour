@@ -19,6 +19,7 @@ const (
 	pgUniqueViolation = "23505"
 	pgForeignKey      = "23503"
 	pgCheckViolation  = "23514"
+	pgOutOfRange      = "22003"
 
 	constraintIdempotencyKey = "transactions_idempotency_key_key"
 	constraintReverses       = "transactions_reverses_key"
@@ -75,6 +76,9 @@ func failed(op string, err error) error {
 	}
 	if pgErr := pgError(err); pgErr != nil && pgErr.Code == pgCheckViolation && strings.Contains(pgErr.Message, "is unbalanced") {
 		return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_UNBALANCED, pgErr.Message)
+	}
+	if pgErr := pgError(err); pgErr != nil && pgErr.Code == pgOutOfRange {
+		return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING, "a balance would leave the int64 range")
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return status.FromContextError(err).Err()

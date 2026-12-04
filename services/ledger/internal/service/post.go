@@ -145,10 +145,6 @@ func loadAccounts(ctx context.Context, q *db.Queries, entries []posting.Entry) (
 	}
 	accounts := make(map[string]db.GetAccountsByCodesRow, len(rows))
 	for _, r := range rows {
-		if r.Currency != posting.Currency {
-			return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
-				fmt.Sprintf("account %s is in %s, the entries are in %s", r.Code, r.Currency, posting.Currency))
-		}
 		accounts[r.Code] = r
 	}
 	for _, code := range wanted {
