@@ -1,6 +1,3 @@
--- name: GetAccountByID :one
-select id, code, kind, currency from accounts where id = @id;
-
 -- name: InsertHold :one
 -- A repeated lifecycle inserts nothing and returns no row (it waits first if the other insert is still open).
 insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
@@ -20,15 +17,10 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
   from holds where lifecycle_id = @lifecycle_id;
 
 -- name: LockHoldByLifecycle :one
--- First lock of every hold operation (the hold before its balance row). No key update, so the foreign keys of
--- hold_events rows inserted meanwhile do not queue behind it.
+-- First lock of every hold operation (the hold before its balance row). No key update is the mode the later UPDATE
+-- of the hold takes anyway, since no key column changes.
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds where lifecycle_id = @lifecycle_id for no key update;
-
--- name: GetHoldByEventKey :one
-select h.id, h.account_id, h.lifecycle_id, h.authorized_minor, h.captured_minor, h.held_minor, h.status, h.expires_at, h.created_at, h.updated_at
-  from hold_events e join holds h on h.id = e.hold_id
- where e.idempotency_key = @idempotency_key;
 
 -- name: InsertHoldEvent :one
 -- The idempotency claim. A repeated key inserts nothing and returns no row (it waits first if the other insert is still open).
@@ -47,7 +39,7 @@ update balances
    set held_minor = held_minor + @amount_minor::bigint, version = version + 1
  where account_id = @account_id and posted_minor - held_minor >= @amount_minor::bigint;
 
--- name: ReleaseFunds :execrows
+-- name: ReleaseFunds :exec
 update balances
    set held_minor = held_minor - @amount_minor::bigint, version = version + 1
  where account_id = @account_id;

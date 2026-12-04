@@ -42,53 +42,6 @@ func (q *Queries) DecreaseHold(ctx context.Context, arg DecreaseHoldParams) (Hol
 	return i, err
 }
 
-const getAccountByID = `-- name: GetAccountByID :one
-select id, code, kind, currency from accounts where id = $1
-`
-
-type GetAccountByIDRow struct {
-	ID       uuid.UUID
-	Code     string
-	Kind     string
-	Currency string
-}
-
-func (q *Queries) GetAccountByID(ctx context.Context, id uuid.UUID) (GetAccountByIDRow, error) {
-	row := q.db.QueryRow(ctx, getAccountByID, id)
-	var i GetAccountByIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.Code,
-		&i.Kind,
-		&i.Currency,
-	)
-	return i, err
-}
-
-const getHoldByEventKey = `-- name: GetHoldByEventKey :one
-select h.id, h.account_id, h.lifecycle_id, h.authorized_minor, h.captured_minor, h.held_minor, h.status, h.expires_at, h.created_at, h.updated_at
-  from hold_events e join holds h on h.id = e.hold_id
- where e.idempotency_key = $1
-`
-
-func (q *Queries) GetHoldByEventKey(ctx context.Context, idempotencyKey string) (Hold, error) {
-	row := q.db.QueryRow(ctx, getHoldByEventKey, idempotencyKey)
-	var i Hold
-	err := row.Scan(
-		&i.ID,
-		&i.AccountID,
-		&i.LifecycleID,
-		&i.AuthorizedMinor,
-		&i.CapturedMinor,
-		&i.HeldMinor,
-		&i.Status,
-		&i.ExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getHoldByLifecycle = `-- name: GetHoldByLifecycle :one
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds where lifecycle_id = $1
@@ -260,8 +213,8 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
   from holds where lifecycle_id = $1 for no key update
 `
 
-// First lock of every hold operation (the hold before its balance row). No key update, so the foreign keys of
-// hold_events rows inserted meanwhile do not queue behind it.
+// First lock of every hold operation (the hold before its balance row). No key update is the mode the later UPDATE
+// of the hold takes anyway, since no key column changes.
 func (q *Queries) LockHoldByLifecycle(ctx context.Context, lifecycleID string) (Hold, error) {
 	row := q.db.QueryRow(ctx, lockHoldByLifecycle, lifecycleID)
 	var i Hold
@@ -280,7 +233,7 @@ func (q *Queries) LockHoldByLifecycle(ctx context.Context, lifecycleID string) (
 	return i, err
 }
 
-const releaseFunds = `-- name: ReleaseFunds :execrows
+const releaseFunds = `-- name: ReleaseFunds :exec
 update balances
    set held_minor = held_minor - $1::bigint, version = version + 1
  where account_id = $2
@@ -291,12 +244,9 @@ type ReleaseFundsParams struct {
 	AccountID   uuid.UUID
 }
 
-func (q *Queries) ReleaseFunds(ctx context.Context, arg ReleaseFundsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseFunds, arg.AmountMinor, arg.AccountID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) ReleaseFunds(ctx context.Context, arg ReleaseFundsParams) error {
+	_, err := q.db.Exec(ctx, releaseFunds, arg.AmountMinor, arg.AccountID)
+	return err
 }
 
 const reserveFunds = `-- name: ReserveFunds :execrows

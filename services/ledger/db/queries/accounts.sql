@@ -12,3 +12,6 @@ select id, code, kind, currency from accounts where code = @code;
 
 -- name: GetAccountsByCodes :many
 select id, code, kind, currency from accounts where code = any(@codes::text[]);
+
+-- name: GetAccountByID :one
+select id, code, kind, currency from accounts where id = @id;

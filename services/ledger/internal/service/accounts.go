@@ -23,6 +23,9 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
 			"only customer:<id> accounts can be created; system accounts are seeded by the migration")
 	}
+	if err := checkText("code", req.GetCode()); err != nil {
+		return nil, err
+	}
 	var account db.CreateAccountRow
 	err := l.inTx(ctx, "create account", func(q *db.Queries) error {
 		var err error
@@ -62,6 +65,9 @@ func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest
 		}
 		row, err = q.GetBalanceByID(ctx, id)
 	case *ledgerv1.GetBalanceRequest_AccountCode:
+		if err := checkText("account_code", a.AccountCode); err != nil {
+			return nil, err
+		}
 		var byCode db.GetBalanceByCodeRow
 		byCode, err = q.GetBalanceByCode(ctx, a.AccountCode)
 		row = db.GetBalanceByIDRow(byCode)

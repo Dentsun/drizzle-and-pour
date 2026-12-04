@@ -74,6 +74,29 @@ func (q *Queries) GetAccountByCode(ctx context.Context, code string) (GetAccount
 	return i, err
 }
 
+const getAccountByID = `-- name: GetAccountByID :one
+select id, code, kind, currency from accounts where id = $1
+`
+
+type GetAccountByIDRow struct {
+	ID       uuid.UUID
+	Code     string
+	Kind     string
+	Currency string
+}
+
+func (q *Queries) GetAccountByID(ctx context.Context, id uuid.UUID) (GetAccountByIDRow, error) {
+	row := q.db.QueryRow(ctx, getAccountByID, id)
+	var i GetAccountByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.Kind,
+		&i.Currency,
+	)
+	return i, err
+}
+
 const getAccountsByCodes = `-- name: GetAccountsByCodes :many
 select id, code, kind, currency from accounts where code = any($1::text[])
 `

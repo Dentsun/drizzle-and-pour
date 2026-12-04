@@ -175,7 +175,7 @@ func (d *DB) TrialBalance(ctx context.Context) (debitNormal, creditNormal int64,
 
 // AssertHeldMatchesActiveHolds fails the test unless, for every account, balances.held_minor equals the sum of
 // its active holds' held_minor (INV-4 and INV-6 bookkeeping), and no hold that left active still holds funds.
-// It reads as the table owner, so it sees committed rows only.
+// It reads committed rows on its own connection, so call it after the calls under test have returned.
 func (d *DB) AssertHeldMatchesActiveHolds(t testing.TB) {
 	t.Helper()
 	ctx := context.Background()

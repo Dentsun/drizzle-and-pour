@@ -541,26 +541,30 @@ func TestGetBalance_ShowsHeldAndAvailable(t *testing.T) {
 
 func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
 	for name, tc := range map[string]struct {
-		setup func(e *env, t *testing.T, alice string)
-		call  func(e *env, t *testing.T) (*ledgerv1.Hold, error)
-		held  int64
+		setup  func(e *env, t *testing.T, alice string)
+		call   func(e *env, t *testing.T) (*ledgerv1.Hold, error)
+		held   int64
+		events int // reverse and tombstone rows the one effect writes
 	}{
 		"full release": {
-			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
-			call:  func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
-			held:  0,
+			setup:  func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
+			call:   func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
+			held:   0,
+			events: 1,
 		},
 		"partial release": {
 			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
 			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
 				return e.release(ctxT(t), "rev:L1:1", "L1", 700, "")
 			},
-			held: 1300,
+			held:   1300,
+			events: 1,
 		},
 		"tombstone for a missing hold": {
-			setup: func(e *env, t *testing.T, alice string) {},
-			call:  func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
-			held:  0,
+			setup:  func(e *env, t *testing.T, alice string) {},
+			call:   func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
+			held:   0,
+			events: 1,
 		},
 		"void of an applied increment": {
 			setup: func(e *env, t *testing.T, alice string) {
@@ -570,14 +574,16 @@ func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
 			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
 				return e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
 			},
-			held: 2000,
+			held:   2000,
+			events: 1,
 		},
 		"void of an increment that never landed": {
 			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
 			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
 				return e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
 			},
-			held: 2000,
+			held:   2000,
+			events: 2, // the void's own reverse row and the tombstone under the increment's key
 		},
 	} {
 		for _, mode := range []string{"duplicate", "concurrent"} {
@@ -598,8 +604,8 @@ func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
 					idempotencytest.Concurrent(t, 20, call)
 				}
 				e.requireHeld(t, "customer:alice", tc.held)
-				if n := e.countWhere(t, "select count(*) from hold_events where kind in ('reverse', 'tombstone')"); n != 1 {
-					t.Fatalf("%d reverse or tombstone events, want exactly 1", n)
+				if n := e.countWhere(t, "select count(*) from hold_events where kind in ('reverse', 'tombstone')"); n != tc.events {
+					t.Fatalf("%d reverse or tombstone events, want %d", n, tc.events)
 				}
 				e.db.AssertHeldMatchesActiveHolds(t)
 			})
@@ -731,9 +737,106 @@ func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
 	for _, code := range []string{"customer:a", "customer:b", "customer:c"} {
-		if b := e.balance(t, code); b.PostedMinor != 6000 || b.HeldMinor < 0 {
-			t.Fatalf("%s balance = %v: holds must not move posted money", code, b)
+		if b := e.balance(t, code); b.PostedMinor != 6000 || b.HeldMinor > b.PostedMinor {
+			t.Fatalf("%s balance = %v: holds must not move posted money or reserve more than it's worth", code, b)
 		}
 	}
 	e.assertTrialBalance(t)
+}
+
+// Ten accounts each have 1000 posted and five base holds of 20, so 900 is available and three increments of 300
+// fit. Twenty callers per account use distinct keys and spread over the five holds, so increments race both on
+// one hold row (which serialises them) and across holds on one balance row (which only the conditional
+// UPDATE protects).
+func TestIncrementHold_ConcurrentCannotOverspend(t *testing.T) {
+	const accounts, holds, contenders = 10, 5, 20
+	e := newEnv(t)
+	lifecycle := func(a, h int) string { return fmt.Sprintf("B%d-%d", a, h) }
+	for a := range accounts {
+		id := e.customer(t, fmt.Sprintf("acct%d", a), 1000)
+		for h := range holds {
+			e.mustPlace(t, "hold:"+lifecycle(a, h), id, lifecycle(a, h), 20)
+		}
+	}
+	var ok, insufficient [accounts]atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	ctx := ctxT(t)
+	for a := range accounts {
+		for i := range contenders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := e.increment(ctx, fmt.Sprintf("inc:%s:%d", lifecycle(a, i%holds), i), lifecycle(a, i%holds), 300)
+				switch {
+				case err == nil:
+					ok[a].Add(1)
+				case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
+					insufficient[a].Add(1)
+				default:
+					t.Errorf("increment %d-%d: %v", a, i, err)
+				}
+			}()
+		}
+	}
+	close(start)
+	wg.Wait()
+	for a := range accounts {
+		if ok[a].Load() != 3 || insufficient[a].Load() != contenders-3 {
+			t.Errorf("account %d: %d increments succeeded and %d were refused, want 3 and %d", a, ok[a].Load(), insufficient[a].Load(), contenders-3)
+		}
+		if b := e.balance(t, fmt.Sprintf("customer:acct%d", a)); b.HeldMinor != 1000 || b.HeldMinor > b.PostedMinor {
+			t.Errorf("account %d: held %d with posted %d, want held 1000 and never above posted", a, b.HeldMinor, b.PostedMinor)
+		}
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// A void that never found its increment records the void's own key too, so reusing that key as a plain
+// release replays the void instead of releasing the whole hold.
+func TestReleaseHold_VoidKeyReuseReplaysAfterTombstoneVoid(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+
+	h := e.mustRelease(t, "void:L1:1", "L1", 0, "")
+	requireHold(t, h, ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+	e.requireHeld(t, "customer:alice", 2000)
+
+	// The same holds when the increment was already voided under another key.
+	e.mustRelease(t, "void:L1:2", "L1", 0, "inc:L1:1")
+	requireHold(t, e.mustRelease(t, "void:L1:2", "L1", 0, ""), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// Documents a known gap (the shortcut in releaseHold): the caller derives the void key from the increment key, so
+// a second void of the same increment under a different key is not recognised and frees base-authorization money.
+func TestIncrementVoid_SecondVoidUnderOtherKeyIsNotDetected(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustIncrement(t, "inc:L1:1", "L1", 300)
+	e.mustRelease(t, "void:A", "L1", 0, "inc:L1:1")
+	e.mustRelease(t, "void:B", "L1", 0, "inc:L1:1")
+	e.requireHeld(t, "customer:alice", 1700)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestHoldCalls_RefuseOversizedAndNULText(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	for name, bad := range map[string]string{"too long": strings.Repeat("x", 3000), "NUL byte": "a\x00b"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := e.place(ctxT(t), "hold:"+bad, alice, "L1", 100)
+			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			_, err = e.release(ctxT(t), "rev:L1", bad, 0, "")
+			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			_, err = e.post(ctxT(t), bad, "capital", nil, debit("treasury_usdc", 100), credit("equity_capital", 100))
+			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			_, err = e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: "customer:" + bad})
+			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		})
+	}
 }

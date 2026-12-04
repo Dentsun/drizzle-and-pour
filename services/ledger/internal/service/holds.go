@@ -18,7 +18,9 @@ import (
 // Hold statuses and hold_events kinds, as the migration's CHECK constraints spell them.
 const (
 	holdActive   = "active"
+	holdCaptured = "captured"
 	holdReversed = "reversed"
+	holdExpired  = "expired"
 
 	eventPlace     = "place"
 	eventIncrement = "increment"
@@ -55,11 +57,11 @@ func holdProto(h db.Hold) *ledgerv1.Hold {
 	switch h.Status {
 	case holdActive:
 		status = ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
-	case "captured":
+	case holdCaptured:
 		status = ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED
 	case holdReversed:
 		status = ledgerv1.HoldStatus_HOLD_STATUS_REVERSED
-	case "expired":
+	case holdExpired:
 		status = ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED
 	}
 	return &ledgerv1.Hold{
@@ -105,17 +107,9 @@ func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string, kind
 // back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
 // (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the original one.
 func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
-	amount, err := holdAmount(req.GetAmount())
-	accountID, idErr := uuid.Parse(req.GetAccountId())
-	switch {
-	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
-		return nil, invalid("idempotency_key and lifecycle_id are required")
-	case err != nil:
+	accountID, amount, err := validatePlace(req)
+	if err != nil {
 		return nil, err
-	case idErr != nil:
-		return nil, invalid("account_id is not a UUID")
-	case req.GetExpiresAt().CheckValid() != nil:
-		return nil, invalid("expires_at is required")
 	}
 	var hold db.Hold
 	err = l.inTx(ctx, "place hold", func(q *db.Queries) error {
@@ -127,6 +121,33 @@ func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) 
 		return nil, err
 	}
 	return &ledgerv1.PlaceHoldResponse{Hold: holdProto(hold)}, nil
+}
+
+func validatePlace(req *ledgerv1.PlaceHoldRequest) (accountID uuid.UUID, amount int64, err error) {
+	if err := validateKeys(req.GetIdempotencyKey(), req.GetLifecycleId()); err != nil {
+		return uuid.Nil, 0, err
+	}
+	if amount, err = holdAmount(req.GetAmount()); err != nil {
+		return uuid.Nil, 0, err
+	}
+	if accountID, err = uuid.Parse(req.GetAccountId()); err != nil {
+		return uuid.Nil, 0, invalid("account_id is not a UUID")
+	}
+	if req.GetExpiresAt().CheckValid() != nil {
+		return uuid.Nil, 0, invalid("expires_at is required")
+	}
+	return accountID, amount, nil
+}
+
+// validateKeys checks the two texts every hold call carries.
+func validateKeys(key, lifecycleID string) error {
+	if key == "" || lifecycleID == "" {
+		return invalid("idempotency_key and lifecycle_id are required")
+	}
+	if err := checkText("idempotency_key", key); err != nil {
+		return err
+	}
+	return checkText("lifecycle_id", lifecycleID)
 }
 
 func placeHold(ctx context.Context, q *db.Queries, req *ledgerv1.PlaceHoldRequest, accountID uuid.UUID, amount int64) (db.Hold, error) {
@@ -190,11 +211,8 @@ func existingForPlace(ctx context.Context, q *db.Queries, lifecycleID, key strin
 // so a concurrent void of this increment, a duplicate and a release all queue behind each other. A tombstone
 // under the key (the increment's void arrived first) fails with LIFECYCLE_REVERSED.
 func (l *Ledger) IncrementHold(ctx context.Context, req *ledgerv1.IncrementHoldRequest) (*ledgerv1.IncrementHoldResponse, error) {
-	amount, err := holdAmount(req.GetAmount())
-	switch {
-	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
-		return nil, invalid("idempotency_key and lifecycle_id are required")
-	case err != nil:
+	amount, err := validateIncrement(req)
+	if err != nil {
 		return nil, err
 	}
 	var hold db.Hold
@@ -207,6 +225,13 @@ func (l *Ledger) IncrementHold(ctx context.Context, req *ledgerv1.IncrementHoldR
 		return nil, err
 	}
 	return &ledgerv1.IncrementHoldResponse{Hold: holdProto(hold)}, nil
+}
+
+func validateIncrement(req *ledgerv1.IncrementHoldRequest) (int64, error) {
+	if err := validateKeys(req.GetIdempotencyKey(), req.GetLifecycleId()); err != nil {
+		return 0, err
+	}
+	return holdAmount(req.GetAmount())
 }
 
 func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHoldRequest, amount int64) (db.Hold, error) {
@@ -252,14 +277,15 @@ func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHo
 //   - increment_key set: only that increment's stored amount comes back; if the increment never landed, a
 //     tombstone event under its key makes a late IncrementHold fail.
 //
-// shortcut: releasing one increment twice under two different release keys is not detected; the caller derives
-// the release key from the increment key, and the clamp to the remaining held keeps holds and balances consistent.
+// A partial release or a void lowers authorized_minor and held_minor together; a full release leaves authorized_minor
+// as it was and sets held_minor to 0.
+//
+// shortcut: a second void of the same increment under a different release key is not recognised and frees
+// base-authorization money the network still treats as approved (place 2000, increment 300, void under key A then
+// key B: held ends 1700), upgrade: store a voided-increment marker on the hold (needs a schema decision).
 func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldRequest) (*ledgerv1.ReleaseHoldResponse, error) {
-	switch {
-	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
-		return nil, invalid("idempotency_key and lifecycle_id are required")
-	case req.GetAmountMinor() < 0:
-		return nil, invalid("amount_minor must not be negative")
+	if err := validateRelease(req); err != nil {
+		return nil, err
 	}
 	var hold *db.Hold
 	err := l.inTx(ctx, "release hold", func(q *db.Queries) error {
@@ -277,11 +303,23 @@ func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldReque
 	return resp, nil
 }
 
+func validateRelease(req *ledgerv1.ReleaseHoldRequest) error {
+	if err := validateKeys(req.GetIdempotencyKey(), req.GetLifecycleId()); err != nil {
+		return err
+	}
+	if req.GetAmountMinor() < 0 {
+		return invalid("amount_minor must not be negative")
+	}
+	return checkText("increment_key", req.GetIncrementKey())
+}
+
 func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
 	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 	if errors.Is(err, pgx.ErrNoRows) {
 		if req.GetIncrementKey() != "" {
-			return nil, nil // shortcut: a void that overtakes both the base hold and its increment leaves no trace
+			// shortcut: a void that overtakes both the base hold and its increment leaves no trace, so a late
+			// increment after a late base hold still lands, upgrade: a tombstone that needs no hold row (schema decision).
+			return nil, nil
 		}
 		hold, err = q.InsertTombstoneHold(ctx, db.InsertTombstoneHoldParams{AccountID: tombstoneAccountID, LifecycleID: req.GetLifecycleId()})
 		if err == nil {
@@ -335,22 +373,18 @@ func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRe
 
 func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
 	inc, err := storedEvent(ctx, q, hold, req.GetIncrementKey())
-	if errors.Is(err, pgx.ErrNoRows) {
-		claimed, err := claim(ctx, q, hold.ID, req.GetIncrementKey(), eventTombstone, 0)
-		if err == nil && !claimed {
-			err = errKeyReused
-		}
-		return &hold, err
-	}
+	unseen := errors.Is(err, pgx.ErrNoRows)
 	switch {
-	case err != nil:
+	case err != nil && !unseen:
 		return nil, err
-	case inc.Kind == eventTombstone:
-		return &hold, nil
-	case inc.Kind != eventIncrement:
+	case !unseen && inc.Kind != eventIncrement && inc.Kind != eventTombstone:
 		return nil, errNotIncrement
 	}
-	amount := min(inc.AmountMinor, hold.HeldMinor)
+	amount := int64(0)
+	if !unseen && inc.Kind == eventIncrement {
+		amount = min(inc.AmountMinor, hold.HeldMinor)
+	}
+	// The void's own key is claimed in every branch, so reusing it later for another release replays this void.
 	claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, amount)
 	if err != nil {
 		return nil, err
@@ -359,6 +393,16 @@ func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledger
 		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey(), eventReverse); err != nil {
 			return nil, err
 		}
+		return &hold, nil
+	}
+	if unseen {
+		claimed, err := claim(ctx, q, hold.ID, req.GetIncrementKey(), eventTombstone, 0)
+		if err == nil && !claimed {
+			err = errKeyReused
+		}
+		return &hold, err
+	}
+	if inc.Kind == eventTombstone {
 		return &hold, nil
 	}
 	if hold.Status != holdActive {
@@ -375,6 +419,5 @@ func releaseFunds(ctx context.Context, q *db.Queries, accountID uuid.UUID, amoun
 	if amount == 0 {
 		return nil
 	}
-	_, err := q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: accountID, AmountMinor: amount})
-	return err
+	return q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: accountID, AmountMinor: amount})
 }
