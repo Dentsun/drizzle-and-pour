@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -89,11 +90,11 @@ func claim(ctx context.Context, q *db.Queries, holdID uuid.UUID, key, kind strin
 	return err == nil, err
 }
 
-// storedEvent reads the event already stored under key, which must belong to h: a key reused on another
-// hold is refused rather than answered with that hold.
-func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string) (db.GetHoldEventByKeyRow, error) {
+// storedEvent reads the event already stored under key, which must belong to h and, when kinds is given, be of
+// one of those kinds: a key reused on another hold or for another operation is refused, not answered with h.
+func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string, kinds ...string) (db.GetHoldEventByKeyRow, error) {
 	ev, err := q.GetHoldEventByKey(ctx, key)
-	if err == nil && ev.HoldID != h.ID {
+	if err == nil && (ev.HoldID != h.ID || len(kinds) > 0 && !slices.Contains(kinds, ev.Kind)) {
 		return ev, errKeyReused
 	}
 	return ev, err
@@ -173,7 +174,7 @@ func existingForPlace(ctx context.Context, q *db.Queries, lifecycleID, key strin
 	}
 	ev, err := q.GetHoldEventByKey(ctx, key)
 	switch {
-	case err == nil && ev.HoldID == hold.ID:
+	case err == nil && ev.HoldID == hold.ID && ev.Kind == eventPlace:
 		return hold, nil
 	case err == nil:
 		return hold, errKeyReused
@@ -221,7 +222,7 @@ func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHo
 		return hold, err
 	}
 	if !claimed {
-		ev, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey())
+		ev, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey(), eventIncrement, eventTombstone)
 		if err != nil {
 			return hold, err
 		}
@@ -313,7 +314,7 @@ func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRe
 		return nil, err
 	}
 	if !claimed {
-		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey()); err != nil {
+		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey(), eventReverse); err != nil {
 			return nil, err
 		}
 		return &hold, nil
@@ -355,7 +356,7 @@ func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledger
 		return nil, err
 	}
 	if !claimed {
-		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey()); err != nil {
+		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey(), eventReverse); err != nil {
 			return nil, err
 		}
 		return &hold, nil

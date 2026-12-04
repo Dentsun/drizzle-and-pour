@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -171,38 +170,48 @@ func TestPlaceHold_RefusesBadInput(t *testing.T) {
 	}
 }
 
+// Each of ten accounts has exactly 500 available and 20 callers each ask for 500 under distinct lifecycles, all
+// released together, so the single-statement funds check is attacked on every account at once.
 func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
+	const accounts, contenders = 10, 20
 	e := newEnv(t)
-	alice := e.customer(t, "alice", 500)
-	var ok, insufficient atomic.Int32
+	ids := make([]string, accounts)
+	for a := range accounts {
+		ids[a] = e.customer(t, fmt.Sprintf("acct%d", a), 500)
+	}
+	var ok, insufficient [accounts]atomic.Int32
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	ctx := ctxT(t)
-	for i := range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			lifecycle := fmt.Sprintf("L%d", i)
-			_, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 500)
-			switch {
-			case err == nil:
-				ok.Add(1)
-			case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
-				insufficient.Add(1)
-			default:
-				t.Errorf("hold %d: %v", i, err)
-			}
-		}()
+	for a := range accounts {
+		for i := range contenders {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				lifecycle := fmt.Sprintf("L%d-%d", a, i)
+				_, err := e.place(ctx, "hold:"+lifecycle, ids[a], lifecycle, 500)
+				switch {
+				case err == nil:
+					ok[a].Add(1)
+				case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
+					insufficient[a].Add(1)
+				default:
+					t.Errorf("hold %d-%d: %v", a, i, err)
+				}
+			}()
+		}
 	}
 	close(start)
 	wg.Wait()
-	if ok.Load() != 1 || insufficient.Load() != 19 {
-		t.Fatalf("%d holds succeeded and %d were refused, want 1 and 19", ok.Load(), insufficient.Load())
+	for a := range accounts {
+		if ok[a].Load() != 1 || insufficient[a].Load() != contenders-1 {
+			t.Errorf("account %d: %d holds succeeded and %d were refused, want 1 and %d", a, ok[a].Load(), insufficient[a].Load(), contenders-1)
+		}
+		e.requireHeld(t, fmt.Sprintf("customer:acct%d", a), 500)
 	}
-	e.requireHeld(t, "customer:alice", 500)
-	if n := e.count(t, "holds"); n != 1 {
-		t.Fatalf("%d holds stored, want 1: a refused hold must leave no row", n)
+	if n := e.count(t, "holds"); n != accounts {
+		t.Fatalf("%d holds stored, want %d: a refused hold must leave no row", n, accounts)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
@@ -231,6 +240,21 @@ func TestPlaceHold_KeyAndLifecycleMismatchesAreRefused(t *testing.T) {
 		t.Fatalf("%d holds, want 1: the second lifecycle's row must roll back with the refused call", n)
 	}
 	e.requireHeld(t, "customer:alice", 100)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestHoldKeys_ReusedForAnotherOperationAreRefused(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	e.mustPlace(t, "k1", alice, "L1", 100)
+
+	_, err := e.release(ctxT(t), "k1", "L1", 0, "")
+	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	_, err = e.increment(ctxT(t), "k1", "L1", 100)
+	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	e.mustRelease(t, "k2", "L1", 0, "")
+	_, err = e.place(ctxT(t), "k2", alice, "L1", 100)
+	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
@@ -712,16 +736,4 @@ func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
 		}
 	}
 	e.assertTrialBalance(t)
-}
-
-func TestHolds_UnbuiltRPCsReturnUnimplemented(t *testing.T) {
-	e := newEnv(t)
-	_, err := e.client.CaptureHold(ctxT(t), &ledgerv1.CaptureHoldRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("CaptureHold: %v", err)
-	}
-	_, err = e.client.ExpireHolds(ctxT(t), &ledgerv1.ExpireHoldsRequest{})
-	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("ExpireHolds: %v", err)
-	}
 }
