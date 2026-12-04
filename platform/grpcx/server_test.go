@@ -20,7 +20,7 @@ type harness struct {
 	done   chan error
 }
 
-func start(t *testing.T) *harness {
+func start(t *testing.T, opts ...func(*Server)) *harness {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -35,6 +35,9 @@ func start(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	h := &harness{srv: NewServer(), client: grpc_health_v1.NewHealthClient(conn), cancel: cancel, done: make(chan error, 1)}
+	for _, o := range opts {
+		o(h.srv)
+	}
 	go func() { h.done <- h.srv.Serve(ctx, lis) }()
 	return h
 }
@@ -78,7 +81,9 @@ func TestSetServingDrains(t *testing.T) {
 
 func TestUnknownServiceIsNotFound(t *testing.T) {
 	h := start(t)
-	_, err := h.client.Check(context.Background(), &grpc_health_v1.HealthCheckRequest{Service: "nope"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := h.client.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "nope"})
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("got %v, want NotFound", err)
 	}
@@ -96,6 +101,63 @@ func TestServeStopsGracefullyOnCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after cancel")
+	}
+}
+
+// watchOverall opens a Health/Watch stream on the overall service and consumes the initial SERVING.
+func (h *harness) watchOverall(t *testing.T) (grpc_health_v1.Health_WatchClient, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	w, err := h.client.Watch(ctx, &grpc_health_v1.HealthCheckRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := w.Recv()
+	if err != nil || resp.Status != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("first Watch message = %v, %v; want SERVING", resp, err)
+	}
+	return w, cancel
+}
+
+func TestServeWaitsForOpenStreamsThenReturns(t *testing.T) {
+	h := start(t)
+	w, cancelWatch := h.watchOverall(t)
+
+	h.cancel()
+	resp, err := w.Recv()
+	if err != nil || resp.Status != grpc_health_v1.HealthCheckResponse_NOT_SERVING {
+		t.Fatalf("Watch after cancel = %v, %v; want NOT_SERVING", resp, err)
+	}
+	select {
+	case err := <-h.done:
+		t.Fatalf("Serve returned %v while a stream was still open", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	cancelWatch()
+	select {
+	case err := <-h.done:
+		if err != nil {
+			t.Fatalf("Serve returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the stream closed")
+	}
+}
+
+func TestServeForcesStopAfterStopTimeout(t *testing.T) {
+	h := start(t, func(s *Server) { s.StopTimeout = 200 * time.Millisecond })
+	h.watchOverall(t)
+
+	h.cancel()
+	select {
+	case err := <-h.done:
+		if err != nil {
+			t.Fatalf("Serve returned %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve stayed blocked on an open stream past StopTimeout")
 	}
 }
 

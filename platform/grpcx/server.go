@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -15,12 +16,15 @@ import (
 // *grpc.Server is for registering services; use Serve below, not the embedded one.
 type Server struct {
 	*grpc.Server
-	health *health.Server
+	// StopTimeout bounds how long Serve waits for open streams (a health Watch ends only when
+	// its client cancels) after ctx is cancelled before it forces a stop. NewServer sets 10s.
+	StopTimeout time.Duration
+	health      *health.Server
 }
 
 // NewServer returns a server whose overall health ("") starts as SERVING.
 func NewServer(opts ...grpc.ServerOption) *Server {
-	s := &Server{Server: grpc.NewServer(opts...), health: health.NewServer()}
+	s := &Server{Server: grpc.NewServer(opts...), StopTimeout: 10 * time.Second, health: health.NewServer()}
 	grpc_health_v1.RegisterHealthServer(s.Server, s.health)
 	return s
 }
@@ -35,7 +39,8 @@ func (s *Server) SetServing(service string, ok bool) {
 }
 
 // Serve accepts connections on lis until ctx is cancelled, then reports NOT_SERVING
-// and stops gracefully, waiting for in-flight RPCs. It returns nil after a clean stop.
+// and stops gracefully, waiting up to StopTimeout for in-flight RPCs before forcing a stop.
+// It returns nil after a clean or forced stop.
 func (s *Server) Serve(ctx context.Context, lis net.Listener) error {
 	errc := make(chan error, 1)
 	go func() { errc <- s.Server.Serve(lis) }()
@@ -45,7 +50,13 @@ func (s *Server) Serve(ctx context.Context, lis net.Listener) error {
 		return err
 	case <-ctx.Done():
 		s.health.Shutdown()
-		s.GracefulStop()
+		graceful := make(chan struct{})
+		go func() { s.GracefulStop(); close(graceful) }()
+		select {
+		case <-graceful:
+		case <-time.After(s.StopTimeout):
+			s.Stop()
+		}
 		// A stop that lands before the Serve goroutine starts makes it return ErrServerStopped.
 		if err := <-errc; !errors.Is(err, grpc.ErrServerStopped) {
 			return err

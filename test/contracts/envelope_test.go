@@ -45,3 +45,46 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 		t.Fatalf("payload changed: %v", &got)
 	}
 }
+
+func TestEnvelopeWithoutPayloadRoundTrip(t *testing.T) {
+	for name, in := range map[string]*eventsv1.Envelope{
+		"nil payload":   {EventId: "e1", Type: "card.authorized"},
+		"empty message": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, err := proto.Marshal(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out eventsv1.Envelope
+			if err := proto.Unmarshal(b, &out); err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(in, &out) {
+				t.Fatalf("round trip changed the message:\n in: %v\nout: %v", in, &out)
+			}
+			if out.Payload != nil {
+				t.Fatalf("payload appeared from nowhere: %v", out.Payload)
+			}
+		})
+	}
+}
+
+func TestEnvelopeUnknownPayloadTypeSurvives(t *testing.T) {
+	const typeURL = "type.example.com/drizzle.unknown.v1.Thing"
+	in := &eventsv1.Envelope{Payload: &anypb.Any{TypeUrl: typeURL, Value: []byte{0x08, 0x01}}}
+	b, err := proto.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out eventsv1.Envelope
+	if err := proto.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Payload.GetTypeUrl() != typeURL || !proto.Equal(in, &out) {
+		t.Fatalf("unknown payload not preserved: %v", &out)
+	}
+	if err := out.Payload.UnmarshalTo(&timestamppb.Timestamp{}); err == nil {
+		t.Fatal("UnmarshalTo into the wrong message type succeeded")
+	}
+}
