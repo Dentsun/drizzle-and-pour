@@ -1,0 +1,288 @@
+syntax = "proto3";
+
+package drizzle.ledger.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1;ledgerv1";
+
+// LedgerService is the one place money state lives: double-entry postings, holds and balances.
+// Every mutating call carries an idempotency key. A refused call returns a gRPC status whose
+// details hold one LedgerError, so callers branch on the Reason, not on message text.
+service LedgerService {
+  // CreateAccount creates a customer account and its balance row. Only "customer:<id>" codes are accepted;
+  // the code is the idempotency key.
+  rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
+  // PostTransaction posts balanced entries in one database transaction.
+  rpc PostTransaction(PostTransactionRequest) returns (PostTransactionResponse);
+  // PlaceHold reserves part of a customer's balance for one card transaction.
+  rpc PlaceHold(PlaceHoldRequest) returns (PlaceHoldResponse);
+  // IncrementHold adds to an active hold.
+  rpc IncrementHold(IncrementHoldRequest) returns (IncrementHoldResponse);
+  // ReleaseHold releases a whole hold, part of it, or one increment; the hold ends reversed when fully released.
+  rpc ReleaseHold(ReleaseHoldRequest) returns (ReleaseHoldResponse);
+  // CaptureHold posts the clearing transaction for a purchase and settles the hold in one database transaction.
+  rpc CaptureHold(CaptureHoldRequest) returns (CaptureHoldResponse);
+  // ExpireHolds expires active holds that passed their expiry at the caller's as_of.
+  rpc ExpireHolds(ExpireHoldsRequest) returns (ExpireHoldsResponse);
+  // GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  // ListTransactions pages transactions by ascending ID.
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+  // ListHolds pages holds by ascending ID.
+  rpc ListHolds(ListHoldsRequest) returns (ListHoldsResponse);
+  // TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
+  rpc TrialBalance(TrialBalanceRequest) returns (TrialBalanceResponse);
+}
+
+// Money is an amount in minor units (cents for USD) with its ISO 4217 code.
+message Money {
+  int64 amount_minor = 1;
+  string currency = 2;
+}
+
+// Reason says why a call was refused. It travels in LedgerError.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_INSUFFICIENT_FUNDS = 1;
+  REASON_CARD_NOT_FOUND = 2;
+  REASON_CARD_INACTIVE = 3;
+  REASON_CARD_EXPIRED = 4;
+  REASON_CURRENCY_NOT_SUPPORTED = 5;
+  REASON_MCC_BLOCKED = 6;
+  REASON_LIMIT_EXCEEDED = 7;
+  REASON_HOLD_NOT_FOUND = 8;
+  REASON_HOLD_NOT_ACTIVE = 9;
+  REASON_UNBALANCED = 10;
+  REASON_ACCOUNT_NOT_FOUND = 11;
+  // A tombstone exists for this lifecycle ID or increment key.
+  REASON_LIFECYCLE_REVERSED = 12;
+  // The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
+  REASON_INVALID_POSTING = 13;
+}
+
+// LedgerError is the one detail attached to every refusal that has a Reason (see status.WithDetails).
+message LedgerError {
+  Reason reason = 1;
+}
+
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_DEBIT = 1;
+  DIRECTION_CREDIT = 2;
+}
+
+enum HoldStatus {
+  HOLD_STATUS_UNSPECIFIED = 0;
+  HOLD_STATUS_ACTIVE = 1;
+  HOLD_STATUS_CAPTURED = 2;
+  HOLD_STATUS_REVERSED = 3;
+  HOLD_STATUS_EXPIRED = 4;
+}
+
+enum MatchKind {
+  MATCH_KIND_UNSPECIFIED = 0;
+  MATCH_KIND_MATCHED = 1;
+  MATCH_KIND_FORCE_POST = 2;
+  MATCH_KIND_LATE = 3;
+}
+
+message Account {
+  string id = 1;
+  string code = 2;
+  // One of asset, liability, revenue, expense, equity.
+  string kind = 3;
+  string currency = 4;
+}
+
+message Entry {
+  string account_code = 1;
+  Direction direction = 2;
+  int64 amount_minor = 3;
+}
+
+message Transaction {
+  string id = 1;
+  string idempotency_key = 2;
+  string type = 3;
+  // YYYY-MM-DD, from the caller.
+  string business_date = 4;
+  repeated Entry entries = 5;
+  google.protobuf.Struct reference = 6;
+  string reverses = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message Hold {
+  string id = 1;
+  string account_id = 2;
+  string lifecycle_id = 3;
+  int64 authorized_minor = 4;
+  int64 captured_minor = 5;
+  int64 held_minor = 6;
+  HoldStatus status = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message CreateAccountRequest {
+  // customer:<account_id> only; the code is the idempotency key.
+  string code = 1;
+}
+
+message CreateAccountResponse {
+  Account account = 1;
+}
+
+message PostTransactionRequest {
+  string idempotency_key = 1;
+  // The posting rule name, for example "clearing".
+  string type = 2;
+  // YYYY-MM-DD.
+  string business_date = 3;
+  // Must balance.
+  repeated Entry entries = 4;
+  // The cause: lifecycle_id, clearing_record_id, tx_hash and so on.
+  google.protobuf.Struct reference = 5;
+  // Adjustment only: the transaction being corrected.
+  string reverses = 6;
+}
+
+message PostTransactionResponse {
+  Transaction transaction = 1;
+}
+
+message PlaceHoldRequest {
+  string idempotency_key = 1;
+  string account_id = 2;
+  string lifecycle_id = 3;
+  Money amount = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+message PlaceHoldResponse {
+  Hold hold = 1;
+}
+
+message IncrementHoldRequest {
+  // Also the key a later ReleaseHold names in increment_key to void this increment.
+  string idempotency_key = 1;
+  string lifecycle_id = 2;
+  Money amount = 3;
+}
+
+message IncrementHoldResponse {
+  Hold hold = 1;
+}
+
+message ReleaseHoldRequest {
+  string idempotency_key = 1;
+  // May match no hold: a tombstone is recorded.
+  string lifecycle_id = 2;
+  // 0 releases all that remains.
+  int64 amount_minor = 3;
+  // Set to void one increment: releases only its amount.
+  string increment_key = 4;
+}
+
+message ReleaseHoldResponse {
+  Hold hold = 1;
+}
+
+message CaptureHoldRequest {
+  // The clearing record ID.
+  string idempotency_key = 1;
+  // May match no hold: the clearing is force-posted.
+  string lifecycle_id = 2;
+  string account_id = 3;
+  Money amount = 4;
+  int64 interchange_minor = 5;
+  // False when more clearings will follow.
+  bool final = 6;
+  string business_date = 7;
+}
+
+message CaptureHoldResponse {
+  Transaction transaction = 1;
+  Hold hold = 2;
+  MatchKind match_kind = 3;
+  bool overdrawn = 4;
+}
+
+message ExpireHoldsRequest {
+  // The cut-off from the caller's clock; keys are expire:<as_of date>:<hold id>.
+  google.protobuf.Timestamp as_of = 1;
+}
+
+message ExpireHoldsResponse {
+  repeated Hold holds = 1;
+}
+
+message GetBalanceRequest {
+  oneof account {
+    string account_id = 1;
+    string account_code = 2;
+  }
+  // Posted balance rebuilt from entries of transactions created at or before this instant; held is 0.
+  google.protobuf.Timestamp as_of = 3;
+}
+
+message Balance {
+  string account_id = 1;
+  string account_code = 2;
+  string currency = 3;
+  // In the account's normal direction.
+  int64 posted_minor = 4;
+  int64 held_minor = 5;
+  // posted_minor - held_minor.
+  int64 available_minor = 6;
+}
+
+message GetBalanceResponse {
+  Balance balance = 1;
+}
+
+message ListTransactionsRequest {
+  // Empty lists every account.
+  string account_id = 1;
+  // Default 50, maximum 200.
+  int32 limit = 2;
+  // The last ID seen; empty for the first page.
+  string page_token = 3;
+}
+
+message ListTransactionsResponse {
+  repeated Transaction transactions = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message ListHoldsRequest {
+  // Empty lists every account.
+  string account_id = 1;
+  // HOLD_STATUS_UNSPECIFIED lists every status.
+  HoldStatus status = 2;
+  // Default 50, maximum 200.
+  int32 limit = 3;
+  string page_token = 4;
+}
+
+message ListHoldsResponse {
+  repeated Hold holds = 1;
+  string next_page_token = 2;
+}
+
+message TrialBalanceRequest {
+  google.protobuf.Timestamp as_of = 1;
+}
+
+message TrialBalanceResponse {
+  // Sum of posted balances of asset and expense accounts.
+  int64 debit_normal_minor = 1;
+  // Sum of posted balances of liability, revenue and equity accounts.
+  int64 credit_normal_minor = 2;
+  bool balanced = 3;
+  repeated Balance accounts = 4;
+}
