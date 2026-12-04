@@ -214,6 +214,7 @@ func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
 		t.Fatalf("%d holds stored, want %d: a refused hold must leave no row", n, accounts)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 func TestPlaceHold_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
@@ -224,6 +225,7 @@ func TestPlaceHold_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
 	e.mustPost(t, "fund-more", "deposit_usdc", debit("deposit_usdc", 100), credit("customer:alice", 100))
 	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 200), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 200, 200)
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t) // the refused first request left no hold.placed behind
 }
 
 func TestPlaceHold_KeyAndLifecycleMismatchesAreRefused(t *testing.T) {
@@ -283,6 +285,7 @@ func TestPlaceHold_ConcurrentSameKeyOneEffect(t *testing.T) {
 		return wire(h)
 	})
 	e.requirePlacedOnce(t, 300)
+	e.requireEventsMatchState(t)
 }
 
 func (e *env) requirePlacedOnce(t *testing.T, held int64) {
@@ -378,6 +381,7 @@ func TestIncrementHold_ConcurrentSameKeyOneEffect(t *testing.T) {
 		t.Fatalf("%d increment events, want 1", n)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 func TestReleaseHold_BeforePlaceLeavesTombstone(t *testing.T) {
@@ -608,6 +612,7 @@ func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
 					t.Fatalf("%d reverse or tombstone events, want %d", n, tc.events)
 				}
 				e.db.AssertHeldMatchesActiveHolds(t)
+				e.requireEventsMatchState(t)
 			})
 		}
 	}
@@ -645,6 +650,7 @@ func TestReleaseHold_RacingPlaceHoldEndsReversed(t *testing.T) {
 	}
 	e.requireHeld(t, "customer:alice", 0)
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 // The same race for one increment: the void and the late increment may land in either order, and the increment's
@@ -679,6 +685,7 @@ func TestIncrementVoid_RacingIncrementNeverLeavesItsMoneyHeld(t *testing.T) {
 	}
 	e.requireHeld(t, "customer:alice", 30*1000)
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 // Several hundred mixed calls against three accounts and a small pool of lifecycles, so every operation
@@ -742,6 +749,7 @@ func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
 		}
 	}
 	e.assertTrialBalance(t)
+	e.requireEventsMatchState(t)
 }
 
 // Ten accounts each have 1000 posted and five base holds of 20, so 900 is available and three increments of 300
@@ -791,6 +799,7 @@ func TestIncrementHold_ConcurrentCannotOverspend(t *testing.T) {
 		}
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 // A void that never found its increment records the void's own key too, so reusing that key as a plain

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/money"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
@@ -97,9 +98,9 @@ func (l *Ledger) CaptureHold(ctx context.Context, req *ledgerv1.CaptureHoldReque
 		return nil, err
 	}
 	var res captureResult
-	err = l.inTx(ctx, "capture hold", func(q *db.Queries) error {
+	err = l.inTx(ctx, "capture hold", func(q *db.Queries, ev *events) error {
 		var err error
-		res, err = captureHold(ctx, q, c)
+		res, err = captureHold(ctx, q, ev, c)
 		return err
 	})
 	if err != nil {
@@ -112,7 +113,7 @@ func (l *Ledger) CaptureHold(ctx context.Context, req *ledgerv1.CaptureHoldReque
 	return resp, nil
 }
 
-func captureHold(ctx context.Context, q *db.Queries, c captureRequest) (captureResult, error) {
+func captureHold(ctx context.Context, q *db.Queries, ev *events, c captureRequest) (captureResult, error) {
 	account, err := q.GetAccountByID(ctx, c.accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return captureResult{}, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
@@ -157,7 +158,7 @@ func captureHold(ctx context.Context, q *db.Queries, c captureRequest) (captureR
 	if err != nil {
 		return captureResult{}, err
 	}
-	tx, created, err := insertPosting(ctx, q, postRequest{
+	tx, created, err := insertPosting(ctx, q, ev, postRequest{
 		key: c.key, typ: posting.Clearing, businessDate: c.businessDate, entries: entries, reference: ref,
 	})
 	if err != nil {
@@ -168,7 +169,12 @@ func captureHold(ctx context.Context, q *db.Queries, c captureRequest) (captureR
 		return replayCapture(tx, hold, c)
 	}
 	if hold != nil && hold.Status == holdActive {
-		if hold, err = settleActiveHold(ctx, q, *hold, c, release); err != nil {
+		if hold, err = settleActiveHold(ctx, q, ev, *hold, c, release); err != nil {
+			return captureResult{}, err
+		}
+	}
+	if overdrawn {
+		if err := reportOverdrawn(ctx, q, ev, tx, account.Code); err != nil {
 			return captureResult{}, err
 		}
 	}
@@ -229,7 +235,7 @@ func lockAndCheckOverdrawn(ctx context.Context, q *db.Queries, accounts map[stri
 
 // settleActiveHold moves an active hold on a capture: the capture event, the hold's own columns and the
 // customer's held balance, in the hold-then-balance order.
-func settleActiveHold(ctx context.Context, q *db.Queries, hold db.Hold, c captureRequest, release int64) (*db.Hold, error) {
+func settleActiveHold(ctx context.Context, q *db.Queries, ev *events, hold db.Hold, c captureRequest, release int64) (*db.Hold, error) {
 	claimed, err := claim(ctx, q, hold.ID, c.key, eventCapture, c.amount)
 	if err != nil {
 		return nil, err
@@ -241,7 +247,7 @@ func settleActiveHold(ctx context.Context, q *db.Queries, hold db.Hold, c captur
 	if err != nil {
 		return nil, err
 	}
-	return &updated, releaseFunds(ctx, q, hold.AccountID, release)
+	return &updated, releaseFunds(ctx, q, ev, updated, release, eventsv1.HoldReleased_REASON_CAPTURED)
 }
 
 // replayCapture answers a repeated key from the stored transaction. The stored row must be this capture's own:

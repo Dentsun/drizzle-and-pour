@@ -34,6 +34,6 @@ Kafka creates topics on first write with 3 partitions (`num.partitions`) and rep
 - With `snapshot.mode` `no_data`, rows committed before the connector is created are never published. Create the connector before the first event is written, or republish by hand.
 - Delivery is at least once. After a Connect restart the connector can re-send records from up to the offset flush interval (60 s by default), so consumers must be idempotent; the `inbox` table does that, keyed by the `id` header.
 - A connector slot that is down retains WAL without limit. The lag metric and alert come with the observability work.
-- Each image tag lives in two places, the compose file and the constants at the top of `platform/outbox`'s integration test, so a Kafka, Connect or Postgres upgrade changes both.
+- Each image tag lives in two places, the compose file and the constants at the top of `platform/outbox/outboxtest` (the stack that `platform/outbox`'s test and the ledger's Kafka test share, ADR 0022), so a Kafka, Connect or Postgres upgrade changes both.
 - `franz-go` is pinned at v1.21.7: v1.22 raises the module's Go version to 1.26, and the module stays on Go 1.25. The integration test starts its own Kafka, Connect and Postgres through `testcontainers-go`, so it needs about 3 GB of free Docker memory.
 - Measured with one connector and one event: Kafka about 430 MiB, Connect about 820 MiB (before lowering the heap cap from 640 MB to 512 MB), Postgres about 50 MiB.

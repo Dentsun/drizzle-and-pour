@@ -103,10 +103,19 @@ func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransact
 		return nil, err
 	}
 	var posted *ledgerv1.Transaction
-	err = l.inTx(ctx, "post transaction", func(q *db.Queries) error {
+	err = l.inTx(ctx, "post transaction", func(q *db.Queries, ev *events) error {
+		var created bool
 		var err error
-		posted, _, err = insertPosting(ctx, q, in)
-		return err
+		posted, created, err = insertPosting(ctx, q, ev, in)
+		if err != nil || !created || posting.FundsChecked(in.typ) { // a funds-checked posting cannot leave a customer below zero
+			return err
+		}
+		for _, code := range debitedCustomers(in.entries) {
+			if err := reportOverdrawn(ctx, q, ev, posted, code); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -117,11 +126,23 @@ func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransact
 var errReversesRefused = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
 	"reverses names an unknown transaction or one already corrected")
 
+// debitedCustomers lists, once each, the customer accounts the entries debit.
+func debitedCustomers(entries []posting.Entry) []string {
+	var out []string
+	for _, e := range entries {
+		if e.Direction == posting.Debit && posting.IsCustomerCode(e.AccountCode) && !slices.Contains(out, e.AccountCode) {
+			out = append(out, e.AccountCode)
+		}
+	}
+	return out
+}
+
 // insertPosting claims the idempotency key first, then writes the entries and balance changes through q.
 // A conflicting insert waits for the transaction holding the key: if that one commits, this request reads
 // its result and touches nothing else; if it rolls back, this insert succeeds and this request is the original.
-// created is false when the result is the stored one of an earlier request.
-func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv1.Transaction, bool, error) {
+// created is false when the result is the stored one of an earlier request; only a created transaction adds
+// its transaction.posted event to ev.
+func insertPosting(ctx context.Context, q *db.Queries, ev *events, in postRequest) (*ledgerv1.Transaction, bool, error) {
 	reference := []byte("{}")
 	if in.reference != nil {
 		var err error
@@ -161,10 +182,11 @@ func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv
 	if err := applyBalances(ctx, q, in.typ, accounts, in.entries); err != nil {
 		return nil, false, err
 	}
-	return transactionProto(db.Transaction{
+	posted := transactionProto(db.Transaction{
 		ID: inserted.ID, IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate,
 		Reverses: in.reverses, CreatedAt: inserted.CreatedAt,
-	}, in.reference, out), true, nil
+	}, in.reference, out)
+	return posted, true, ev.transactionPosted(posted, in.entries, accounts)
 }
 
 // storedTransaction rebuilds the response of the request that first claimed key, from the committed rows only.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -32,12 +33,18 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	d := ledgertest.New(t)
+	return &env{db: d, client: serve(t, d.App)}
+}
+
+// serve runs the service on pool behind a real listener and returns a client that calls it.
+func serve(t *testing.T, pool *pgxpool.Pool) ledgerv1.LedgerServiceClient {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := grpcx.NewServer()
-	ledgerv1.RegisterLedgerServiceServer(srv.Server, service.New(d.App))
+	ledgerv1.RegisterLedgerServiceServer(srv.Server, service.New(pool))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx, lis); close(done) }()
@@ -50,7 +57,7 @@ func newEnv(t *testing.T) *env {
 		cancel()
 		<-done
 	})
-	return &env{db: d, client: ledgerv1.NewLedgerServiceClient(conn)}
+	return ledgerv1.NewLedgerServiceClient(conn)
 }
 
 func ctxT(t *testing.T) context.Context {

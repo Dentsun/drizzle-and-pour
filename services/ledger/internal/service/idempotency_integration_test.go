@@ -72,6 +72,7 @@ func (e *env) assertPostedOnce(t *testing.T) {
 	if got := e.assertTrialBalance(t); got != 100 {
 		t.Fatalf("trial balance = %d, want 100", got)
 	}
+	e.requireEventCounts(t, map[string]int{evTxPosted: 1})
 }
 
 func TestPostTransaction_DuplicateReturnsStoredResult(t *testing.T) {
@@ -148,6 +149,7 @@ func TestPostTransaction_ConcurrentReversalReplayReturnsStoredResult(t *testing.
 	if got := e.posted(t, "customer:alice"); got != 20*400 {
 		t.Fatalf("alice = %d, want %d: each reversal must post once", got, 20*400)
 	}
+	e.requireEventsMatchState(t)
 }
 
 // Documents the gap that a request fingerprint would close (design doc section 9).
@@ -348,6 +350,7 @@ func TestPostTransaction_ConcurrentFailingAndSucceedingSameKey(t *testing.T) {
 			t.Fatalf("alice = %d, want 100", got)
 		}
 		e.assertTrialBalance(t)
+		e.requireEventsMatchState(t)
 	})
 }
 
@@ -369,6 +372,7 @@ func (e *env) assertOneAccount(t *testing.T, code string) {
 	if n := e.countWhere(t, "select count(*) from balances b join accounts a on a.id = b.account_id where a.code = $1", code); n != 1 {
 		t.Fatalf("%d balance rows for %s, want 1", n, code)
 	}
+	e.requireEventCounts(t, map[string]int{}) // creating an account publishes nothing
 }
 
 func TestCreateAccount_DuplicateReturnsSameAccount(t *testing.T) {

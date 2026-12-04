@@ -245,6 +245,10 @@ func TestCaptureHold_PostsExactlyOnce(t *testing.T) {
 				}
 				e.db.AssertHeldMatchesActiveHolds(t)
 				e.assertTrialBalance(t)
+				if n := len(e.outboxRows(t, evOverdrawn)); int64(n) != boolInt(tc.overdrawn) {
+					t.Fatalf("%d account.overdrawn events, want %d: one per overdrawn answer, none for a repeat", n, boolInt(tc.overdrawn))
+				}
+				e.requireEventsMatchState(t)
 			})
 		}
 	}
@@ -327,14 +331,25 @@ func TestCaptureHold_DuplicatesQueuedOnHoldLockPostOnce(t *testing.T) {
 		t.Fatalf("%d capture events, want 1", n)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 // With no hold there is no hold row to queue on: duplicates all pass the pre-insert lookup, wait for the balance
 // rows, and only meet the unique index afterwards. The one that inserted first answers for all of them, including
 // its overdrawn flag, which a repeat that kept going on its own would recompute as true.
 func TestCaptureHold_ForcePostDuplicatesQueuedOnBalanceLockReplay(t *testing.T) {
+	// funds 300 leaves 100 (not overdrawn); funds 100 leaves -100, and the queued duplicates must not publish it again.
+	for _, tc := range []struct {
+		funds     int64
+		overdrawn bool
+	}{{300, false}, {100, true}} {
+		t.Run(fmt.Sprintf("funds %d", tc.funds), func(t *testing.T) { forcePostDuplicatesQueuedOnBalanceLock(t, tc.funds, tc.overdrawn) })
+	}
+}
+
+func forcePostDuplicatesQueuedOnBalanceLock(t *testing.T, funds int64, overdrawn bool) {
 	e := newEnv(t)
-	alice := e.customer(t, "alice", 300)
+	alice := e.customer(t, "alice", funds)
 	ctx := ctxT(t)
 
 	blocker, err := e.db.Owner.Begin(ctx)
@@ -371,7 +386,7 @@ func TestCaptureHold_ForcePostDuplicatesQueuedOnBalanceLockReplay(t *testing.T) 
 		if resp == nil {
 			continue
 		}
-		requireCaptured(t, resp, forcePost, false)
+		requireCaptured(t, resp, forcePost, overdrawn)
 		got, _ := wire(resp)
 		if first == "" {
 			first = got
@@ -380,8 +395,12 @@ func TestCaptureHold_ForcePostDuplicatesQueuedOnBalanceLockReplay(t *testing.T) 
 		}
 	}
 	e.requireClearings(t, 1)
-	e.requireBalance(t, "customer:alice", 100, 0)
+	e.requireBalance(t, "customer:alice", funds-200, 0)
 	e.assertTrialBalance(t)
+	if n := len(e.outboxRows(t, evOverdrawn)); int64(n) != boolInt(overdrawn) {
+		t.Fatalf("%d account.overdrawn events, want %d", n, boolInt(overdrawn))
+	}
+	e.requireEventsMatchState(t)
 }
 
 func TestCaptureHold_TipExceedsHold(t *testing.T) {
@@ -458,6 +477,10 @@ func TestCaptureHold_ConcurrentOverdrawnFlagsAreExact(t *testing.T) {
 	}
 	e.requireBalance(t, "customer:alice", 1000-callers*100, 0)
 	e.assertTrialBalance(t)
+	if got := len(e.outboxRows(t, evOverdrawn)); got != callers/2 {
+		t.Fatalf("%d account.overdrawn events, want one per overdrawn answer (%d)", got, callers/2)
+	}
+	e.requireEventsMatchState(t)
 }
 
 func TestCaptureHold_PartialThenFinal(t *testing.T) {
@@ -817,6 +840,10 @@ func TestExpireHolds_DuplicateAndConcurrent(t *testing.T) {
 			}
 			e.requireBalance(t, "customer:alice", 100000, 0)
 			e.db.AssertHeldMatchesActiveHolds(t)
+			if n := len(e.releases(t)); n != holds {
+				t.Fatalf("%d hold.released events, want one per expired hold (%d)", n, holds)
+			}
+			e.requireEventsMatchState(t)
 		})
 	}
 }
@@ -894,6 +921,9 @@ func TestExpireHolds_OnePoisonedHoldDoesNotBlockTheRest(t *testing.T) {
 	e.requireBalance(t, "customer:alice", 10000, 0)
 	if n := e.eventCount(t, "expire"); n != 2 {
 		t.Fatalf("%d expire events, want 2: the failed hold must leave none", n)
+	}
+	if n := len(e.releases(t)); n != 2 {
+		t.Fatalf("%d hold.released events, want 2: the failed hold's event must roll back with it", n)
 	}
 	if _, err = e.expire(ctxT(t), afterExpiry); status.Code(err) != codes.Internal { // still failing, still reported
 		t.Fatalf("repeat: got %v", err)
@@ -1013,6 +1043,7 @@ func TestCaptureHold_RacingExpire(t *testing.T) {
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
 	e.assertTrialBalance(t)
+	e.requireEventsMatchState(t)
 }
 
 // The mixed-operations test of the holds file, with captures, expiry and refunds in the mix. Refunds lock
@@ -1104,5 +1135,10 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 		if b := e.balance(t, "customer:"+n); b.PostedMinor != fromEntries {
 			t.Fatalf("customer:%s posted %d, but its entries add up to %d", n, b.PostedMinor, fromEntries)
 		}
+	}
+	e.requireEventsMatchState(t)
+	// Every capture that answered overdrawn published exactly one account.overdrawn; refunds and holds publish none.
+	if got, want := len(e.outboxRows(t, evOverdrawn)), e.overdrawnClearings(t); got != want {
+		t.Fatalf("%d account.overdrawn events, want one per overdrawn capture (%d)", got, want)
 	}
 }

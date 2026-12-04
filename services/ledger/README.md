@@ -10,7 +10,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 - **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand).
 - **Calls:** Nothing.
-- **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` (not built yet).
+- **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` through the outbox (see Events below).
 
 ## Data
 
@@ -86,8 +86,27 @@ The duplicate and concurrent tests for `CreateAccount` and `PostTransaction` use
 go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Duplicate|Concurrent|FailedFirst|RepeatKey|Replay'
 ```
 
+## Events
+
+Every state change writes its events to the `outbox` table through `platform/outbox` in the same database transaction as the change (`Ledger.inTx` inserts them after the change succeeds and before the commit). A rollback leaves no event; a repeated key writes none, because a replay creates nothing. Debezium turns each row into one Kafka record: topic `drizzle.<aggregate_type>.v1`, key = the row's `aggregate_id`, headers `id` (the event ID, a fresh UUIDv7) and `type`, value = the protobuf `Envelope` (`proto/drizzle/events/v1/envelope.proto`) whose `payload` is one of the messages in `proto/drizzle/events/v1/ledger.proto` (ADR 0022). `occurred_at` is database time; `traceparent` is empty for now. Delivery is at least once, so consumers dedupe on the `id` header. The ledger publishes only: it has no inbox.
+
+| Event | Topic | Key | Written when | Payload | Consumed by |
+| --- | --- | --- | --- | --- | --- |
+| `hold.placed` | `drizzle.hold.v1` | customer account ID | `PlaceHold` created the hold | `hold_id`, `lifecycle_id`, `account_id`, `amount_minor`, `expires_at` | `dashboard` (planned) |
+| `hold.changed` | `drizzle.hold.v1` | customer account ID | `IncrementHold` landed | `lifecycle_id`, `account_id`, `increment_minor`, `new_amount_minor` (the hold's held total), `increment_key` | `dashboard` (planned) |
+| `hold.released` | `drizzle.hold.v1` | customer account ID | held money went back to available without a posting of its own: `ReleaseHold` (full, partial or increment void; reason `REVERSED`), `ExpireHolds` (`EXPIRED`), the held part a `CaptureHold` releases (`CAPTURED`) | `lifecycle_id`, `account_id`, `released_minor`, `remaining_held_minor`, `reason` | `policy` lowers its daily-limit counter by `released_minor` for `REVERSED` and `EXPIRED` only; `dashboard` (both planned) |
+| `transaction.posted` | `drizzle.ledger.v1` | first customer account among the entries, else the first entry's account | a transaction was created: `PostTransaction`, or the clearing a `CaptureHold` posts (matched, late or force post) | `transaction_id`, `type`, `entries` (`account_id`, `direction`, `amount_minor`), `posted_at`; the `reference` is not copied | `dashboard` (planned) |
+| `account.overdrawn` | `drizzle.ledger.v1` | customer account ID | a posting that debits a customer account (`clearing`, `ach_return`, a capture) left `posted - held` below zero | `account_id`, `transaction_id`, `posted_minor`, `held_minor`, `available_minor` | `dashboard` (planned) |
+
+What does not write an event: a repeated key (including a repeated capture or expiry); a refused call (funds, validation, wrong state); a tombstone (a hold born reversed, zero amounts); a void of an increment that never landed, or with no hold; a release of nothing (a hold with no money held); a late or force-posted capture's hold side (it changes no hold, so only `transaction.posted` and possibly `account.overdrawn`); a credit that leaves an account negative (only a debit announces an overdraft); an `ExpireHolds` that expires nothing.
+
+One call can write several events: a capture of an active hold writes `transaction.posted`, `hold.released` (`CAPTURED`) and, when the customer ends overdrawn, `account.overdrawn`. Replaying a hold's `hold.placed` and `hold.changed` amounts less its `hold.released` amounts gives its `held_minor`; the integration tests check this after every concurrent test.
+
+`snapshot.mode` is `no_data` (ADR 0014): rows written before the connector exists are never published, so run `make connector` before the first event matters. To watch a topic in the Compose stack (the container is named after the repository directory; `docker ps` shows it): `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m drizzle-and-pour-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic drizzle.ledger.v1 --from-beginning --property print.key=true --property print.headers=true`. The value is binary protobuf; the key and the `type` and `id` headers read as text.
+
 ## Failure modes
 
+- Outbox insert fails (or the commit does): the whole call, change and events, rolls back and returns `Internal`; nothing was published and the key is not burned, so the caller retries.
 - Unbalanced transaction: refused with `UNBALANCED` before any write; if it ever got that far, rejected at commit by a deferred trigger (INV-1).
 - Update or delete of an entry: impossible, the role has no such grant (INV-3).
 - A posting that does not fit its type, or an unknown type: `INVALID_POSTING`. `CreateAccount` with anything but `customer:<id>` also returns `INVALID_POSTING`, the closest Reason, so a typo cannot create a system account.
@@ -143,8 +162,8 @@ The caller sends the clearing record's ID as the key (`clr:<file_id>:<seq>`), th
 | none | any | yes, to the request's account | no row is created | nothing | `force_post` |
 
 - **The money goes to the request's `account_id`**, never to `hold.account_id`: a tombstone's account is the borrowed `suspense` account. When a real hold exists, the request's account must be the hold's, else `INVALID_ARGUMENT` with `INVALID_POSTING` (the closest Reason) and nothing is written. The account must be a customer account, else `INVALID_POSTING`.
-- **Overdrawn.** `overdrawn` in the response is true when the customer's `posted - held` is below zero after this capture (the `account.overdrawn` event comes with the outbox, step 1.4). It counts holds still active on the account, so it can be true while `posted` is positive.
-- **A `capture` event** (key = the request key, amount = the amount posted) is written whenever the hold was active, because then the hold changes. Late and force-posted clearings change no hold and write no event.
+- **Overdrawn.** `overdrawn` in the response is true when the customer's `posted - held` is below zero after this capture (a true answer also publishes `account.overdrawn`, see Events). It counts holds still active on the account, so it can be true while `posted` is positive.
+- **A `capture` event** (key = the request key, amount = the amount posted) is written whenever the hold was active, because then the hold changes. Late and force-posted clearings change no hold and write no event. This is the `hold_events` row, not an outbox event; the outbox events of a capture are listed under Events.
 - **Exactly once.** The clearing transaction and the hold change commit together, and the transaction's unique `idempotency_key` is the arbiter. A repeat returns the stored transaction, the stored `match_kind` and `overdrawn`, and the hold as it is now (a hold that was captured can only look the same; an active one may have been expired since).
 - **Reserved reference keys.** The ledger stores what it decided in the clearing's `reference`: `lifecycle_id`, `ledger_match_kind` (`matched`, `late`, `force_post`) and `ledger_overdrawn` (bool). A replay reads them back instead of recomputing, which would turn a repeat of a final capture into `late`. `PostTransaction` refuses any reference key starting with `ledger_`, so a stored value is always the ledger's own. A repeated key whose stored row is not this lifecycle's capture (another type, no `ledger_match_kind`, another lifecycle) is refused with `ALREADY_EXISTS` and `INVALID_POSTING`, as is a key already used by another hold event.
 - **Claim order.** `PostTransaction` claims its key before touching a balance. A capture cannot: `overdrawn` depends on the customer's balance, `transactions` rows are insert-only, and the customer row sorts after `network_payable` and `interchange_revenue`. So a capture locks the hold, then the balance rows it will touch in ascending ID (`select ... for no key update`), reads the customer's balance, and only then inserts the transaction. Two captures of one key meet on the hold row, or on the first balance row, so neither holds a lock the other's key insert waits behind. A failing first request has claimed nothing, so its key stays free.
