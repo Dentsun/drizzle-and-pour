@@ -62,3 +62,34 @@ update holds
    set status = 'reversed', held_minor = 0, updated_at = now()
  where id = @id and status = 'active'
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
+
+-- name: CaptureActiveHold :one
+-- INV-6: a capture changes only an active hold. release_minor is computed from the locked row, so held_minor stays >= 0.
+update holds
+   set captured_minor = captured_minor + @amount_minor::bigint,
+       held_minor = held_minor - @release_minor::bigint,
+       status = case when @final::boolean then 'captured' else status end,
+       updated_at = now()
+ where id = @id and status = 'active'
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
+
+-- name: ListExpirableHoldIDs :many
+-- One page of active holds past as_of, by ID. Paging by ID (not re-reading from the start) means a hold that
+-- stays active, for whatever reason, cannot make the caller's loop run forever.
+select id from holds
+ where status = 'active' and expires_at <= @as_of and id > @after
+ order by id
+ limit @page_size::int;
+
+-- name: LockExpirableHold :one
+-- Locks the hold and re-checks, in one statement, that it is still active and past as_of: a capture or release
+-- that committed first leaves no row.
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds where id = @id and status = 'active' and expires_at <= @as_of for no key update;
+
+-- name: ExpireActiveHold :one
+-- INV-6: a hold leaves active exactly once; the guard makes a second final transition touch nothing.
+update holds
+   set status = 'expired', held_minor = 0, updated_at = now()
+ where id = @id and status = 'active'
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;

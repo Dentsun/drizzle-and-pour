@@ -25,6 +25,8 @@ const (
 	eventPlace     = "place"
 	eventIncrement = "increment"
 	eventReverse   = "reverse"
+	eventCapture   = "capture"
+	eventExpire    = "expire"
 	eventTombstone = "tombstone"
 )
 

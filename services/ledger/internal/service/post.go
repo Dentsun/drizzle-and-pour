@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,12 @@ func parsePost(req *ledgerv1.PostTransactionRequest) (postRequest, error) {
 	if in.reference != nil {
 		reference = in.reference.AsMap()
 	}
+	for key := range reference {
+		if strings.HasPrefix(key, reservedReferencePrefix) {
+			return in, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+				"reference keys starting with "+reservedReferencePrefix+" are reserved for the ledger")
+		}
+	}
 	if err := posting.Validate(in.typ, in.entries, reference); err != nil {
 		return in, postingRefusal(err)
 	}
@@ -98,7 +105,7 @@ func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransact
 	var posted *ledgerv1.Transaction
 	err = l.inTx(ctx, "post transaction", func(q *db.Queries) error {
 		var err error
-		posted, err = insertPosting(ctx, q, in)
+		posted, _, err = insertPosting(ctx, q, in)
 		return err
 	})
 	if err != nil {
@@ -113,50 +120,51 @@ var errReversesRefused = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_I
 // insertPosting claims the idempotency key first, then writes the entries and balance changes through q.
 // A conflicting insert waits for the transaction holding the key: if that one commits, this request reads
 // its result and touches nothing else; if it rolls back, this insert succeeds and this request is the original.
-func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv1.Transaction, error) {
+// created is false when the result is the stored one of an earlier request.
+func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv1.Transaction, bool, error) {
 	reference := []byte("{}")
 	if in.reference != nil {
 		var err error
 		if reference, err = protojson.Marshal(in.reference); err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "reference: %v", err)
+			return nil, false, status.Errorf(codes.InvalidArgument, "reference: %v", err)
 		}
 	}
-	created, err := q.InsertTransaction(ctx, db.InsertTransactionParams{
+	inserted, err := q.InsertTransaction(ctx, db.InsertTransactionParams{
 		IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate, Reference: reference, Reverses: in.reverses,
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		stored, err := storedTransaction(ctx, q, in.key)
 		if errors.Is(err, pgx.ErrNoRows) { // the key is free, so the conflict was another request's reversal of the same transaction
-			return nil, errReversesRefused
+			return nil, false, errReversesRefused
 		}
-		return stored, err
+		return stored, false, err
 	case violates(err, pgForeignKey, constraintReversesFK):
-		return nil, errReversesRefused
+		return nil, false, errReversesRefused
 	case err != nil:
-		return nil, err
+		return nil, false, err
 	}
 	accounts, err := loadAccounts(ctx, q, in.entries)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]*ledgerv1.Entry, 0, len(in.entries))
 	for _, e := range in.entries {
 		err := q.InsertEntry(ctx, db.InsertEntryParams{
-			TransactionID: created.ID, AccountID: accounts[e.AccountCode].ID, Direction: string(e.Direction), AmountMinor: e.Amount.Minor,
+			TransactionID: inserted.ID, AccountID: accounts[e.AccountCode].ID, Direction: string(e.Direction), AmountMinor: e.Amount.Minor,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, entryProto(e.AccountCode, string(e.Direction), e.Amount.Minor))
 	}
 	if err := applyBalances(ctx, q, in.typ, accounts, in.entries); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return transactionProto(db.Transaction{
-		ID: created.ID, IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate,
-		Reverses: in.reverses, CreatedAt: created.CreatedAt,
-	}, in.reference, out), nil
+		ID: inserted.ID, IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate,
+		Reverses: in.reverses, CreatedAt: inserted.CreatedAt,
+	}, in.reference, out), true, nil
 }
 
 // storedTransaction rebuilds the response of the request that first claimed key, from the committed rows only.
