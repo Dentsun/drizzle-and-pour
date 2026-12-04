@@ -93,6 +93,48 @@ func TestToEthereumSignature(t *testing.T) {
 	}
 }
 
+// A token can return s exactly on the n/2 boundary or one above it; both must
+// come out as n/2. The key is whichever recovers from (r, n/2), since no real key signed these.
+func TestToEthereumSignatureHalfOrderBoundary(t *testing.T) {
+	n := crypto.S256().Params().N
+	halfN := new(big.Int).Rsh(n, 1)
+	hash := common.BytesToHash(mustHex(t, vectors[0].hash))
+	r := mustHex(t, vectors[0].lowS)[:32]
+
+	boundary := make([]byte, 65)
+	copy(boundary, r)
+	halfN.FillBytes(boundary[32:64])
+	pub, err := crypto.SigToPub(hash[:], boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, s := range map[string]*big.Int{
+		"s = n/2":     halfN,
+		"s = n/2 + 1": new(big.Int).Add(halfN, big.NewInt(1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := make([]byte, 64)
+			copy(raw, r)
+			s.FillBytes(raw[32:])
+			sig, err := hsm.ToEthereumSignature(raw, hash, pub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := new(big.Int).SetBytes(sig[32:64]); got.Cmp(halfN) != 0 {
+				t.Fatalf("s = %x, want n/2 %x", got, halfN)
+			}
+			recovered, err := crypto.SigToPub(hash[:], sig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recovered.X.Cmp(pub.X) != 0 || recovered.Y.Cmp(pub.Y) != 0 {
+				t.Fatal("signature does not recover the key")
+			}
+		})
+	}
+}
+
 func TestToEthereumSignatureRejects(t *testing.T) {
 	key := testKey(t)
 	other, err := crypto.GenerateKey()
@@ -102,6 +144,16 @@ func TestToEthereumSignatureRejects(t *testing.T) {
 	v := vectors[0]
 	hash := common.BytesToHash(mustHex(t, v.hash))
 	raw := mustHex(t, v.lowS)
+	n := crypto.S256().Params().N
+	withRS := func(r, s *big.Int) []byte {
+		b := make([]byte, 64)
+		r.FillBytes(b[:32])
+		s.FillBytes(b[32:])
+		return b
+	}
+	one := big.NewInt(1)
+	r0 := new(big.Int).SetBytes(raw[:32])
+	s0 := new(big.Int).SetBytes(raw[32:])
 
 	tests := []struct {
 		name string
@@ -116,6 +168,12 @@ func TestToEthereumSignatureRejects(t *testing.T) {
 		{"too long", append(append([]byte{}, raw...), 0), hash, &key.PublicKey},
 		{"all zero", make([]byte, 64), hash, &key.PublicKey},
 		{"nil key", raw, hash, nil},
+		{"empty key", raw, hash, &ecdsa.PublicKey{}},
+		{"s = n", withRS(r0, n), hash, &key.PublicKey},
+		{"s = n + 1", withRS(r0, new(big.Int).Add(n, one)), hash, &key.PublicKey},
+		{"s = 0", withRS(r0, new(big.Int)), hash, &key.PublicKey},
+		{"r = n", withRS(n, s0), hash, &key.PublicKey},
+		{"r = 0", withRS(new(big.Int), s0), hash, &key.PublicKey},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

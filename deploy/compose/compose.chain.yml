@@ -3,7 +3,7 @@ services:
     image: ghcr.io/foundry-rs/foundry:v1.10.1
     entrypoint: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337"]
     ports:
-      - "${DRIZZLE_ANVIL_PORT:-8545}:8545"
+      - "127.0.0.1:${DRIZZLE_ANVIL_PORT:-8545}:8545"
     mem_limit: 256m
     healthcheck:
       test: ["CMD", "cast", "block-number"]

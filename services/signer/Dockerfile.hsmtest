@@ -1,5 +1,5 @@
 # Runs the softhsm-tagged tests against a real SoftHSM2 token. Build context: repository root.
-FROM golang:1.25-bookworm
+FROM golang:1.25.4-bookworm
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends softhsm2 \
@@ -14,7 +14,4 @@ COPY . .
 ENV DRIZZLE_HSM_TOKEN=test \
     DRIZZLE_HSM_PIN=1234
 
-CMD softhsm2-util --init-token --free --label "$DRIZZLE_HSM_TOKEN" --so-pin 5678 --pin "$DRIZZLE_HSM_PIN" \
- && export DRIZZLE_HSM_LIB="$(find /usr/lib -name libsofthsm2.so | head -n 1)" \
- && go vet -tags softhsm,integration ./services/signer/... \
- && go test -v -count=1 -tags softhsm,integration ./services/signer/...
+CMD ["sh", "-c", "softhsm2-util --init-token --free --label \"$DRIZZLE_HSM_TOKEN\" --so-pin 5678 --pin \"$DRIZZLE_HSM_PIN\" && export DRIZZLE_HSM_LIB=\"$(find /usr/lib -name libsofthsm2.so | head -n 1)\" && go vet -tags softhsm,integration ./services/signer/... && go test -v -count=1 -tags softhsm,integration ./services/signer/..."]

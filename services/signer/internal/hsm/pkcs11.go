@@ -22,7 +22,10 @@ type Module struct {
 	mu      sync.Mutex
 	ctx     *pkcs11.Ctx
 	session pkcs11.SessionHandle
+	closed  bool
 }
+
+var errClosed = errors.New("hsm module is closed")
 
 // Open loads the PKCS#11 library at lib and logs in to the token labelled tokenLabel.
 func Open(lib, tokenLabel, pin string) (*Module, error) {
@@ -66,20 +69,37 @@ func login(ctx *pkcs11.Ctx, tokenLabel, pin string) (*Module, error) {
 	return nil, fmt.Errorf("no token labelled %q", tokenLabel)
 }
 
-// Close logs out and unloads the library.
+// Close logs out and unloads the library. Closing twice is a no-op.
 func (m *Module) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	m.closed = true
 	err := errors.Join(m.ctx.Logout(m.session), m.ctx.CloseSession(m.session), m.ctx.Finalize())
 	m.ctx.Destroy()
 	return err
 }
 
 // GenerateKey creates a non-extractable secp256k1 key pair labelled label on the
-// token and returns its Ethereum address.
+// token and returns its Ethereum address. It fails if either half of a key with
+// that label already exists, because signing needs exactly one of each.
 func (m *Module) GenerateKey(label string) (common.Address, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return common.Address{}, errClosed
+	}
+	for _, class := range []uint{pkcs11.CKO_PUBLIC_KEY, pkcs11.CKO_PRIVATE_KEY} {
+		handles, err := m.findAll(class, label)
+		if err != nil {
+			return common.Address{}, err
+		}
+		if len(handles) > 0 {
+			return common.Address{}, fmt.Errorf("a key labelled %q already exists", label)
+		}
+	}
 
 	public := []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
@@ -121,6 +141,9 @@ func (m *Module) SignHash(label string, hash common.Hash) ([]byte, error) {
 func (m *Module) signRaw(label string, hash common.Hash) ([]byte, *ecdsa.PublicKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil, nil, errClosed
+	}
 
 	pubHandle, err := m.find(pkcs11.CKO_PUBLIC_KEY, label)
 	if err != nil {
@@ -145,19 +168,9 @@ func (m *Module) signRaw(label string, hash common.Hash) ([]byte, *ecdsa.PublicK
 }
 
 func (m *Module) find(class uint, label string) (pkcs11.ObjectHandle, error) {
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-	}
-	if err := m.ctx.FindObjectsInit(m.session, template); err != nil {
-		return 0, fmt.Errorf("find %q: %w", label, err)
-	}
-	handles, _, err := m.ctx.FindObjects(m.session, 2)
-	if finalErr := m.ctx.FindObjectsFinal(m.session); err == nil {
-		err = finalErr
-	}
+	handles, err := m.findAll(class, label)
 	if err != nil {
-		return 0, fmt.Errorf("find %q: %w", label, err)
+		return 0, err
 	}
 	if len(handles) != 1 {
 		return 0, fmt.Errorf("found %d objects labelled %q, want 1", len(handles), label)
@@ -165,16 +178,29 @@ func (m *Module) find(class uint, label string) (pkcs11.ObjectHandle, error) {
 	return handles[0], nil
 }
 
-// publicKey reads CKA_EC_POINT, a DER OCTET STRING (04 41) around the 65-byte
-// uncompressed point.
+// findAll returns up to two matches, enough to tell none, one and several apart.
+func (m *Module) findAll(class uint, label string) ([]pkcs11.ObjectHandle, error) {
+	template := []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+	}
+	if err := m.ctx.FindObjectsInit(m.session, template); err != nil {
+		return nil, fmt.Errorf("find %q: %w", label, err)
+	}
+	handles, _, err := m.ctx.FindObjects(m.session, 2)
+	if finalErr := m.ctx.FindObjectsFinal(m.session); err == nil {
+		err = finalErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find %q: %w", label, err)
+	}
+	return handles, nil
+}
+
 func (m *Module) publicKey(handle pkcs11.ObjectHandle) (*ecdsa.PublicKey, error) {
 	attrs, err := m.ctx.GetAttributeValue(m.session, handle, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_EC_POINT, nil)})
 	if err != nil {
 		return nil, fmt.Errorf("read public key: %w", err)
 	}
-	point := attrs[0].Value
-	if len(point) != 67 || point[0] != 0x04 || point[1] != 0x41 {
-		return nil, fmt.Errorf("unexpected EC point encoding (%d bytes)", len(point))
-	}
-	return crypto.UnmarshalPubkey(point[2:])
+	return parseECPoint(attrs[0].Value)
 }

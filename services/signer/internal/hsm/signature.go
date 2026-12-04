@@ -20,12 +20,16 @@ func ToEthereumSignature(raw []byte, hash common.Hash, pub *ecdsa.PublicKey) ([]
 	if len(raw) != 64 {
 		return nil, fmt.Errorf("raw signature is %d bytes, want 64", len(raw))
 	}
-	if pub == nil {
-		return nil, errors.New("public key is nil")
+	if pub == nil || pub.X == nil || pub.Y == nil {
+		return nil, errors.New("public key is missing")
 	}
 
 	n := crypto.S256().Params().N
+	r := new(big.Int).SetBytes(raw[:32])
 	s := new(big.Int).SetBytes(raw[32:])
+	if r.Sign() == 0 || r.Cmp(n) >= 0 || s.Sign() == 0 || s.Cmp(n) >= 0 {
+		return nil, errors.New("signature r or s is outside [1, n-1]")
+	}
 	if s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
 		s.Sub(n, s)
 	}

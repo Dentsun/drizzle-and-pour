@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/miekg/pkcs11"
 )
 
 func env(t *testing.T, key string) string {
@@ -43,20 +44,23 @@ func waitReceipt(ctx context.Context, t *testing.T, client *ethclient.Client, ha
 	}
 }
 
-func TestSoftHSMSignsForAnvil(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
+func openModule(t *testing.T) *Module {
+	t.Helper()
 	mod, err := Open(env(t, "DRIZZLE_HSM_LIB"), env(t, "DRIZZLE_HSM_TOKEN"), env(t, "DRIZZLE_HSM_PIN"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := mod.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	return mod
+}
 
+func openWithKey(t *testing.T) (*Module, string, common.Address) {
+	t.Helper()
+	mod := openModule(t)
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
@@ -66,6 +70,67 @@ func TestSoftHSMSignsForAnvil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return mod, label, addr
+}
+
+func TestPrivateKeyIsNonExtractable(t *testing.T) {
+	mod, label, _ := openWithKey(t)
+	priv, err := mod.find(pkcs11.CKO_PRIVATE_KEY, label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs, err := mod.ctx.GetAttributeValue(mod.session, priv, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(attrs[0].Value) != 1 || attrs[0].Value[0] == 0 {
+		t.Errorf("CKA_SENSITIVE = %x, want true", attrs[0].Value)
+	}
+	if len(attrs[1].Value) != 1 || attrs[1].Value[0] != 0 {
+		t.Errorf("CKA_EXTRACTABLE = %x, want false", attrs[1].Value)
+	}
+	if value, err := mod.ctx.GetAttributeValue(mod.session, priv, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil)}); err == nil && len(value[0].Value) > 0 {
+		t.Errorf("CKA_VALUE is readable (%d bytes)", len(value[0].Value))
+	}
+}
+
+func TestGenerateKeyRejectsDuplicateLabel(t *testing.T) {
+	mod, label, addr := openWithKey(t)
+	if _, err := mod.GenerateKey(label); err == nil {
+		t.Fatal("second GenerateKey with the same label succeeded")
+	}
+	if _, err := mod.SignHash(label, common.Hash{1}); err != nil {
+		t.Fatalf("original key unusable after rejected duplicate: %v", err)
+	}
+	if _, err := mod.GenerateKey(label + "-other"); err != nil {
+		t.Fatalf("different label rejected (original %s): %v", addr, err)
+	}
+}
+
+func TestClosedModuleReturnsErrors(t *testing.T) {
+	mod, label, _ := openWithKey(t)
+	if err := mod.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.SignHash(label, common.Hash{1}); err == nil {
+		t.Error("SignHash after Close succeeded")
+	}
+	if _, err := mod.GenerateKey(label + "-again"); err == nil {
+		t.Error("GenerateKey after Close succeeded")
+	}
+	if err := mod.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}
+
+func TestSoftHSMSignsForAnvil(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	mod, label, addr := openWithKey(t)
 	t.Logf("HSM address %s", addr)
 
 	rpcClient, err := rpc.DialContext(ctx, env(t, "DRIZZLE_ANVIL_URL"))
