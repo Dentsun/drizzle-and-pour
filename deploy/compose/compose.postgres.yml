@@ -1,0 +1,30 @@
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+    environment:
+      POSTGRES_USER: ${DRIZZLE_PG_USER:-drizzle}
+      POSTGRES_PASSWORD: ${DRIZZLE_PG_PASSWORD:-drizzle}
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
+    volumes:
+      # Postgres 18 images keep data in a versioned subdirectory, so mount the parent.
+      - pgdata:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  pgdata:
