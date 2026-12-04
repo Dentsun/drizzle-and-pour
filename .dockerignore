@@ -1,0 +1,16 @@
+.git
+bin
+.claude
+.env*
+CLAUDE.md
+ROADMAP.md
+lefthook.yml
+scripts/hooks
+skills-lock.json
+docs/spec.md
+docs/plan.md
+docs/deps.md
+docs/decisions-pending.md
+docs/environment.md
+docs/architecture.md
+docs/sessions
