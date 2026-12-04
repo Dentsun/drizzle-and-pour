@@ -1,9 +1,10 @@
 -- name: InsertTransaction :one
--- A repeated idempotency_key inserts nothing and returns no row; a conflicting insert first waits for the
--- transaction that holds the key to commit or roll back.
+-- A conflicting insert first waits for the transaction that holds the conflicting key to commit or roll back,
+-- then inserts nothing and returns no row. The conflict has no target, so it covers the reverses index too:
+-- a duplicate that reaches that index before the first request commits is absorbed instead of raising.
 insert into transactions (idempotency_key, type, business_date, reference, reverses)
 values (@idempotency_key, @type, @business_date, @reference, @reverses)
-on conflict (idempotency_key) do nothing
+on conflict do nothing
 returning id, created_at;
 
 -- name: GetTransactionByKey :one

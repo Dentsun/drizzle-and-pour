@@ -101,6 +101,9 @@ func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransact
 	return &ledgerv1.PostTransactionResponse{Transaction: posted}, nil
 }
 
+var errReversesRefused = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+	"reverses names an unknown transaction or one already corrected")
+
 // insertPosting claims the idempotency key first, then writes the entries and balance changes through q.
 // A conflicting insert waits for the transaction holding the key: if that one commits, this request reads
 // its result and touches nothing else; if it rolls back, this insert succeeds and this request is the original.
@@ -117,10 +120,13 @@ func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return storedTransaction(ctx, q, in.key)
-	case violates(err, pgUniqueViolation, constraintReverses), violates(err, pgForeignKey, constraintReversesFK):
-		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
-			"reverses names an unknown transaction or one already corrected")
+		stored, err := storedTransaction(ctx, q, in.key)
+		if errors.Is(err, pgx.ErrNoRows) { // the key is free, so the conflict was another request's reversal of the same transaction
+			return nil, errReversesRefused
+		}
+		return stored, err
+	case violates(err, pgForeignKey, constraintReversesFK):
+		return nil, errReversesRefused
 	case err != nil:
 		return nil, err
 	}

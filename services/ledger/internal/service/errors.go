@@ -21,7 +21,6 @@ const (
 	pgCheckViolation  = "23514"
 	pgOutOfRange      = "22003"
 
-	constraintReverses   = "transactions_reverses_key"
 	constraintReversesFK = "transactions_reverses_fkey"
 )
 

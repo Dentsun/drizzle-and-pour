@@ -26,14 +26,23 @@ func wire(m proto.Message) (string, error) {
 	return string(b), err
 }
 
-func (e *env) postCapital(key string) func() (string, error) {
+func (e *env) postCapital(t *testing.T, key string) func() (string, error) {
 	return func() (string, error) {
-		resp, err := e.post(context.Background(), key, "capital", nil, debit("treasury_usdc", 100), credit("equity_capital", 100))
+		resp, err := e.post(ctxT(t), key, "capital", nil, debit("treasury_usdc", 100), credit("equity_capital", 100))
 		if err != nil {
 			return "", err
 		}
-		return resp.Transaction.Id, nil
+		return wire(resp.Transaction)
 	}
+}
+
+func decode(t *testing.T, wired string) *ledgerv1.Transaction {
+	t.Helper()
+	tx := &ledgerv1.Transaction{}
+	if err := proto.Unmarshal([]byte(wired), tx); err != nil {
+		t.Fatal(err)
+	}
+	return tx
 }
 
 func (e *env) countWhere(t *testing.T, query string, args ...any) int {
@@ -66,7 +75,7 @@ func (e *env) assertPostedOnce(t *testing.T) {
 }
 
 func TestPostTransaction_DuplicateReturnsStoredResult(t *testing.T) {
-	for name, ref := range map[string]map[string]any{"with reference": {"memo": "seed", "n": 5.0}, "without reference": nil} {
+	for name, ref := range map[string]map[string]any{"with reference": {"memo": "seed", "n": 5.0}, "without reference": nil, "empty reference": {}} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			var structRef *structpb.Struct
@@ -87,7 +96,7 @@ func TestPostTransaction_DuplicateReturnsStoredResult(t *testing.T) {
 
 func TestPostTransaction_ConcurrentSameKeyOneEffect(t *testing.T) {
 	e := newEnv(t)
-	idempotencytest.Concurrent(t, 20, e.postCapital("cap-1"))
+	idempotencytest.Concurrent(t, 20, e.postCapital(t, "cap-1"))
 	e.assertPostedOnce(t)
 }
 
@@ -111,6 +120,33 @@ func TestPostTransaction_ReplayOfReversalReturnsStoredResult(t *testing.T) {
 	}
 	if got := e.posted(t, "customer:alice"); got != 400 {
 		t.Fatalf("alice = %d, want 400", got)
+	}
+}
+
+// A duplicate that passes the key check before the first row lands still writes the reverses index, so the
+// conflict must be absorbed there too. One round rarely hits the window, hence the loop.
+func TestPostTransaction_ConcurrentReversalReplayReturnsStoredResult(t *testing.T) {
+	e := newEnv(t)
+	e.mustCreate(t, "customer:alice")
+	ref := reference(t, map[string]any{"reason": "wrong amount", "authorized_by": "ops-lead"})
+	for round := range 20 {
+		orig := e.mustPost(t, fmt.Sprintf("dep-%d", round), "deposit_usdc", debit("deposit_usdc", 500), credit("customer:alice", 500))
+		idempotencytest.Concurrent(t, 20, func() (string, error) {
+			resp, err := e.client.PostTransaction(ctxT(t), &ledgerv1.PostTransactionRequest{
+				IdempotencyKey: fmt.Sprintf("adj-%d", round), Type: "adjustment", BusinessDate: "2026-12-04", Reference: ref, Reverses: orig.Id,
+				Entries: []*ledgerv1.Entry{debit("customer:alice", 100), credit("deposit_usdc", 100)},
+			})
+			if err != nil {
+				return "", fmt.Errorf("round %d: %w (reason %s)", round, err, service.ReasonOf(err))
+			}
+			return wire(resp.Transaction)
+		})
+	}
+	if n := e.count(t, "transactions"); n != 40 {
+		t.Fatalf("%d transactions, want 40 (20 deposits and 20 reversals)", n)
+	}
+	if got := e.posted(t, "customer:alice"); got != 20*400 {
+		t.Fatalf("alice = %d, want %d: each reversal must post once", got, 20*400)
 	}
 }
 
@@ -159,7 +195,9 @@ func TestPostTransaction_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
 
 // holdKey opens a ledger_app transaction that has inserted the idempotency key and not finished, so a
 // request sent now must wait on the unique index.
-func (e *env) holdKey(t *testing.T, key string, withEntries bool) pgx.Tx {
+// With withEntries false only the transaction row is inserted, so the commit fails on the balance trigger.
+// It returns the open transaction and the ID of the row it inserted.
+func (e *env) holdKey(t *testing.T, key string, withEntries bool) (pgx.Tx, string) {
 	t.Helper()
 	tx, err := e.db.App.Begin(ctxT(t))
 	if err != nil {
@@ -180,14 +218,19 @@ func (e *env) holdKey(t *testing.T, key string, withEntries bool) pgx.Tx {
 			t.Fatal(err)
 		}
 	}
-	return tx
+	return tx, id
+}
+
+type outcome struct {
+	result string
+	err    error
 }
 
 // sendAndWait sends the request and returns once Postgres shows it blocked on a lock; the result arrives on the channel.
-func (e *env) sendAndWait(t *testing.T, call func() (string, error)) <-chan error {
+func (e *env) sendAndWait(t *testing.T, call func() (string, error)) <-chan outcome {
 	t.Helper()
-	done := make(chan error, 1)
-	go func() { _, err := call(); done <- err }()
+	done := make(chan outcome, 1)
+	go func() { r, err := call(); done <- outcome{r, err} }()
 	deadline := time.Now().Add(10 * time.Second)
 	for e.countWhere(t, "select count(*) from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'", e.db.Name) == 0 {
 		if time.Now().After(deadline) {
@@ -196,8 +239,8 @@ func (e *env) sendAndWait(t *testing.T, call func() (string, error)) <-chan erro
 		time.Sleep(10 * time.Millisecond)
 	}
 	select {
-	case err := <-done:
-		t.Fatalf("the second request returned (%v) before the first finished", err)
+	case o := <-done:
+		t.Fatalf("the second request returned (%v) before the first finished", o.err)
 	default:
 	}
 	return done
@@ -208,26 +251,43 @@ func (e *env) sendAndWait(t *testing.T, call func() (string, error)) <-chan erro
 func TestPostTransaction_ConcurrentFailingAndSucceedingSameKey(t *testing.T) {
 	t.Run("first rolls back, second proceeds as the original", func(t *testing.T) {
 		e := newEnv(t)
-		first := e.holdKey(t, "cap-1", true)
-		done := e.sendAndWait(t, e.postCapital("cap-1"))
+		first, _ := e.holdKey(t, "cap-1", true)
+		done := e.sendAndWait(t, e.postCapital(t, "cap-1"))
 		if err := first.Rollback(ctxT(t)); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-done; err != nil {
-			t.Fatalf("the second request after the first rolled back: %v", err)
+		if o := <-done; o.err != nil {
+			t.Fatalf("the second request after the first rolled back: %v", o.err)
+		}
+		e.assertPostedOnce(t)
+	})
+
+	t.Run("first fails at commit, second proceeds as the original", func(t *testing.T) {
+		e := newEnv(t)
+		first, _ := e.holdKey(t, "cap-1", false)
+		done := e.sendAndWait(t, e.postCapital(t, "cap-1"))
+		if err := first.Commit(ctxT(t)); err == nil {
+			t.Fatal("a transaction row without entries committed; the balance trigger should refuse it")
+		}
+		if o := <-done; o.err != nil {
+			t.Fatalf("the second request after the first failed at commit: %v", o.err)
 		}
 		e.assertPostedOnce(t)
 	})
 
 	t.Run("first commits, second returns its result", func(t *testing.T) {
 		e := newEnv(t)
-		first := e.holdKey(t, "cap-1", true)
-		done := e.sendAndWait(t, e.postCapital("cap-1"))
+		first, heldID := e.holdKey(t, "cap-1", true)
+		done := e.sendAndWait(t, e.postCapital(t, "cap-1"))
 		if err := first.Commit(ctxT(t)); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-done; err != nil {
-			t.Fatalf("the second request after the first committed: %v", err)
+		o := <-done
+		if o.err != nil {
+			t.Fatalf("the second request after the first committed: %v", o.err)
+		}
+		if got := decode(t, o.result); got.Id != heldID || len(got.Entries) != 2 {
+			t.Fatalf("replay returned %v, want the held transaction %s with its 2 entries", got, heldID)
 		}
 		if n := e.count(t, "transactions"); n != 1 {
 			t.Fatalf("%d transactions, want 1", n)
@@ -291,9 +351,9 @@ func TestPostTransaction_ConcurrentFailingAndSucceedingSameKey(t *testing.T) {
 	})
 }
 
-func (e *env) createAccount(code string) func() (string, error) {
+func (e *env) createAccount(t *testing.T, code string) func() (string, error) {
 	return func() (string, error) {
-		resp, err := e.client.CreateAccount(context.Background(), &ledgerv1.CreateAccountRequest{Code: code})
+		resp, err := e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: code})
 		if err != nil {
 			return "", err
 		}
@@ -313,12 +373,12 @@ func (e *env) assertOneAccount(t *testing.T, code string) {
 
 func TestCreateAccount_DuplicateReturnsSameAccount(t *testing.T) {
 	e := newEnv(t)
-	idempotencytest.Duplicate(t, e.createAccount("customer:alice"))
+	idempotencytest.Duplicate(t, e.createAccount(t, "customer:alice"))
 	e.assertOneAccount(t, "customer:alice")
 }
 
 func TestCreateAccount_ConcurrentSameCodeOneAccount(t *testing.T) {
 	e := newEnv(t)
-	idempotencytest.Concurrent(t, 20, e.createAccount("customer:alice"))
+	idempotencytest.Concurrent(t, 20, e.createAccount(t, "customer:alice"))
 	e.assertOneAccount(t, "customer:alice")
 }

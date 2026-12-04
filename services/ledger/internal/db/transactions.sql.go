@@ -57,7 +57,7 @@ func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) error 
 const insertTransaction = `-- name: InsertTransaction :one
 insert into transactions (idempotency_key, type, business_date, reference, reverses)
 values ($1, $2, $3, $4, $5)
-on conflict (idempotency_key) do nothing
+on conflict do nothing
 returning id, created_at
 `
 
@@ -74,8 +74,9 @@ type InsertTransactionRow struct {
 	CreatedAt time.Time
 }
 
-// A repeated idempotency_key inserts nothing and returns no row; a conflicting insert first waits for the
-// transaction that holds the key to commit or roll back.
+// A conflicting insert first waits for the transaction that holds the conflicting key to commit or roll back,
+// then inserts nothing and returns no row. The conflict has no target, so it covers the reverses index too:
+// a duplicate that reaches that index before the first request commits is absorbed instead of raising.
 func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionParams) (InsertTransactionRow, error) {
 	row := q.db.QueryRow(ctx, insertTransaction,
 		arg.IdempotencyKey,
