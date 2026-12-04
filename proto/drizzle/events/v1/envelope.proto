@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Envelope wraps every event that leaves a service through its outbox table.
+message Envelope {
+  // UUIDv7, equals outbox.id; the consumer's dedupe key.
+  string event_id = 1;
+  // Dotted event name such as "card.authorized".
+  string type = 2;
+  google.protobuf.Timestamp occurred_at = 3;
+  // Also the Kafka record key.
+  string aggregate_id = 4;
+  // A drizzle.events.v1 message.
+  google.protobuf.Any payload = 5;
+}
