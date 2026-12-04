@@ -1,6 +1,6 @@
 # Drizzle and Pour
 
-A stablecoin-settled card issuer processor. Drizzle (the authorization path) approves card taps in real time against its own double-entry ledger and pays the card network in USDC at day end. The customer sees a USD account and a normal card; USDC only moves underneath.
+A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
 > Status: planning. The PRD and v1 spec are written; no code yet. Testnet only, no real cards or money.
 
