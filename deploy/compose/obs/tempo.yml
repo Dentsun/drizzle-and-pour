@@ -8,7 +8,14 @@ distributor:
         grpc:
           endpoint: 0.0.0.0:4317
 
-compactor:
+# Tempo 3 moved compaction and retention from `compactor` to a scheduler and worker (both run in-process here).
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: 168h
+
+backend_worker:
   compaction:
     block_retention: 168h
 

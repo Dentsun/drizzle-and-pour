@@ -1,8 +1,9 @@
 //go:build integration
 
 // Package stack_test checks the Temporal and observability Compose stacks end to end. It needs `make up`
-// to be running and skips when Temporal is not reachable. Ports come from the same DRIZZLE_*_PORT
-// variables the Compose files read.
+// to be running. When Temporal is not reachable the test skips, or fails if the CI variable is set, so a
+// CI job that forgot to start the stack cannot pass silently. Ports and the Grafana admin password come
+// from the same DRIZZLE_* variables the Compose files read.
 package stack_test
 
 import (
@@ -38,9 +39,11 @@ func addr(t *testing.T, env string, def int) string {
 	return net.JoinHostPort("localhost", strconv.Itoa(port))
 }
 
-func getJSON(t *testing.T, rawURL, user, pass string, out any) int {
+// getJSON returns the HTTP status, or 0 on a transport error so that eventually keeps polling while a
+// service is still starting.
+func getJSON(ctx context.Context, t *testing.T, rawURL, user, pass string, out any) int {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +52,7 @@ func getJSON(t *testing.T, rawURL, user, pass string, out any) int {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return 0
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
@@ -80,6 +83,9 @@ func TestStack(t *testing.T) {
 	temporalAddr := addr(t, "DRIZZLE_TEMPORAL_PORT", 7233)
 	conn, err := net.DialTimeout("tcp", temporalAddr, 2*time.Second)
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("stack not running (%v): the CI job must start it first", err)
+		}
 		t.Skipf("stack not running (%v): run make up first", err)
 	}
 	_ = conn.Close()
@@ -88,7 +94,12 @@ func TestStack(t *testing.T) {
 	tempoURL := "http://" + addr(t, "DRIZZLE_TEMPO_PORT", 3200)
 	grafanaURL := "http://" + addr(t, "DRIZZLE_GRAFANA_PORT", 3000)
 	otlpAddr := addr(t, "DRIZZLE_OTLP_HTTP_PORT", 4318)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	grafanaPass := os.Getenv("DRIZZLE_GRAFANA_ADMIN_PASSWORD")
+	if grafanaPass == "" {
+		grafanaPass = "admin"
+	}
 
 	t.Run("workflow runs", func(t *testing.T) {
 		c, err := client.Dial(client.Options{HostPort: temporalAddr})
@@ -132,7 +143,7 @@ func TestStack(t *testing.T) {
 		}
 
 		eventually(t, "trace "+traceID+" in Tempo", 60*time.Second, func() bool {
-			return getJSON(t, tempoURL+"/api/traces/"+traceID, "", "", nil) == http.StatusOK
+			return getJSON(ctx, t, tempoURL+"/api/traces/"+traceID, "", "", nil) == http.StatusOK
 		})
 	})
 
@@ -141,7 +152,7 @@ func TestStack(t *testing.T) {
 			q := url.QueryEscape(fmt.Sprintf(`up{job=%q}==1`, job))
 			eventually(t, "up for "+job, 60*time.Second, func() bool {
 				var r struct{ Data struct{ Result []any } }
-				getJSON(t, promURL+"/api/v1/query?query="+q, "", "", &r)
+				getJSON(ctx, t, promURL+"/api/v1/query?query="+q, "", "", &r)
 				return len(r.Data.Result) == 1
 			})
 		}
@@ -149,9 +160,9 @@ func TestStack(t *testing.T) {
 
 	t.Run("Grafana datasources are healthy", func(t *testing.T) {
 		for _, uid := range []string{"prometheus", "tempo"} {
-			if code := getJSON(t, grafanaURL+"/api/datasources/uid/"+uid+"/health", "admin", "admin", nil); code != http.StatusOK {
-				t.Fatalf("datasource %s health: HTTP %d", uid, code)
-			}
+			eventually(t, "datasource "+uid+" healthy", 60*time.Second, func() bool {
+				return getJSON(ctx, t, grafanaURL+"/api/datasources/uid/"+uid+"/health", "admin", grafanaPass, nil) == http.StatusOK
+			})
 		}
 	})
 }
