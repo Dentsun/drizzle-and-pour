@@ -899,9 +899,10 @@ func TestCaptureHold_RacingExpire(t *testing.T) {
 	e.assertTrialBalance(t)
 }
 
-// The mixed-operations test of the holds file, with captures and expiry in the mix. Postings now move money, so
-// the checks are the held-sum invariant, a zero trial balance, and each customer's posted balance equal to its
-// funding less the clearings that committed.
+// The mixed-operations test of the holds file, with captures, expiry and refunds in the mix. Refunds lock
+// network_payable before the customer, the order a capture must also use: they are what turns a wrong lock order
+// in CaptureHold into a deadlock. Postings now move money, so the checks are the held-sum invariant, a zero trial
+// balance, and each customer's posted balance equal to its credits less its debits in the entries (the replay check).
 func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	names := []string{"a", "b", "c"}
@@ -915,7 +916,7 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 		ledgerv1.Reason_REASON_HOLD_NOT_FOUND: true, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED: true,
 	}
 	ctx := ctxT(t)
-	var succeeded, refused, captures, expiries atomic.Int32
+	var succeeded, refused, captures, expiries, refunds atomic.Int32
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for w := range workers {
@@ -930,7 +931,7 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 				amount := int64(100 + rng.IntN(900))
 				seq := rng.IntN(3)
 				var err error
-				switch rng.IntN(8) {
+				switch rng.IntN(10) {
 				case 0, 1:
 					_, err = e.place(ctx, "hold:"+lifecycle, account, lifecycle, amount)
 				case 2:
@@ -944,6 +945,9 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 					if err == nil {
 						captures.Add(1)
 					}
+				case 7:
+					_, err = e.post(ctx, fmt.Sprintf("rfd:%d:%d", w, refunds.Add(1)), "refund", nil,
+						debit("network_payable", amount/10), credit("customer:"+names[n%len(names)], amount/10))
 				default:
 					asOf := afterExpiry
 					if rng.IntN(3) == 0 {
@@ -967,23 +971,22 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	t.Logf("%d calls succeeded (%d captures, %d expiries), %d refused for business reasons", succeeded.Load(), captures.Load(), expiries.Load(), refused.Load())
+	t.Logf("%d calls succeeded (%d captures, %d expiries, %d refunds), %d refused for business reasons", succeeded.Load(), captures.Load(), expiries.Load(), refunds.Load(), refused.Load())
 	if captures.Load() == 0 || expiries.Load() == 0 || refused.Load() == 0 {
 		t.Fatalf("the mix missed an outcome: %d captures, %d expiries, %d refused", captures.Load(), expiries.Load(), refused.Load())
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
 	e.assertTrialBalance(t)
 	for _, n := range names {
-		var cleared int64
+		var fromEntries int64
 		err := e.db.Owner.QueryRow(ctxT(t), `
-			select coalesce(sum(en.amount_minor), 0)::bigint
-			  from entries en join accounts a on a.id = en.account_id join transactions tx on tx.id = en.transaction_id
-			 where a.code = $1 and tx.type = 'clearing' and en.direction = 'D'`, "customer:"+n).Scan(&cleared)
+			select coalesce(sum(case when en.direction = 'C' then en.amount_minor else -en.amount_minor end), 0)::bigint
+			  from entries en join accounts a on a.id = en.account_id where a.code = $1`, "customer:"+n).Scan(&fromEntries)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b := e.balance(t, "customer:"+n); b.PostedMinor != 6000-cleared {
-			t.Fatalf("customer:%s posted %d, want 6000 - %d of committed clearings", n, b.PostedMinor, cleared)
+		if b := e.balance(t, "customer:"+n); b.PostedMinor != fromEntries {
+			t.Fatalf("customer:%s posted %d, but its entries add up to %d", n, b.PostedMinor, fromEntries)
 		}
 	}
 }
