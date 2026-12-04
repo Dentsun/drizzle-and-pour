@@ -245,12 +245,10 @@ message GetBalanceResponse {
 }
 
 message ListTransactionsRequest {
-  // Empty lists every account.
-  string account_id = 1;
   // Default 50, maximum 200.
-  int32 limit = 2;
+  int32 limit = 1;
   // The last ID seen; empty for the first page.
-  string page_token = 3;
+  string page_token = 2;
 }
 
 message ListTransactionsResponse {
@@ -260,13 +258,10 @@ message ListTransactionsResponse {
 }
 
 message ListHoldsRequest {
-  // Empty lists every account.
-  string account_id = 1;
-  // HOLD_STATUS_UNSPECIFIED lists every status.
-  HoldStatus status = 2;
   // Default 50, maximum 200.
-  int32 limit = 3;
-  string page_token = 4;
+  int32 limit = 1;
+  // The last ID seen; empty for the first page.
+  string page_token = 2;
 }
 
 message ListHoldsResponse {

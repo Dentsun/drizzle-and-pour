@@ -8,7 +8,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Interfaces
 
-- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each returns an `XxxResponse` message. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason`.
+- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each returns an `XxxResponse` message. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (the enum values carry a `REASON_` prefix, for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand).
 - **Calls:** Nothing.
 - **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` (not built yet).
 
