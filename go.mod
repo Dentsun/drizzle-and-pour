@@ -65,3 +65,7 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+require github.com/moov-io/iso8583 v0.26.1
+
+require github.com/yerden/go-util v1.1.4 // indirect
