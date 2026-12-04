@@ -46,7 +46,7 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 }
 
 // GetBalance returns the stored posted and held balance of one account, addressed by ID or code.
-// Held is 0 until holds exist (step 1.3), so available equals posted. A request with as_of is Unimplemented until step 1.5.
+// Available is posted minus held and is not clamped: a clearing can take it below zero. A request with as_of is Unimplemented until step 1.5.
 func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest) (*ledgerv1.GetBalanceResponse, error) {
 	if req.GetAsOf() != nil {
 		return nil, status.Error(codes.Unimplemented, "GetBalance as_of is built in M1 step 1.5")

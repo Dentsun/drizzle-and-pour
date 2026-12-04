@@ -1,0 +1,727 @@
+//go:build integration
+
+package service_test
+
+import (
+	"context"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
+)
+
+var holdExpiry = timestamppb.New(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
+
+func usd(minor int64) *ledgerv1.Money { return &ledgerv1.Money{AmountMinor: minor, Currency: "USD"} }
+
+// customer creates customer:<name> funded with minor and returns its account ID.
+func (e *env) customer(t *testing.T, name string, minor int64) string {
+	t.Helper()
+	code := "customer:" + name
+	e.mustCreate(t, code)
+	if minor > 0 {
+		e.mustPost(t, "fund-"+name, "deposit_usdc", debit("deposit_usdc", minor), credit(code, minor))
+	}
+	return e.balance(t, code).AccountId
+}
+
+func (e *env) balance(t *testing.T, code string) *ledgerv1.Balance {
+	t.Helper()
+	resp, err := e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: code}})
+	if err != nil {
+		t.Fatalf("get balance %s: %v", code, err)
+	}
+	return resp.Balance
+}
+
+func (e *env) place(ctx context.Context, key, accountID, lifecycle string, minor int64) (*ledgerv1.Hold, error) {
+	resp, err := e.client.PlaceHold(ctx, &ledgerv1.PlaceHoldRequest{
+		IdempotencyKey: key, AccountId: accountID, LifecycleId: lifecycle, Amount: usd(minor), ExpiresAt: holdExpiry,
+	})
+	return resp.GetHold(), err
+}
+
+func (e *env) increment(ctx context.Context, key, lifecycle string, minor int64) (*ledgerv1.Hold, error) {
+	resp, err := e.client.IncrementHold(ctx, &ledgerv1.IncrementHoldRequest{IdempotencyKey: key, LifecycleId: lifecycle, Amount: usd(minor)})
+	return resp.GetHold(), err
+}
+
+func (e *env) release(ctx context.Context, key, lifecycle string, minor int64, incrementKey string) (*ledgerv1.Hold, error) {
+	resp, err := e.client.ReleaseHold(ctx, &ledgerv1.ReleaseHoldRequest{
+		IdempotencyKey: key, LifecycleId: lifecycle, AmountMinor: minor, IncrementKey: incrementKey,
+	})
+	return resp.GetHold(), err
+}
+
+func (e *env) mustPlace(t *testing.T, key, accountID, lifecycle string, minor int64) *ledgerv1.Hold {
+	t.Helper()
+	h, err := e.place(ctxT(t), key, accountID, lifecycle, minor)
+	if err != nil {
+		t.Fatalf("place %s: %v", key, err)
+	}
+	return h
+}
+
+func (e *env) mustIncrement(t *testing.T, key, lifecycle string, minor int64) *ledgerv1.Hold {
+	t.Helper()
+	h, err := e.increment(ctxT(t), key, lifecycle, minor)
+	if err != nil {
+		t.Fatalf("increment %s: %v", key, err)
+	}
+	return h
+}
+
+func (e *env) mustRelease(t *testing.T, key, lifecycle string, minor int64, incrementKey string) *ledgerv1.Hold {
+	t.Helper()
+	h, err := e.release(ctxT(t), key, lifecycle, minor, incrementKey)
+	if err != nil {
+		t.Fatalf("release %s: %v", key, err)
+	}
+	return h
+}
+
+func requireHold(t *testing.T, h *ledgerv1.Hold, status ledgerv1.HoldStatus, authorized, held int64) {
+	t.Helper()
+	if h.GetStatus() != status || h.GetAuthorizedMinor() != authorized || h.GetHeldMinor() != held {
+		t.Fatalf("hold = status %s authorized %d held %d, want %s %d %d", h.GetStatus(), h.GetAuthorizedMinor(), h.GetHeldMinor(), status, authorized, held)
+	}
+}
+
+func (e *env) requireHeld(t *testing.T, code string, held int64) {
+	t.Helper()
+	if got := e.balance(t, code).HeldMinor; got != held {
+		t.Fatalf("%s held_minor = %d, want %d", code, got, held)
+	}
+}
+
+func (e *env) eventCount(t *testing.T, kind string) int {
+	t.Helper()
+	return e.countWhere(t, "select count(*) from hold_events where kind = $1", kind)
+}
+
+func TestPlaceHold_InsufficientFunds(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+
+	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 8001)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
+		t.Fatalf("a refused hold left %d holds and %d events, want none", h, ev)
+	}
+	e.requireHeld(t, "customer:alice", 0)
+
+	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 8000), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 8000, 8000)
+	b := e.balance(t, "customer:alice")
+	if b.PostedMinor != 8000 || b.HeldMinor != 8000 || b.AvailableMinor != 0 {
+		t.Fatalf("balance = %v, want posted 8000, held 8000, available 0", b)
+	}
+
+	_, err = e.place(ctxT(t), "hold:L2", alice, "L2", 1)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 1 || ev != 1 {
+		t.Fatalf("%d holds and %d events, want 1 and 1", h, ev)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.assertTrialBalance(t)
+}
+
+func TestPlaceHold_RefusesBadInput(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	treasury := e.balance(t, "treasury_usdc").AccountId
+	ctx := ctxT(t)
+	place := func(mutate func(*ledgerv1.PlaceHoldRequest)) error {
+		req := &ledgerv1.PlaceHoldRequest{IdempotencyKey: "hold:L1", AccountId: alice, LifecycleId: "L1", Amount: usd(100), ExpiresAt: holdExpiry}
+		mutate(req)
+		_, err := e.client.PlaceHold(ctx, req)
+		return err
+	}
+	invalid := ledgerv1.Reason_REASON_INVALID_POSTING
+	for name, tc := range map[string]struct {
+		mutate func(*ledgerv1.PlaceHoldRequest)
+		code   codes.Code
+		reason ledgerv1.Reason
+	}{
+		"empty key":          {func(r *ledgerv1.PlaceHoldRequest) { r.IdempotencyKey = "" }, codes.InvalidArgument, invalid},
+		"empty lifecycle":    {func(r *ledgerv1.PlaceHoldRequest) { r.LifecycleId = "" }, codes.InvalidArgument, invalid},
+		"zero amount":        {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = usd(0) }, codes.InvalidArgument, invalid},
+		"negative amount":    {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = usd(-5) }, codes.InvalidArgument, invalid},
+		"no amount":          {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = nil }, codes.InvalidArgument, invalid},
+		"other currency":     {func(r *ledgerv1.PlaceHoldRequest) { r.Amount.Currency = "EUR" }, codes.InvalidArgument, ledgerv1.Reason_REASON_CURRENCY_NOT_SUPPORTED},
+		"no expiry":          {func(r *ledgerv1.PlaceHoldRequest) { r.ExpiresAt = nil }, codes.InvalidArgument, invalid},
+		"account not a UUID": {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = "alice" }, codes.InvalidArgument, invalid},
+		"unknown account":    {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = "01990000-0000-7000-8000-00000000dead" }, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND},
+		"system account":     {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = treasury }, codes.InvalidArgument, invalid},
+	} {
+		t.Run(name, func(t *testing.T) { requireRefusal(t, place(tc.mutate), tc.code, tc.reason) })
+	}
+	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
+		t.Fatalf("refused calls left %d holds and %d events", h, ev)
+	}
+}
+
+func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 500)
+	var ok, insufficient atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	ctx := ctxT(t)
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			lifecycle := fmt.Sprintf("L%d", i)
+			_, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 500)
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
+				insufficient.Add(1)
+			default:
+				t.Errorf("hold %d: %v", i, err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if ok.Load() != 1 || insufficient.Load() != 19 {
+		t.Fatalf("%d holds succeeded and %d were refused, want 1 and 19", ok.Load(), insufficient.Load())
+	}
+	e.requireHeld(t, "customer:alice", 500)
+	if n := e.count(t, "holds"); n != 1 {
+		t.Fatalf("%d holds stored, want 1: a refused hold must leave no row", n)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestPlaceHold_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100)
+	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 200)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	e.mustPost(t, "fund-more", "deposit_usdc", debit("deposit_usdc", 100), credit("customer:alice", 100))
+	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 200), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 200, 200)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestPlaceHold_KeyAndLifecycleMismatchesAreRefused(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 100)
+
+	_, err := e.place(ctxT(t), "hold:other", alice, "L1", 100)
+	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+
+	_, err = e.place(ctxT(t), "hold:L1", alice, "L2", 100)
+	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	if n := e.count(t, "holds"); n != 1 {
+		t.Fatalf("%d holds, want 1: the second lifecycle's row must roll back with the refused call", n)
+	}
+	e.requireHeld(t, "customer:alice", 100)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestPlaceHold_DuplicateReturnsStoredHold(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	idempotencytest.Duplicate(t, func() (string, error) {
+		h, err := e.place(ctxT(t), "hold:L1", alice, "L1", 300)
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.requirePlacedOnce(t, 300)
+}
+
+func TestPlaceHold_ConcurrentSameKeyOneEffect(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	ctx := ctxT(t)
+	idempotencytest.Concurrent(t, 20, func() (string, error) {
+		h, err := e.place(ctx, "hold:L1", alice, "L1", 300)
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.requirePlacedOnce(t, 300)
+}
+
+func (e *env) requirePlacedOnce(t *testing.T, held int64) {
+	t.Helper()
+	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 1 || ev != 1 {
+		t.Fatalf("%d holds and %d events, want 1 and 1", h, ev)
+	}
+	e.requireHeld(t, "customer:alice", held)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementHold_AddsToTheHold(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	requireHold(t, e.mustIncrement(t, "inc:L1:1", "L1", 500), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2500, 2500)
+	e.requireHeld(t, "customer:alice", 2500)
+
+	_, err := e.increment(ctxT(t), "inc:none:1", "none", 100)
+	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_HOLD_NOT_FOUND)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementHold_InsufficientFundsLeavesHoldUnchanged(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	before := e.mustPlace(t, "hold:L1", alice, "L1", 5000)
+
+	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 3001)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+
+	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 5000, 5000)
+	if got := e.hold(t, "L1"); got.UpdatedAt.AsTime() != before.UpdatedAt.AsTime() {
+		t.Fatalf("a refused increment touched the hold: updated_at %v -> %v", before.UpdatedAt.AsTime(), got.UpdatedAt.AsTime())
+	}
+	e.requireHeld(t, "customer:alice", 5000)
+	if n := e.eventCount(t, "increment"); n != 0 {
+		t.Fatalf("%d increment events after a refused increment, want 0: the key must not be burned", n)
+	}
+	requireHold(t, e.mustIncrement(t, "inc:L1:1", "L1", 3000), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 8000, 8000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// hold reads the stored hold row through ListHolds-free SQL, as the table owner.
+func (e *env) hold(t *testing.T, lifecycle string) *ledgerv1.Hold {
+	t.Helper()
+	h := &ledgerv1.Hold{}
+	var status string
+	var expires, created, updated time.Time
+	err := e.db.Owner.QueryRow(ctxT(t), `select id::text, account_id::text, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+		from holds where lifecycle_id = $1`, lifecycle).
+		Scan(&h.Id, &h.AccountId, &h.LifecycleId, &h.AuthorizedMinor, &h.CapturedMinor, &h.HeldMinor, &status, &expires, &created, &updated)
+	if err != nil {
+		t.Fatalf("hold %s: %v", lifecycle, err)
+	}
+	h.Status = ledgerv1.HoldStatus(ledgerv1.HoldStatus_value["HOLD_STATUS_"+strings.ToUpper(status)])
+	h.ExpiresAt, h.CreatedAt, h.UpdatedAt = timestamppb.New(expires), timestamppb.New(created), timestamppb.New(updated)
+	return h
+}
+
+func TestIncrementHold_DuplicateReturnsStoredHold(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	idempotencytest.Duplicate(t, func() (string, error) {
+		h, err := e.increment(ctxT(t), "inc:L1:1", "L1", 500)
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.requireHeld(t, "customer:alice", 2500)
+	if n := e.eventCount(t, "increment"); n != 1 {
+		t.Fatalf("%d increment events, want 1", n)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementHold_ConcurrentSameKeyOneEffect(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	ctx := ctxT(t)
+	idempotencytest.Concurrent(t, 20, func() (string, error) {
+		h, err := e.increment(ctx, "inc:L1:1", "L1", 500)
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.requireHeld(t, "customer:alice", 2500)
+	if n := e.eventCount(t, "increment"); n != 1 {
+		t.Fatalf("%d increment events, want 1", n)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestReleaseHold_BeforePlaceLeavesTombstone(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+
+	tomb := e.mustRelease(t, "rev:L1:1", "L1", 0, "")
+	requireHold(t, tomb, ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 0, 0)
+	if n := e.eventCount(t, "reverse"); n != 1 {
+		t.Fatalf("%d reverse events, want 1", n)
+	}
+
+	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 100)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+	if n := e.eventCount(t, "place"); n != 0 {
+		t.Fatalf("%d place events behind a tombstone, want 0", n)
+	}
+	e.requireHeld(t, "customer:alice", 0)
+	if b := e.balance(t, "customer:alice"); b.PostedMinor != 8000 || b.AvailableMinor != 8000 {
+		t.Fatalf("balance = %v, want untouched", b)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementVoid_ReleasesOnlyThatIncrement(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustIncrement(t, "inc:L1:1", "L1", 500)
+
+	h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+	requireHold(t, h, ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+	e.requireHeld(t, "customer:alice", 2000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementVoid_ClampsToRemainingHeld(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 600)
+	e.mustIncrement(t, "inc:L1:1", "L1", 500)
+	e.mustRelease(t, "rel:L1:1", "L1", 1000, "") // partial: 1100 held, 1000 released, 100 left
+
+	h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+	requireHold(t, h, ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 0, 0) // the void is clamped to the 100 that remain; a void never ends the hold
+	e.requireHeld(t, "customer:alice", 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestIncrementVoid_BlocksLateIncrement(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+
+	h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+	requireHold(t, h, ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+	if n := e.eventCount(t, "tombstone"); n != 1 {
+		t.Fatalf("%d tombstone events, want 1", n)
+	}
+
+	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 500)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+	e.requireHeld(t, "customer:alice", 2000)
+	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+
+	requireHold(t, e.mustIncrement(t, "inc:L1:2", "L1", 500), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2500, 2500)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// ADR 0018: with no hold at all a void does nothing, so a base authorization that is still on its way is not blocked.
+func TestIncrementVoid_WithoutHoldDoesNothing(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+
+	if h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1"); h != nil {
+		t.Fatalf("got hold %v, want none", h)
+	}
+	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
+		t.Fatalf("a void with no hold wrote %d holds and %d events", h, ev)
+	}
+	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 100), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 100, 100)
+}
+
+func TestIncrementVoid_NamingANonIncrementIsRefused(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	_, err := e.release(ctxT(t), "void:L1:1", "L1", 0, "hold:L1")
+	requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	e.requireHeld(t, "customer:alice", 2000)
+}
+
+func TestIncrementVoid_OnAReleasedHoldIsNotActive(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustIncrement(t, "inc:L1:1", "L1", 500)
+	e.mustRelease(t, "rev:L1:1", "L1", 0, "")
+	_, err := e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestReleaseHold_PartialKeepsHoldActive(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+
+	requireHold(t, e.mustRelease(t, "rev:L1:1", "L1", 700, ""), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 1300, 1300)
+	e.requireHeld(t, "customer:alice", 1300)
+	requireHold(t, e.mustIncrement(t, "inc:L1:1", "L1", 200), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 1500, 1500)
+	// A request above what remains releases what remains and ends the hold.
+	requireHold(t, e.mustRelease(t, "rev:L1:2", "L1", 99999, ""), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 1500, 0)
+	e.requireHeld(t, "customer:alice", 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestReleaseHold_FullIsFinal(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+
+	requireHold(t, e.mustRelease(t, "rev:L1:1", "L1", 0, ""), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 2000, 0)
+	e.requireHeld(t, "customer:alice", 0)
+
+	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 100)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	_, err = e.release(ctxT(t), "rev:L1:2", "L1", 0, "")
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	_, err = e.place(ctxT(t), "hold:retry", alice, "L1", 100) // a different key: a repeat of the first key replays instead
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+
+	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 2000, 0)
+	e.requireHeld(t, "customer:alice", 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+func TestGetBalance_ShowsHeldAndAvailable(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 10000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+
+	b := e.balance(t, "customer:alice")
+	if b.PostedMinor != 10000 || b.HeldMinor != 2000 || b.AvailableMinor != 8000 {
+		t.Fatalf("balance = %v, want posted 10000, held 2000, available 8000", b)
+	}
+	byID, err := e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: alice}})
+	if err != nil || byID.Balance.AvailableMinor != 8000 {
+		t.Fatalf("by ID: %v, %v", byID, err)
+	}
+
+	// A clearing is not funds-checked, so available goes negative and is reported as such.
+	e.mustPost(t, "clr-1", "clearing", debit("customer:alice", 10500), credit("network_payable", 10400), credit("interchange_revenue", 100))
+	b = e.balance(t, "customer:alice")
+	if b.PostedMinor != -500 || b.HeldMinor != 2000 || b.AvailableMinor != -2500 {
+		t.Fatalf("balance = %v, want posted -500, held 2000, available -2500", b)
+	}
+	_, err = e.place(ctxT(t), "hold:L2", alice, "L2", 1)
+	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+}
+
+func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setup func(e *env, t *testing.T, alice string)
+		call  func(e *env, t *testing.T) (*ledgerv1.Hold, error)
+		held  int64
+	}{
+		"full release": {
+			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
+			call:  func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
+			held:  0,
+		},
+		"partial release": {
+			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
+			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
+				return e.release(ctxT(t), "rev:L1:1", "L1", 700, "")
+			},
+			held: 1300,
+		},
+		"tombstone for a missing hold": {
+			setup: func(e *env, t *testing.T, alice string) {},
+			call:  func(e *env, t *testing.T) (*ledgerv1.Hold, error) { return e.release(ctxT(t), "rev:L1:1", "L1", 0, "") },
+			held:  0,
+		},
+		"void of an applied increment": {
+			setup: func(e *env, t *testing.T, alice string) {
+				e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+				e.mustIncrement(t, "inc:L1:1", "L1", 500)
+			},
+			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
+				return e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
+			},
+			held: 2000,
+		},
+		"void of an increment that never landed": {
+			setup: func(e *env, t *testing.T, alice string) { e.mustPlace(t, "hold:L1", alice, "L1", 2000) },
+			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
+				return e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
+			},
+			held: 2000,
+		},
+	} {
+		for _, mode := range []string{"duplicate", "concurrent"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				e := newEnv(t)
+				alice := e.customer(t, "alice", 8000)
+				tc.setup(e, t, alice)
+				call := func() (string, error) {
+					h, err := tc.call(e, t)
+					if err != nil {
+						return "", err
+					}
+					return wire(h)
+				}
+				if mode == "duplicate" {
+					idempotencytest.Duplicate(t, call)
+				} else {
+					idempotencytest.Concurrent(t, 20, call)
+				}
+				e.requireHeld(t, "customer:alice", tc.held)
+				if n := e.countWhere(t, "select count(*) from hold_events where kind in ('reverse', 'tombstone')"); n != 1 {
+					t.Fatalf("%d reverse or tombstone events, want exactly 1", n)
+				}
+				e.db.AssertHeldMatchesActiveHolds(t)
+			})
+		}
+	}
+}
+
+// Whichever of a PlaceHold and the release of the same lifecycle commits first, the other must see it: the
+// hold ends reversed with nothing held, never active with funds reserved for a cancelled authorization.
+func TestReleaseHold_RacingPlaceHoldEndsReversed(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100000)
+	ctx := ctxT(t)
+	for round := range 30 {
+		lifecycle := fmt.Sprintf("L%d", round)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 500); err != nil && service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED {
+				t.Errorf("place %s: %v", lifecycle, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.release(ctx, "rev:"+lifecycle, lifecycle, 0, ""); err != nil {
+				t.Errorf("release %s: %v", lifecycle, err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		h := e.hold(t, lifecycle)
+		requireHold(t, h, ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, h.AuthorizedMinor, 0)
+	}
+	e.requireHeld(t, "customer:alice", 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// The same race for one increment: the void and the late increment may land in either order, and the increment's
+// money must end up released exactly once either way.
+func TestIncrementVoid_RacingIncrementNeverLeavesItsMoneyHeld(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100000)
+	ctx := ctxT(t)
+	for round := range 30 {
+		lifecycle := fmt.Sprintf("L%d", round)
+		e.mustPlace(t, "hold:"+lifecycle, alice, lifecycle, 1000)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.increment(ctx, "inc:"+lifecycle+":1", lifecycle, 400); err != nil && service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED {
+				t.Errorf("increment %s: %v", lifecycle, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.release(ctx, "void:"+lifecycle, lifecycle, 0, "inc:"+lifecycle+":1"); err != nil {
+				t.Errorf("void %s: %v", lifecycle, err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		requireHold(t, e.hold(t, lifecycle), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 1000, 1000)
+	}
+	e.requireHeld(t, "customer:alice", 30*1000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// Several hundred mixed calls against three accounts and a small pool of lifecycles, so every operation
+// collides with others on the same hold and the same balance row. A deadlock or serialization failure surfaces
+// as codes.Internal (the service logs the cause), so only business refusals count as acceptable.
+func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
+	e := newEnv(t)
+	accounts := []string{e.customer(t, "a", 6000), e.customer(t, "b", 6000), e.customer(t, "c", 6000)}
+	const lifecycles, workers, callsPerWorker = 24, 24, 25
+	allowed := map[ledgerv1.Reason]bool{
+		ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS: true, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE: true,
+		ledgerv1.Reason_REASON_HOLD_NOT_FOUND: true, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED: true,
+	}
+	ctx := ctxT(t)
+	var succeeded, refused atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(uint64(w), 7)) //nolint:gosec // a seeded generator keeps a failing mix reproducible
+			<-start
+			for range callsPerWorker {
+				n := rng.IntN(lifecycles)
+				lifecycle, account := fmt.Sprintf("L%d", n), accounts[n%len(accounts)]
+				amount := int64(100 + rng.IntN(900))
+				seq := rng.IntN(3)
+				var err error
+				switch rng.IntN(5) {
+				case 0, 1:
+					_, err = e.place(ctx, "hold:"+lifecycle, account, lifecycle, amount)
+				case 2:
+					_, err = e.increment(ctx, fmt.Sprintf("inc:%s:%d", lifecycle, seq), lifecycle, amount)
+				case 3:
+					_, err = e.release(ctx, fmt.Sprintf("void:%s:%d", lifecycle, seq), lifecycle, 0, fmt.Sprintf("inc:%s:%d", lifecycle, seq))
+				default:
+					_, err = e.release(ctx, fmt.Sprintf("rel:%s:%d", lifecycle, rng.IntN(4)), lifecycle, amount*int64(rng.IntN(2)), "")
+				}
+				switch {
+				case err == nil:
+					succeeded.Add(1)
+				case allowed[service.ReasonOf(err)]:
+					refused.Add(1)
+				default:
+					t.Errorf("%s: %v", lifecycle, err)
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	t.Logf("%d calls succeeded, %d refused for business reasons", succeeded.Load(), refused.Load())
+	if succeeded.Load() == 0 || refused.Load() == 0 {
+		t.Fatalf("the mix exercised only one outcome (%d succeeded, %d refused)", succeeded.Load(), refused.Load())
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	for _, code := range []string{"customer:a", "customer:b", "customer:c"} {
+		if b := e.balance(t, code); b.PostedMinor != 6000 || b.HeldMinor < 0 {
+			t.Fatalf("%s balance = %v: holds must not move posted money", code, b)
+		}
+	}
+	e.assertTrialBalance(t)
+}
+
+func TestHolds_UnbuiltRPCsReturnUnimplemented(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.client.CaptureHold(ctxT(t), &ledgerv1.CaptureHoldRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("CaptureHold: %v", err)
+	}
+	_, err = e.client.ExpireHolds(ctxT(t), &ledgerv1.ExpireHoldsRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ExpireHolds: %v", err)
+	}
+}

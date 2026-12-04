@@ -1,0 +1,379 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
+)
+
+// Hold statuses and hold_events kinds, as the migration's CHECK constraints spell them.
+const (
+	holdActive   = "active"
+	holdReversed = "reversed"
+
+	eventPlace     = "place"
+	eventIncrement = "increment"
+	eventReverse   = "reverse"
+	eventTombstone = "tombstone"
+)
+
+// tombstoneAccountID is the seeded suspense account. A release that overtakes its authorization has no account
+// to name (ReleaseHoldRequest carries none) but holds.account_id is NOT NULL, so the tombstone borrows this one.
+// The row is never active, so it counts in no balance.
+var tombstoneAccountID = uuid.MustParse("00000000-0000-7000-8000-000000000006")
+
+var (
+	errKeyReused = refusal(codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING,
+		"the idempotency key is already used by another hold")
+	errHoldExists = refusal(codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING,
+		"a hold already exists for this lifecycle under another idempotency key")
+	errNotIncrement = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+		"increment_key names an event that is not an increment")
+	errInsufficient = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS,
+		"available funds are below the amount")
+	errNotActive = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE, "the hold is not active")
+	errReversed  = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED,
+		"a reversal for this lifecycle or increment already exists")
+	errNoHold = refusal(codes.NotFound, ledgerv1.Reason_REASON_HOLD_NOT_FOUND, "no hold for this lifecycle")
+)
+
+func invalid(msg string) error {
+	return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING, msg)
+}
+
+func holdProto(h db.Hold) *ledgerv1.Hold {
+	status := ledgerv1.HoldStatus_HOLD_STATUS_UNSPECIFIED
+	switch h.Status {
+	case holdActive:
+		status = ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
+	case "captured":
+		status = ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED
+	case holdReversed:
+		status = ledgerv1.HoldStatus_HOLD_STATUS_REVERSED
+	case "expired":
+		status = ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED
+	}
+	return &ledgerv1.Hold{
+		Id: h.ID.String(), AccountId: h.AccountID.String(), LifecycleId: h.LifecycleID,
+		AuthorizedMinor: h.AuthorizedMinor, CapturedMinor: h.CapturedMinor, HeldMinor: h.HeldMinor, Status: status,
+		ExpiresAt: timestamppb.New(h.ExpiresAt), CreatedAt: timestamppb.New(h.CreatedAt), UpdatedAt: timestamppb.New(h.UpdatedAt),
+	}
+}
+
+// holdAmount validates a Money field: positive, in the one supported currency.
+func holdAmount(m *ledgerv1.Money) (int64, error) {
+	switch {
+	case m.GetAmountMinor() <= 0:
+		return 0, invalid("amount must be positive")
+	case m.GetCurrency() != posting.Currency:
+		return 0, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "the ledger holds only USD")
+	}
+	return m.GetAmountMinor(), nil
+}
+
+// claim inserts the call's hold_events row, which is the idempotency claim. False means the key was claimed
+// before: by an earlier run of this call, or by another hold's call.
+func claim(ctx context.Context, q *db.Queries, holdID uuid.UUID, key, kind string, amount int64) (bool, error) {
+	_, err := q.InsertHoldEvent(ctx, db.InsertHoldEventParams{HoldID: holdID, IdempotencyKey: key, Kind: kind, AmountMinor: amount})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// storedEvent reads the event already stored under key, which must belong to h: a key reused on another
+// hold is refused rather than answered with that hold.
+func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string) (db.GetHoldEventByKeyRow, error) {
+	ev, err := q.GetHoldEventByKey(ctx, key)
+	if err == nil && ev.HoldID != h.ID {
+		return ev, errKeyReused
+	}
+	return ev, err
+}
+
+// PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation
+// are one conditional UPDATE (INV-4); if it matches no row the whole call, including the new hold row, rolls
+// back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
+// (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the original one.
+func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
+	amount, err := holdAmount(req.GetAmount())
+	accountID, idErr := uuid.Parse(req.GetAccountId())
+	switch {
+	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
+		return nil, invalid("idempotency_key and lifecycle_id are required")
+	case err != nil:
+		return nil, err
+	case idErr != nil:
+		return nil, invalid("account_id is not a UUID")
+	case req.GetExpiresAt().CheckValid() != nil:
+		return nil, invalid("expires_at is required")
+	}
+	var hold db.Hold
+	err = l.inTx(ctx, "place hold", func(q *db.Queries) error {
+		var err error
+		hold, err = placeHold(ctx, q, req, accountID, amount)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ledgerv1.PlaceHoldResponse{Hold: holdProto(hold)}, nil
+}
+
+func placeHold(ctx context.Context, q *db.Queries, req *ledgerv1.PlaceHoldRequest, accountID uuid.UUID, amount int64) (db.Hold, error) {
+	account, err := q.GetAccountByID(ctx, accountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Hold{}, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+	}
+	if err != nil {
+		return db.Hold{}, err
+	}
+	if !posting.IsCustomerCode(account.Code) {
+		return db.Hold{}, invalid("holds are allowed on customer accounts only")
+	}
+	hold, err := q.InsertHold(ctx, db.InsertHoldParams{
+		AccountID: accountID, LifecycleID: req.GetLifecycleId(), AmountMinor: amount, ExpiresAt: req.GetExpiresAt().AsTime(),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return existingForPlace(ctx, q, req.GetLifecycleId(), req.GetIdempotencyKey())
+	}
+	if err != nil {
+		return db.Hold{}, err
+	}
+	if claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventPlace, amount); err != nil || !claimed {
+		if err == nil {
+			err = errKeyReused
+		}
+		return db.Hold{}, err
+	}
+	// Lock order: the new hold row, then the balance row (design doc section 7).
+	n, err := q.ReserveFunds(ctx, db.ReserveFundsParams{AccountID: accountID, AmountMinor: amount})
+	if err != nil {
+		return db.Hold{}, err
+	}
+	if n == 0 {
+		return db.Hold{}, errInsufficient
+	}
+	return hold, nil
+}
+
+// existingForPlace answers a PlaceHold whose lifecycle already has a hold row.
+func existingForPlace(ctx context.Context, q *db.Queries, lifecycleID, key string) (db.Hold, error) {
+	hold, err := q.GetHoldByLifecycle(ctx, lifecycleID)
+	if err != nil {
+		return hold, err
+	}
+	ev, err := q.GetHoldEventByKey(ctx, key)
+	switch {
+	case err == nil && ev.HoldID == hold.ID:
+		return hold, nil
+	case err == nil:
+		return hold, errKeyReused
+	case !errors.Is(err, pgx.ErrNoRows):
+		return hold, err
+	case hold.Status == holdReversed:
+		return hold, errReversed
+	}
+	return hold, errHoldExists
+}
+
+// IncrementHold adds amount to an active hold, keyed inc:<lifecycle_id>:<DE11>. The hold row is locked first,
+// so a concurrent void of this increment, a duplicate and a release all queue behind each other. A tombstone
+// under the key (the increment's void arrived first) fails with LIFECYCLE_REVERSED.
+func (l *Ledger) IncrementHold(ctx context.Context, req *ledgerv1.IncrementHoldRequest) (*ledgerv1.IncrementHoldResponse, error) {
+	amount, err := holdAmount(req.GetAmount())
+	switch {
+	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
+		return nil, invalid("idempotency_key and lifecycle_id are required")
+	case err != nil:
+		return nil, err
+	}
+	var hold db.Hold
+	err = l.inTx(ctx, "increment hold", func(q *db.Queries) error {
+		var err error
+		hold, err = incrementHold(ctx, q, req, amount)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ledgerv1.IncrementHoldResponse{Hold: holdProto(hold)}, nil
+}
+
+func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHoldRequest, amount int64) (db.Hold, error) {
+	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return hold, errNoHold
+	}
+	if err != nil {
+		return hold, err
+	}
+	claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventIncrement, amount)
+	if err != nil {
+		return hold, err
+	}
+	if !claimed {
+		ev, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey())
+		if err != nil {
+			return hold, err
+		}
+		if ev.Kind == eventTombstone {
+			return hold, errReversed
+		}
+		return hold, nil
+	}
+	if hold.Status != holdActive {
+		return hold, errNotActive
+	}
+	n, err := q.ReserveFunds(ctx, db.ReserveFundsParams{AccountID: hold.AccountID, AmountMinor: amount})
+	if err != nil {
+		return hold, err
+	}
+	if n == 0 {
+		return hold, errInsufficient
+	}
+	return q.IncreaseHold(ctx, db.IncreaseHoldParams{ID: hold.ID, AmountMinor: amount})
+}
+
+// ReleaseHold gives funds back in one of four ways, chosen by what exists:
+//   - no hold, no increment_key: a tombstone hold (status reversed) that makes a later PlaceHold fail;
+//   - no hold, increment_key set: nothing to release and nothing to block (ADR 0018), so it succeeds with no hold;
+//   - increment_key empty: a full release (amount 0, or at least the remaining held: status reversed) or a
+//     partial one (the hold stays active);
+//   - increment_key set: only that increment's stored amount comes back; if the increment never landed, a
+//     tombstone event under its key makes a late IncrementHold fail.
+//
+// shortcut: releasing one increment twice under two different release keys is not detected; the caller derives
+// the release key from the increment key, and the clamp to the remaining held keeps holds and balances consistent.
+func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldRequest) (*ledgerv1.ReleaseHoldResponse, error) {
+	switch {
+	case req.GetIdempotencyKey() == "" || req.GetLifecycleId() == "":
+		return nil, invalid("idempotency_key and lifecycle_id are required")
+	case req.GetAmountMinor() < 0:
+		return nil, invalid("amount_minor must not be negative")
+	}
+	var hold *db.Hold
+	err := l.inTx(ctx, "release hold", func(q *db.Queries) error {
+		var err error
+		hold, err = releaseHold(ctx, q, req)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp := &ledgerv1.ReleaseHoldResponse{}
+	if hold != nil {
+		resp.Hold = holdProto(*hold)
+	}
+	return resp, nil
+}
+
+func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
+	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
+	if errors.Is(err, pgx.ErrNoRows) {
+		if req.GetIncrementKey() != "" {
+			return nil, nil // shortcut: a void that overtakes both the base hold and its increment leaves no trace
+		}
+		hold, err = q.InsertTombstoneHold(ctx, db.InsertTombstoneHoldParams{AccountID: tombstoneAccountID, LifecycleID: req.GetLifecycleId()})
+		if err == nil {
+			claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, 0)
+			if err == nil && !claimed {
+				err = errKeyReused
+			}
+			return &hold, err
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		// Another call created the hold while this one waited on the unique index; it has committed, so lock it.
+		hold, err = q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
+		if err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	if req.GetIncrementKey() != "" {
+		return voidIncrement(ctx, q, hold, req)
+	}
+	amount := req.GetAmountMinor()
+	if amount == 0 || amount >= hold.HeldMinor {
+		amount = hold.HeldMinor
+	}
+	claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, amount)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey()); err != nil {
+			return nil, err
+		}
+		return &hold, nil
+	}
+	if hold.Status != holdActive {
+		return nil, errNotActive
+	}
+	if amount == hold.HeldMinor {
+		hold, err = q.ReverseHold(ctx, hold.ID)
+	} else {
+		hold, err = q.DecreaseHold(ctx, db.DecreaseHoldParams{ID: hold.ID, AmountMinor: amount})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &hold, releaseFunds(ctx, q, hold.AccountID, amount)
+}
+
+func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
+	inc, err := storedEvent(ctx, q, hold, req.GetIncrementKey())
+	if errors.Is(err, pgx.ErrNoRows) {
+		claimed, err := claim(ctx, q, hold.ID, req.GetIncrementKey(), eventTombstone, 0)
+		if err == nil && !claimed {
+			err = errKeyReused
+		}
+		return &hold, err
+	}
+	switch {
+	case err != nil:
+		return nil, err
+	case inc.Kind == eventTombstone:
+		return &hold, nil
+	case inc.Kind != eventIncrement:
+		return nil, errNotIncrement
+	}
+	amount := min(inc.AmountMinor, hold.HeldMinor)
+	claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, amount)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey()); err != nil {
+			return nil, err
+		}
+		return &hold, nil
+	}
+	if hold.Status != holdActive {
+		return nil, errNotActive
+	}
+	hold, err = q.DecreaseHold(ctx, db.DecreaseHoldParams{ID: hold.ID, AmountMinor: amount})
+	if err != nil {
+		return nil, err
+	}
+	return &hold, releaseFunds(ctx, q, hold.AccountID, amount)
+}
+
+func releaseFunds(ctx context.Context, q *db.Queries, accountID uuid.UUID, amount int64) error {
+	if amount == 0 {
+		return nil
+	}
+	_, err := q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: accountID, AmountMinor: amount})
+	return err
+}
