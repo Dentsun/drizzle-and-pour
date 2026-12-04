@@ -108,7 +108,7 @@ The **replay check** rebuilds `posted_minor` from `entries` (signed by normal si
 
 - Writes run at **`READ COMMITTED`**; races are closed inside the statements (conditional updates, unique keys).
 - **One lock order: holds before balances, ascending ID inside each.** Every operation follows it, so a deadlock cycle cannot form. `ExpireHolds` handles one hold per transaction to keep it.
-- **Duplicates serialize on the unique index:** the second request waits for the first, then reads its result. If the first rolls back, the second proceeds on its own.
+- **Duplicates serialize on the unique index:** the second request waits for the first, then reads its result. If the first rolls back, the second proceeds on its own. For `CaptureHold` they queue on the hold row, or on the first balance row for a force post, and then meet the index (ADR 0021).
 - `TrialBalance` and the replay use `REPEATABLE READ, READ ONLY` for a consistent snapshot.
 - `network_payable` and `interchange_revenue` are written by every clearing, so those rows serialize clearing. Fine for a sequential day close, and holds touch only the customer row.
 - `created_at` is database time for audit only; business dates and expiry cut-offs come from callers.
@@ -134,7 +134,7 @@ create table balances (
 create table transactions (
   id uuid primary key default uuidv7(), idempotency_key text not null unique,
   type text not null, business_date date not null,    -- business_date comes from the caller
-  reference jsonb not null,                           -- the cause: lifecycle_id, clearing_record_id, tx_hash ...
+  reference jsonb not null,                           -- the cause: lifecycle_id, clearing_record_id, tx_hash ...; keys starting ledger_ are the ledger's own (ADR 0021)
   reverses uuid unique references transactions(id),   -- reserved; reversal logic is deferred
   created_at timestamptz not null default now()
 );

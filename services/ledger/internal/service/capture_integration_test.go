@@ -3,16 +3,19 @@
 package service_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -179,6 +182,7 @@ func TestCaptureHold_WorkedExample(t *testing.T) {
 func TestCaptureHold_PostsExactlyOnce(t *testing.T) {
 	cases := map[string]struct {
 		funds, hold int64
+		amount      int64 // default 200
 		setup       func(e *env, t *testing.T, alice string)
 		final       bool
 		kind        ledgerv1.MatchKind
@@ -190,8 +194,12 @@ func TestCaptureHold_PostsExactlyOnce(t *testing.T) {
 		"force post":      {funds: 10000, hold: 0, final: true, kind: forcePost},
 		"late after expiry": {funds: 10000, hold: 2000, final: true, kind: late,
 			setup: func(e *env, t *testing.T, alice string) { e.mustExpire(t, afterExpiry) }},
-		// The replay must return the stored flag: recomputing it from today's balance would say false.
-		"overdrawn": {funds: 100, hold: 50, final: true, kind: matched, overdrawn: true},
+		"overdrawn": {funds: 100, hold: 50, amount: 500, final: true, kind: matched, overdrawn: true},
+		// The first answer is overdrawn=false (posted 100 afterwards), but a repeat that recomputed from the balance
+		// it finds (posted 100, minus 200 again) would say true. Concurrent callers all reach the insert before any
+		// has committed, so they also exercise the answer taken from the row that lost the insert.
+		"force post, not overdrawn": {funds: 300, hold: 0, final: true, kind: forcePost},
+		"matched, not overdrawn":    {funds: 300, hold: 50, final: true, kind: matched},
 	}
 	for name, tc := range cases {
 		for _, mode := range []string{"duplicate", "concurrent"} {
@@ -204,10 +212,7 @@ func TestCaptureHold_PostsExactlyOnce(t *testing.T) {
 				if tc.setup != nil {
 					tc.setup(e, t, alice)
 				}
-				amount := int64(200)
-				if tc.overdrawn {
-					amount = 500
-				}
+				amount := cmp.Or(tc.amount, 200)
 				ctx := ctxT(t)
 				var first atomic.Pointer[ledgerv1.CaptureHoldResponse]
 				call := func() (string, error) {
@@ -228,6 +233,12 @@ func TestCaptureHold_PostsExactlyOnce(t *testing.T) {
 				e.requireBalance(t, "customer:alice", tc.funds-amount, tc.heldAfter)
 				e.requireBalance(t, "network_payable", amount-4, 0)
 				e.requireBalance(t, "interchange_revenue", 4, 0)
+				if tc.hold > 0 && tc.kind == matched {
+					h := e.hold(t, "L1")
+					if h.CapturedMinor != amount || (tc.final && h.Status != captured) {
+						t.Fatalf("hold = %v: a repeat must not settle it a second time", h)
+					}
+				}
 				wantEvents := boolInt(tc.kind == matched)
 				if n := e.eventCount(t, "capture"); int64(n) != wantEvents {
 					t.Fatalf("%d capture events, want %d", n, wantEvents)
@@ -244,6 +255,26 @@ func boolInt(b bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+// The flag is the one decided when the clearing posted. A deposit that lands before the repeat would flip a
+// recomputed flag; the repeat must still say overdrawn.
+func TestCaptureHold_ReplayReturnsStoredOverdrawnAfterBalanceChanges(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100)
+	e.mustPlace(t, "hold:L1", alice, "L1", 50)
+	first := e.mustCapture(t, "clr:F1:1", "L1", alice, 500, 4, true)
+	requireCaptured(t, first, matched, true)
+
+	e.mustPost(t, "dep-more", "deposit_usdc", debit("deposit_usdc", 10000), credit("customer:alice", 10000))
+	again := e.mustCapture(t, "clr:F1:1", "L1", alice, 500, 4, true)
+	requireCaptured(t, again, matched, true)
+	if a, b := first.Transaction.Id, again.Transaction.Id; a != b {
+		t.Fatalf("repeat returned transaction %s, want %s", b, a)
+	}
+	e.requireClearings(t, 1)
+	e.requireBalance(t, "customer:alice", 9600, 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
 // A capture that waits on the hold row while another session holds it must still replay, not post a second time.
@@ -296,6 +327,61 @@ func TestCaptureHold_DuplicatesQueuedOnHoldLockPostOnce(t *testing.T) {
 		t.Fatalf("%d capture events, want 1", n)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// With no hold there is no hold row to queue on: duplicates all pass the pre-insert lookup, wait for the balance
+// rows, and only meet the unique index afterwards. The one that inserted first answers for all of them, including
+// its overdrawn flag, which a repeat that kept going on its own would recompute as true.
+func TestCaptureHold_ForcePostDuplicatesQueuedOnBalanceLockReplay(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 300)
+	ctx := ctxT(t)
+
+	blocker, err := e.db.Owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blocker.Exec(ctx, "select 1 from balances b join accounts a on a.id = b.account_id where a.code = 'network_payable' for update"); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 6
+	results := make(chan *ledgerv1.CaptureHoldResponse, callers)
+	for range callers {
+		go func() {
+			resp, err := e.capture(ctx, "clr:F1:1", "nohold", alice, 200, 4, true)
+			if err != nil {
+				t.Errorf("capture: %v", err)
+			}
+			results <- resp
+		}()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for e.countWhere(t, "select count(*) from pg_stat_activity where wait_event_type = 'Lock' and query like '%balances%'") < callers {
+		if time.Now().After(deadline) {
+			t.Fatal("the captures never queued on the balance lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	for range callers {
+		resp := <-results
+		if resp == nil {
+			continue
+		}
+		requireCaptured(t, resp, forcePost, false)
+		got, _ := wire(resp)
+		if first == "" {
+			first = got
+		} else if got != first {
+			t.Fatal("queued duplicates returned different results")
+		}
+	}
+	e.requireClearings(t, 1)
+	e.requireBalance(t, "customer:alice", 100, 0)
+	e.assertTrialBalance(t)
 }
 
 func TestCaptureHold_TipExceedsHold(t *testing.T) {
@@ -578,8 +664,7 @@ func TestCaptureHold_KeyUsedByAnotherCallIsRefused(t *testing.T) {
 	e.requireBalance(t, "customer:alice", 9900, 2000)
 	requireHold(t, e.hold(t, "L1"), active, 2000, 2000)
 
-	// A refund-shaped transaction under the key is not mistaken for a capture either, and a capture of a
-	// different lifecycle under a captured key is refused.
+	// A capture's own key reused for a different lifecycle is refused, not answered with the first capture.
 	e.mustCapture(t, "clr:F1:1", "L1", alice, 200, 0, true)
 	_, err = e.capture(ctxT(t), "clr:F1:1", "L2", alice, 200, 0, true)
 	requireRefusal(t, err, codes.AlreadyExists, invalidPost)
@@ -782,6 +867,37 @@ func TestExpireHolds_ProcessesEveryChunk(t *testing.T) {
 	}
 	e.requireBalance(t, "customer:alice", 5000, 0)
 	e.db.AssertHeldMatchesActiveHolds(t)
+}
+
+// One hold that cannot be expired (here its held amount exceeds what its account's balance holds, so releasing it
+// would break the held_minor check) must not block the holds after it.
+func TestExpireHolds_OnePoisonedHoldDoesNotBlockTheRest(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 10000)
+	bob := e.customer(t, "bob", 10000)
+	e.mustPlace(t, "hold:before", alice, "before", 100)
+	_, err := e.db.Owner.Exec(ctxT(t), `
+		insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
+		values ($1, 'poison', 5, 5, 'active', $2)`, bob, holdExpiry.AsTime())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mustPlace(t, "hold:after", alice, "after", 200) // uuidv7: the poisoned hold sorts between the two
+
+	_, err = e.expire(ctxT(t), afterExpiry)
+	if status.Code(err) != codes.Internal || !strings.Contains(err.Error(), "1 holds failed") {
+		t.Fatalf("got %v, want Internal naming one failed hold", err)
+	}
+	requireHold(t, e.hold(t, "before"), expired, 100, 0)
+	requireHold(t, e.hold(t, "after"), expired, 200, 0)
+	requireHold(t, e.hold(t, "poison"), active, 5, 5)
+	e.requireBalance(t, "customer:alice", 10000, 0)
+	if n := e.eventCount(t, "expire"); n != 2 {
+		t.Fatalf("%d expire events, want 2: the failed hold must leave none", n)
+	}
+	if _, err = e.expire(ctxT(t), afterExpiry); status.Code(err) != codes.Internal { // still failing, still reported
+		t.Fatalf("repeat: got %v", err)
+	}
 }
 
 // Every state a hold can end in is final: later calls are refused or leave it exactly as it was.

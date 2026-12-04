@@ -497,8 +497,9 @@ type Transaction struct {
 	IdempotencyKey string                 `protobuf:"bytes,2,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	Type           string                 `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
 	// YYYY-MM-DD, from the caller.
-	BusinessDate  string                 `protobuf:"bytes,4,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
-	Entries       []*Entry               `protobuf:"bytes,5,rep,name=entries,proto3" json:"entries,omitempty"`
+	BusinessDate string   `protobuf:"bytes,4,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	Entries      []*Entry `protobuf:"bytes,5,rep,name=entries,proto3" json:"entries,omitempty"`
+	// The cause. Keys starting "ledger_" are the ledger's own (a capture's match kind and overdrawn flag, ADR 0021).
 	Reference     *structpb.Struct       `protobuf:"bytes,6,opt,name=reference,proto3" json:"reference,omitempty"`
 	Reverses      string                 `protobuf:"bytes,7,opt,name=reverses,proto3" json:"reverses,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
@@ -807,6 +808,7 @@ type PostTransactionRequest struct {
 	// Must balance.
 	Entries []*Entry `protobuf:"bytes,4,rep,name=entries,proto3" json:"entries,omitempty"`
 	// The cause: lifecycle_id, clearing_record_id, tx_hash and so on.
+	// Keys starting "ledger_" are reserved and refused (ADR 0021).
 	Reference *structpb.Struct `protobuf:"bytes,5,opt,name=reference,proto3" json:"reference,omitempty"`
 	// Adjustment only: the transaction being corrected.
 	Reverses      string `protobuf:"bytes,6,opt,name=reverses,proto3" json:"reverses,omitempty"`
