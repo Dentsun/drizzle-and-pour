@@ -21,8 +21,7 @@ docs/environment.md
 docs/sessions/
 docs/architecture.md
 docs/deps.md
-docs/spec.md
-Drizzle and Pour PRD and v1 Spec.md
+docs/drizzle-and-pour_spec.md
 
 # Go build output
 /bin/
