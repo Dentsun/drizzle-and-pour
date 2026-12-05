@@ -27,6 +27,16 @@ func TestSessions_WrongPasswordRefused(t *testing.T) {
 	e.mustDo(t, http.StatusUnauthorized, "POST", "/v1/sessions", "", "", credentials("s@example.com", "wrong password"))
 }
 
+func TestSessions_OverlongPasswordRefusedLikeAWrongOne(t *testing.T) {
+	e := newEnv(t)
+	e.signUp(t, "k", "long@example.com")
+	_, wrong, _ := e.do("POST", "/v1/sessions", "", "", credentials("long@example.com", "wrong password"))
+	status, long, _ := e.do("POST", "/v1/sessions", "", "", credentials("long@example.com", strings.Repeat("x", 1<<16)))
+	if status != http.StatusUnauthorized || long != wrong {
+		t.Fatalf("overlong password: %d %q, want the same 401 as a wrong password %q", status, long, wrong)
+	}
+}
+
 func TestSessions_TokenWorksThenExpiresAfter15Minutes(t *testing.T) {
 	e := newEnv(t)
 	c := e.signUp(t, "k", "t@example.com")

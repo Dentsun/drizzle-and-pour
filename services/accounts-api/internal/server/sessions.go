@@ -20,6 +20,10 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	if len(body.Password) > maxPasswordLen { // no account has such a password, so this says nothing about the email
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "email or password is wrong")
+		return
+	}
 	ctx := r.Context()
 	customer, err := db.New(s.pool).GetCustomerByEmail(ctx, strings.ToLower(strings.TrimSpace(body.Email)))
 	var customerID uuid.UUID

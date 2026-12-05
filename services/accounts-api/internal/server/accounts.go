@@ -15,7 +15,7 @@ import (
 const (
 	defaultPageLimit = 50
 	maxPageLimit     = 200
-	// maxActiveHolds bounds the holds shown on the first page; an account has few at once (ADR 0041).
+	// shortcut: at most 200 active holds are shown, with no signal when there are more; add a holds cursor when an account can hold that many (ADR 0041).
 	maxActiveHolds = 200
 )
 
@@ -132,9 +132,10 @@ func effectOn(code string, tx *ledgerv1.Transaction) int64 {
 		if e.GetAccountCode() != code {
 			continue
 		}
-		if e.GetDirection() == ledgerv1.Direction_DIRECTION_CREDIT {
+		switch e.GetDirection() {
+		case ledgerv1.Direction_DIRECTION_CREDIT:
 			sum += e.GetAmountMinor()
-		} else {
+		case ledgerv1.Direction_DIRECTION_DEBIT:
 			sum -= e.GetAmountMinor()
 		}
 	}

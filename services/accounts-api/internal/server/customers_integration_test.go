@@ -35,6 +35,26 @@ func TestCreateCustomer_Duplicate(t *testing.T) {
 	}
 }
 
+func TestCreateCustomer_Duplicate_ReplayIsMarked(t *testing.T) {
+	e := newEnv(t)
+	send := func() string {
+		req, err := http.NewRequest("POST", e.url+"/v1/customers", strings.NewReader(credentials("rep@example.com", testPassword)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Idempotency-Key", "rep-key")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.Header.Get("Idempotent-Replayed")
+	}
+	if first, second := send(), send(); first != "" || second != "true" {
+		t.Fatalf("Idempotent-Replayed = %q then %q, want absent then true", first, second)
+	}
+}
+
 func TestCreateCustomer_Concurrent(t *testing.T) {
 	e := newEnvWithPool(t, 2) // a handler needing a second connection inside its transaction deadlocks here
 	idempotencytest.Concurrent(t, 8, func() (string, error) { return signUpCall(e, "conc-key", "conc@example.com") })

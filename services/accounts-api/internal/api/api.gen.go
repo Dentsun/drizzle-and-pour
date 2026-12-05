@@ -101,7 +101,7 @@ type ActivityPage struct {
 type Credentials struct {
 	Email string `json:"email"`
 
-	// Password 8 to 128 characters.
+	// Password 8 to 128 bytes.
 	Password string `json:"password"`
 }
 
@@ -186,7 +186,7 @@ type ServerInterface interface {
 	// CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 	// (POST /v1/customers)
 	CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams)
-	// CreateSession Log in. Returns a 15-minute JWT. Writes nothing, so it takes no Idempotency-Key.
+	// CreateSession Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
 	// (POST /v1/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request)
 }
@@ -212,7 +212,7 @@ func (_ Unimplemented) CreateCustomer(w http.ResponseWriter, r *http.Request, pa
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// CreateSession Log in. Returns a 15-minute JWT. Writes nothing, so it takes no Idempotency-Key.
+// CreateSession Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
 // (POST /v1/sessions)
 func (_ Unimplemented) CreateSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)

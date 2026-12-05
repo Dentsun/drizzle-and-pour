@@ -42,7 +42,7 @@ paths:
   /v1/sessions:
     post:
       operationId: createSession
-      summary: Log in. Returns a 15-minute JWT. Writes nothing, so it takes no Idempotency-Key.
+      summary: Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
       security: []
       requestBody:
         required: true
@@ -162,7 +162,7 @@ components:
           type: string
         password:
           type: string
-          description: 8 to 128 characters.
+          description: 8 to 128 bytes.
     Customer:
       type: object
       required: [customer_id, account_id, email]

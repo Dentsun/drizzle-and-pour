@@ -92,11 +92,18 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		return
 	}
 	if n := len(body.Password); n < minPasswordLen || n > maxPasswordLen {
-		writeError(w, http.StatusBadRequest, "invalid_request", "password must be 8 to 128 characters")
+		writeError(w, http.StatusBadRequest, "invalid_request", "password must be 8 to 128 bytes")
 		return
 	}
 
 	ctx := r.Context()
+	// Hashed before the transaction: waiting for a hash slot must not hold a pool connection or the key's row lock.
+	// A replay wastes one hash, which costs less than a held connection.
+	hash, err := s.hasher.Hash(ctx, body.Password)
+	if err != nil {
+		internalFailure("hash password", err).write(w)
+		return
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		internalFailure("sign-up begin", err).write(w)
@@ -114,7 +121,7 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		replay(ctx, w, q, key, fingerprint)
 		return
 	}
-	reply, fail := s.signUp(ctx, q, key, email, body.Password)
+	reply, fail := s.signUp(ctx, q, key, email, hash)
 	if fail != nil {
 		fail.write(w)
 		return
@@ -148,11 +155,7 @@ func replay(ctx context.Context, w http.ResponseWriter, q *db.Queries, key strin
 
 // signUp does the work of a first request and returns the reply body. A failure leaves the transaction to roll back,
 // so a refused sign-up stores nothing and its key stays free.
-func (s *Server) signUp(ctx context.Context, q *db.Queries, key, email, password string) ([]byte, *refusal) {
-	hash, err := s.hasher.Hash(ctx, password)
-	if err != nil {
-		return nil, internalFailure("hash password", err)
-	}
+func (s *Server) signUp(ctx context.Context, q *db.Queries, key, email, hash string) ([]byte, *refusal) {
 	customerID, err := q.CreateCustomer(ctx, db.CreateCustomerParams{Email: email, PasswordHash: hash})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, &refusal{http.StatusConflict, "email_taken", "an account with this email already exists"}
