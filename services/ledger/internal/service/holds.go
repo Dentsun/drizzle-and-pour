@@ -374,7 +374,7 @@ func releaseHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.R
 	if err != nil {
 		return nil, err
 	}
-	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED)
+	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED, "")
 }
 
 func voidIncrement(ctx context.Context, q *db.Queries, ev *events, hold db.Hold, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
@@ -429,17 +429,17 @@ func voidIncrement(ctx context.Context, q *db.Queries, ev *events, hold db.Hold,
 	if err != nil {
 		return nil, err
 	}
-	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED)
+	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED, req.GetIncrementKey())
 }
 
 // releaseFunds gives amount of h's held money back to the account's available funds and records hold.released.
-// h is the hold after the change. Releasing nothing does neither.
-func releaseFunds(ctx context.Context, q *db.Queries, ev *events, h db.Hold, amount int64, reason eventsv1.HoldReleased_Reason) error {
+// h is the hold after the change; incrementKey names the increment a void releases, else it is empty. Releasing nothing does neither.
+func releaseFunds(ctx context.Context, q *db.Queries, ev *events, h db.Hold, amount int64, reason eventsv1.HoldReleased_Reason, incrementKey string) error {
 	if amount == 0 {
 		return nil
 	}
 	if err := q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: h.AccountID, AmountMinor: amount}); err != nil {
 		return err
 	}
-	return ev.holdReleased(h, amount, reason)
+	return ev.holdReleased(h, amount, reason, incrementKey)
 }

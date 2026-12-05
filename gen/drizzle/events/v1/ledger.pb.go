@@ -291,8 +291,11 @@ type HoldReleased struct {
 	ReleasedMinor      int64                  `protobuf:"varint,3,opt,name=released_minor,json=releasedMinor,proto3" json:"released_minor,omitempty"`
 	RemainingHeldMinor int64                  `protobuf:"varint,4,opt,name=remaining_held_minor,json=remainingHeldMinor,proto3" json:"remaining_held_minor,omitempty"`
 	Reason             HoldReleased_Reason    `protobuf:"varint,5,opt,name=reason,proto3,enum=drizzle.events.v1.HoldReleased_Reason" json:"reason,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Set when the release voided one increment: the key the increment was placed under, so a consumer can find the
+	// reservation it belongs to. Empty for every other release.
+	IncrementKey  string `protobuf:"bytes,6,opt,name=increment_key,json=incrementKey,proto3" json:"increment_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HoldReleased) Reset() {
@@ -358,6 +361,13 @@ func (x *HoldReleased) GetReason() HoldReleased_Reason {
 		return x.Reason
 	}
 	return HoldReleased_REASON_UNSPECIFIED
+}
+
+func (x *HoldReleased) GetIncrementKey() string {
+	if x != nil {
+		return x.IncrementKey
+	}
+	return ""
 }
 
 // TransactionPosted: a transaction was created. Topic drizzle.ledger.v1, key the first customer account
@@ -589,14 +599,15 @@ const file_drizzle_events_v1_ledger_proto_rawDesc = "" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12'\n" +
 	"\x0fincrement_minor\x18\x03 \x01(\x03R\x0eincrementMinor\x12(\n" +
 	"\x10new_amount_minor\x18\x04 \x01(\x03R\x0enewAmountMinor\x12#\n" +
-	"\rincrement_key\x18\x05 \x01(\tR\fincrementKey\"\xc9\x02\n" +
+	"\rincrement_key\x18\x05 \x01(\tR\fincrementKey\"\xee\x02\n" +
 	"\fHoldReleased\x12!\n" +
 	"\flifecycle_id\x18\x01 \x01(\tR\vlifecycleId\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12%\n" +
 	"\x0ereleased_minor\x18\x03 \x01(\x03R\rreleasedMinor\x120\n" +
 	"\x14remaining_held_minor\x18\x04 \x01(\x03R\x12remainingHeldMinor\x12>\n" +
-	"\x06reason\x18\x05 \x01(\x0e2&.drizzle.events.v1.HoldReleased.ReasonR\x06reason\"^\n" +
+	"\x06reason\x18\x05 \x01(\x0e2&.drizzle.events.v1.HoldReleased.ReasonR\x06reason\x12#\n" +
+	"\rincrement_key\x18\x06 \x01(\tR\fincrementKey\"^\n" +
 	"\x06Reason\x12\x16\n" +
 	"\x12REASON_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fREASON_REVERSED\x10\x01\x12\x12\n" +

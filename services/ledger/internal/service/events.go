@@ -62,14 +62,14 @@ func (e *events) holdChanged(h db.Hold, incrementMinor int64, incrementKey strin
 	})
 }
 
-// holdReleased takes the hold after the release. A release of nothing is no event.
-func (e *events) holdReleased(h db.Hold, releasedMinor int64, reason eventsv1.HoldReleased_Reason) error {
+// holdReleased takes the hold after the release; incrementKey is the voided increment's key, or empty. A release of nothing is no event.
+func (e *events) holdReleased(h db.Hold, releasedMinor int64, reason eventsv1.HoldReleased_Reason, incrementKey string) error {
 	if releasedMinor == 0 {
 		return nil
 	}
 	return e.add(aggregateHold, h.AccountID.String(), "hold.released", h.UpdatedAt, &eventsv1.HoldReleased{
 		LifecycleId: h.LifecycleID, AccountId: h.AccountID.String(), ReleasedMinor: releasedMinor,
-		RemainingHeldMinor: h.HeldMinor, Reason: reason,
+		RemainingHeldMinor: h.HeldMinor, Reason: reason, IncrementKey: incrementKey,
 	})
 }
 

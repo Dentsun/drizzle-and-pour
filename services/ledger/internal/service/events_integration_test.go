@@ -378,7 +378,9 @@ func TestEvents_HoldReleased(t *testing.T) {
 	e.mustPlace(t, "hold:R", alice, "R", 1000)
 	e.mustIncrement(t, "inc:R:1", "R", 300)
 	e.mustRelease(t, "void:R:1", "R", 0, "inc:R:1") // the increment's void
-	want = append(want, released("R", alice, 300, 1000, reasonReversed))
+	voided := released("R", alice, 300, 1000, reasonReversed)
+	voided.IncrementKey = "inc:R:1" // only an increment void names its increment
+	want = append(want, voided)
 	e.mustRelease(t, "rel:R:1", "R", 200, "") // partial
 	want = append(want, released("R", alice, 200, 800, reasonReversed))
 	e.mustRelease(t, "rel:R:2", "R", 0, "") // the rest
