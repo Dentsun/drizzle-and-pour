@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -16,8 +17,32 @@ import (
 	platformotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
 )
 
-// MaxAttempts is how many times a record is handled before it goes to the dead-letter topic.
+// MaxAttempts is how many times a record that fails permanently is handled before it goes to the dead-letter topic.
 const MaxAttempts = 5
+
+// deadLetterTimeout bounds the dead-letter write, because franz-go retries a produce for ever by default.
+const deadLetterTimeout = 10 * time.Second
+
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string { return e.err.Error() }
+func (e permanentError) Unwrap() error { return e.err }
+
+// Permanent marks a handler error as one that retrying cannot fix (a record that does not decode, an id that does not
+// parse, a constraint it can never satisfy). Only such a record is dead-lettered; every other failure is retried until
+// it clears, because a dead-lettered valid event is lost to the service.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentError{err}
+}
+
+// IsPermanent reports whether err, or an error it wraps, was marked with Permanent.
+func IsPermanent(err error) bool {
+	var p permanentError
+	return errors.As(err, &p)
+}
 
 // DeadLetterSuffix is appended to a record's topic to name its dead-letter topic: drizzle.<aggregate>.v1.dlq.
 const DeadLetterSuffix = ".dlq"
@@ -34,11 +59,14 @@ type source interface {
 }
 
 // Run polls c and passes every record to h until ctx ends, then returns nil. A record whose handler fails is
-// retried with a growing pause; after MaxAttempts it goes to its dead-letter topic, an error is logged and the
-// drizzle_consumer_dead_letters_total counter rises (the alert), and the loop moves on so one bad record cannot stall
-// its partition. The offsets are committed only after every record of a poll has been handled or dead-lettered.
-// Run returns an error when the dead-letter topic cannot be written; the offset is not committed, so a restart
-// handles the record again.
+// retried with a growing pause (capped at two seconds). A failure marked Permanent goes to the record's dead-letter
+// topic after MaxAttempts, an error is logged and the drizzle_consumer_dead_letters_total counter rises (the alert),
+// and the loop moves on so one bad record cannot stall its partition. Any other failure is retried until it clears
+// or ctx ends: the partition waits, and nothing is dead-lettered or committed. The offsets are committed only after
+// every record of a poll has been handled or dead-lettered; a commit that fails is logged and the next poll or a
+// redelivery covers it, which the consumer's inbox makes safe.
+// Run returns an error when the dead-letter topic cannot be written within ten seconds; the offset is not committed,
+// so a restart handles the record again.
 func Run(ctx context.Context, c *Consumer, h Handler) error {
 	return run(ctx, c, h, backoff)
 }
@@ -56,7 +84,7 @@ func run(ctx context.Context, src source, h Handler, pause func(attempt int) tim
 		}
 		if len(recs) > 0 {
 			if err := src.Commit(ctx); err != nil && ctx.Err() == nil {
-				return err
+				slog.Warn("kafka commit failed, records may be delivered again", "err", err)
 			}
 		}
 		switch {
@@ -73,15 +101,18 @@ func run(ctx context.Context, src source, h Handler, pause func(attempt int) tim
 
 func handle(ctx context.Context, src source, h Handler, r Record, pause func(int) time.Duration) error {
 	var err error
-	for attempt := 1; attempt <= MaxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if err = attemptOnce(ctx, h, r); err == nil {
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		slog.Warn("kafka handler failed", "topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "attempt", attempt, "err", err)
-		if attempt < MaxAttempts && !sleep(ctx, pause(attempt)) {
+		slog.Warn("kafka handler failed", "topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "attempt", attempt, "permanent", IsPermanent(err), "err", err)
+		if IsPermanent(err) && attempt >= MaxAttempts {
+			break
+		}
+		if !sleep(ctx, pause(attempt)) {
 			return ctx.Err()
 		}
 	}
@@ -108,6 +139,9 @@ var deadLetters, _ = otel.Meter("platform/kafka").Int64Counter("drizzle_consumer
 	metric.WithDescription("Records moved to a dead-letter topic after MaxAttempts failed attempts."))
 
 func backoff(attempt int) time.Duration {
+	if attempt >= 6 { // 100 ms doubled five times is already past the cap; a larger shift would overflow
+		return 2 * time.Second
+	}
 	return min(100*time.Millisecond<<(attempt-1), 2*time.Second)
 }
 
@@ -132,6 +166,8 @@ func (c *Consumer) DeadLetter(ctx context.Context, r Record, cause error) error 
 		kgo.RecordHeader{Key: "dlq-error", Value: []byte(cause.Error())},
 		kgo.RecordHeader{Key: "dlq-source", Value: fmt.Appendf(nil, "%s[%d]@%d", r.Topic, r.Partition, r.Offset)},
 	)
+	ctx, cancel := context.WithTimeout(ctx, deadLetterTimeout)
+	defer cancel()
 	res := c.cl.ProduceSync(ctx, &kgo.Record{Topic: r.Topic + DeadLetterSuffix, Key: r.Key, Value: r.Value, Headers: hdrs})
 	return res.FirstErr()
 }

@@ -3,6 +3,7 @@ package kafka
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ type fakeSource struct {
 	calls     []string
 	deadErr   error
 	deadAfter []Record
+	commitErr error
 }
 
 func (f *fakeSource) Poll(ctx context.Context) ([]Record, error) {
@@ -27,7 +29,10 @@ func (f *fakeSource) Poll(ctx context.Context) ([]Record, error) {
 	return b, nil
 }
 
-func (f *fakeSource) Commit(context.Context) error { f.calls = append(f.calls, "commit"); return nil }
+func (f *fakeSource) Commit(context.Context) error {
+	f.calls = append(f.calls, "commit")
+	return f.commitErr
+}
 
 func (f *fakeSource) DeadLetter(_ context.Context, r Record, _ error) error {
 	f.calls = append(f.calls, "dlq")
@@ -62,13 +67,77 @@ func TestRun_RetriesThenSucceedsWithoutDeadLetter(t *testing.T) {
 	}
 }
 
+func TestRun_TransientFailureIsRetriedPastMaxAttemptsAndNeverDeadLettered(t *testing.T) {
+	src, ctx := newSource([]Record{rec(1)})
+	attempts := 0
+	err := run(ctx, src, func(context.Context, Record) error {
+		attempts++
+		if attempts <= 3*MaxAttempts {
+			return errors.New("postgres is restarting")
+		}
+		return nil
+	}, noPause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3*MaxAttempts+1 || !reflect.DeepEqual(src.calls, []string{"commit"}) {
+		t.Fatalf("attempts = %d, calls = %v; want every failure retried, a commit and no dead letter", attempts, src.calls)
+	}
+}
+
+func TestRun_TransientFailureStopsWithoutCommitWhenTheContextEnds(t *testing.T) {
+	src, ctx := newSource([]Record{rec(1)})
+	attempts := 0
+	err := run(ctx, src, func(context.Context, Record) error {
+		if attempts++; attempts == 2*MaxAttempts {
+			src.cancel()
+		}
+		return errors.New("postgres is down")
+	}, noPause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.calls) != 0 {
+		t.Fatalf("calls = %v, want none: the record is delivered again after a restart", src.calls)
+	}
+}
+
+func TestRun_CommitFailureIsLoggedAndTheLoopGoesOn(t *testing.T) {
+	src, ctx := newSource([]Record{rec(1)}, []Record{rec(2)})
+	src.commitErr = errors.New("REBALANCE_IN_PROGRESS")
+	var seen []int64
+	err := run(ctx, src, func(_ context.Context, r Record) error { seen = append(seen, r.Offset); return nil }, noPause)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(seen, []int64{1, 2}) {
+		t.Fatalf("handled = %v, want the loop to carry on after a failed commit", seen)
+	}
+}
+
+func TestBackoff_StaysCappedForAnyAttempt(t *testing.T) {
+	for _, attempt := range []int{1, 5, 40, 100, 1 << 20} {
+		if d := backoff(attempt); d <= 0 || d > 2*time.Second {
+			t.Fatalf("backoff(%d) = %v, want within (0, 2s]", attempt, d)
+		}
+	}
+}
+
+func TestPermanent_IsRecognisedThroughWrapping(t *testing.T) {
+	base := errors.New("bad id")
+	err := fmt.Errorf("inbox: %w", Permanent(base))
+	if !IsPermanent(err) || !errors.Is(err, base) || IsPermanent(base) || Permanent(nil) != nil {
+		t.Fatalf("Permanent/IsPermanent do not round-trip: %v", err)
+	}
+}
+
 func TestRun_DeadLettersAfterFiveFailuresAndKeepsGoing(t *testing.T) {
 	src, ctx := newSource([]Record{rec(1), rec(2)})
 	var seen []int64
 	err := run(ctx, src, func(_ context.Context, r Record) error {
 		seen = append(seen, r.Offset)
 		if r.Offset == 1 {
-			return errors.New("poison")
+			return Permanent(errors.New("poison"))
 		}
 		return nil
 	}, noPause)
@@ -104,7 +173,7 @@ func TestRun_CommitsOnlyAfterTheWholeBatch(t *testing.T) {
 func TestRun_DeadLetterFailureStopsWithoutCommit(t *testing.T) {
 	src, ctx := newSource([]Record{rec(1)})
 	src.deadErr = errors.New("broker down")
-	err := run(ctx, src, func(context.Context, Record) error { return errors.New("poison") }, noPause)
+	err := run(ctx, src, func(context.Context, Record) error { return Permanent(errors.New("poison")) }, noPause)
 	if !errors.Is(err, src.deadErr) {
 		t.Fatalf("err = %v, want the dead-letter failure", err)
 	}
