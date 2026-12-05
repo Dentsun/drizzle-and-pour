@@ -1,4 +1,4 @@
-// Package grpcx wraps grpc.Server with the standard health service and context-driven shutdown.
+// Package grpcx wraps grpc.Server with the standard health service, OpenTelemetry tracing and context-driven shutdown.
 package grpcx
 
 import (
@@ -7,6 +7,8 @@ import (
 	"net"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -22,9 +24,12 @@ type Server struct {
 	health      *health.Server
 }
 
-// NewServer returns a server whose overall health ("") starts as SERVING.
+// NewServer returns a server whose overall health ("") starts as SERVING. It traces every RPC except
+// health checks through the global OpenTelemetry providers, which record nothing until otel.Setup runs.
 func NewServer(opts ...grpc.ServerOption) *Server {
-	s := &Server{Server: grpc.NewServer(opts...), StopTimeout: 10 * time.Second, health: health.NewServer()}
+	tracing := grpc.StatsHandler(otelgrpc.NewServerHandler(otelgrpc.WithFilter(filters.Not(filters.HealthCheck()))))
+	srvOpts := append([]grpc.ServerOption{tracing}, opts...)
+	s := &Server{Server: grpc.NewServer(srvOpts...), StopTimeout: 10 * time.Second, health: health.NewServer()}
 	grpc_health_v1.RegisterHealthServer(s.Server, s.health)
 	return s
 }
