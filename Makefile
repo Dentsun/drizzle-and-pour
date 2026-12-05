@@ -14,14 +14,16 @@ BIN := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
 
 # Every step adds its own compose.<stack>.yml, so no step edits a shared file.
-COMPOSE_FILES := $(addprefix -f ,$(wildcard deploy/compose/compose.*.yml))
+# STACKS limits up and down to some of them: make up STACKS="postgres temporal obs".
+STACKS ?=
+COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compose.,$(addsuffix .yml,$(STACKS))),$(wildcard deploy/compose/compose.*.yml)))
 
 RACE ?=
 
 .PHONY: help tools lint test
 
 help:
-	@echo "targets: tools lint test up down connector demo gen test-int test-e2e test-chaos load chain-down"
+	@echo "targets: tools lint test up down connector demo gen check-gen test-int test-e2e test-chaos load chain-down"
 
 # buf, sqlc and goose need Go 1.26 or newer; go install downloads it unless GOTOOLCHAIN=local.
 tools:
