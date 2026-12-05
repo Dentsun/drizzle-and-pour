@@ -1,0 +1,97 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/db"
+)
+
+const (
+	// waitGrace is how long past the deadline an in-flight claim still counts as alive: its owner may be marking the
+	// row void_pending, which takes up to 20 ms.
+	waitGrace = 20 * time.Millisecond
+	pollEvery = 2 * time.Millisecond
+)
+
+// claim is the outcome of claiming a message. When owner is false, row is the settled state of an earlier attempt.
+// restarted is set when this attempt took over a stale claim and so starts a new deadline.
+type claim struct {
+	row       db.AuthMessage
+	owner     bool
+	restarted bool
+}
+
+// claim inserts the dedupe row in its own transaction, committed before any call goes out. A message that is already
+// claimed waits for its first attempt (a live duplicate is never answered 91) or takes over a claim whose owner is gone.
+func (h *Handler) claim(ctx context.Context, r *request) (claim, error) {
+	q := db.New(h.pool)
+	now := h.clock.Now()
+	var newTotal *int64
+	if r.hasNewTotal {
+		newTotal = &r.newTotal
+	}
+	_, err := q.ClaimMessage(ctx, db.ClaimMessageParams{
+		DedupeKey: r.key, Kind: r.kind, LifecycleID: r.lifecycle, Stan: r.stan, AmountMinor: r.amount, NewTotalMinor: newTotal, Now: now,
+	})
+	if err == nil {
+		return claim{owner: true}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return claim{}, err
+	}
+	return h.awaitSettled(ctx, q, r.key)
+}
+
+// awaitSettled polls the row until it leaves in_flight. A row older than the deadline plus the grace has no live owner:
+// one waiter wins the takeover and runs the steps again (every call downstream is keyed, so that is safe), the rest
+// keep polling. The wait is capped, and when the cap is hit there is no reply.
+func (h *Handler) awaitSettled(ctx context.Context, q *db.Queries, key string) (claim, error) {
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*h.opts.Deadline)
+	defer cancel()
+	stale := h.opts.Deadline + waitGrace
+	for {
+		row, err := q.GetMessage(waitCtx, key)
+		if err != nil {
+			return claim{}, err
+		}
+		if row.Status != statusInFlight {
+			return claim{row: row}, nil
+		}
+		now := h.clock.Now()
+		if now.Sub(row.CreatedAt) >= stale {
+			_, err := q.TakeOverMessage(waitCtx, db.TakeOverMessageParams{DedupeKey: key, Now: now, Cutoff: now.Add(-stale)})
+			if err == nil {
+				return claim{row: row, owner: true, restarted: true}, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return claim{}, err
+			}
+			continue
+		}
+		t := time.NewTimer(pollEvery)
+		select {
+		case <-t.C:
+		case <-waitCtx.Done():
+			t.Stop()
+			return claim{}, waitCtx.Err()
+		}
+	}
+}
+
+// ownerCtx gives a takeover its own deadline: the waiter spent its first one polling.
+func (h *Handler) ownerCtx(ctx context.Context, c claim) (context.Context, context.CancelFunc) {
+	if !c.restarted {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), h.opts.Deadline)
+}
+
+// stored reads a message's row on the pool. Never call it while a transaction of the same handler is open: the pool
+// may have no second connection to give.
+func (h *Handler) stored(ctx context.Context, key string) (db.AuthMessage, error) {
+	return db.New(h.pool).GetMessage(ctx, key)
+}
