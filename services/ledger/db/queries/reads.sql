@@ -83,6 +83,7 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
  order by id limit @page_size::int;
 
 -- name: ListAccountHoldsBefore :many
+-- shortcut: the status filter runs after the account_id scan, so cost grows with the account's hold history; add a partial index on (account_id, id) where status = 'active' when that matters (ADR 0041).
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = @account_id and id < @before

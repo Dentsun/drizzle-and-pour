@@ -92,6 +92,7 @@ type ListAccountHoldsBeforeParams struct {
 	PageSize  int32
 }
 
+// shortcut: the status filter runs after the account_id scan, so cost grows with the account's hold history; add a partial index on (account_id, id) where status = 'active' when that matters (ADR 0041).
 func (q *Queries) ListAccountHoldsBefore(ctx context.Context, arg ListAccountHoldsBeforeParams) ([]Hold, error) {
 	rows, err := q.db.Query(ctx, listAccountHoldsBefore,
 		arg.AccountID,
