@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const getTransactionByKey = `-- name: GetTransactionByKey :one
+select id, idempotency_key, type, business_date, reference, reverses, created_at
+  from transactions where idempotency_key = $1
+`
+
+func (q *Queries) GetTransactionByKey(ctx context.Context, idempotencyKey string) (Transaction, error) {
+	row := q.db.QueryRow(ctx, getTransactionByKey, idempotencyKey)
+	var i Transaction
+	err := row.Scan(
+		&i.ID,
+		&i.IdempotencyKey,
+		&i.Type,
+		&i.BusinessDate,
+		&i.Reference,
+		&i.Reverses,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const insertEntry = `-- name: InsertEntry :exec
 insert into entries (transaction_id, account_id, direction, amount_minor)
 values ($1, $2, $3, $4)
@@ -37,6 +57,7 @@ func (q *Queries) InsertEntry(ctx context.Context, arg InsertEntryParams) error 
 const insertTransaction = `-- name: InsertTransaction :one
 insert into transactions (idempotency_key, type, business_date, reference, reverses)
 values ($1, $2, $3, $4, $5)
+on conflict do nothing
 returning id, created_at
 `
 
@@ -53,6 +74,9 @@ type InsertTransactionRow struct {
 	CreatedAt time.Time
 }
 
+// A conflicting insert first waits for the transaction that holds the conflicting key to commit or roll back,
+// then inserts nothing and returns no row. The conflict has no target, so it covers the reverses index too:
+// a duplicate that reaches that index before the first request commits is absorbed instead of raising.
 func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionParams) (InsertTransactionRow, error) {
 	row := q.db.QueryRow(ctx, insertTransaction,
 		arg.IdempotencyKey,
@@ -64,4 +88,38 @@ func (q *Queries) InsertTransaction(ctx context.Context, arg InsertTransactionPa
 	var i InsertTransactionRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
 	return i, err
+}
+
+const listEntriesByTransaction = `-- name: ListEntriesByTransaction :many
+select a.code, e.direction, e.amount_minor
+  from entries e join accounts a on a.id = e.account_id
+ where e.transaction_id = $1
+ order by e.id
+`
+
+type ListEntriesByTransactionRow struct {
+	Code        string
+	Direction   string
+	AmountMinor int64
+}
+
+// uuidv7 IDs are monotonic within one inserting session, so id order is the order the entries were posted in.
+func (q *Queries) ListEntriesByTransaction(ctx context.Context, transactionID uuid.UUID) ([]ListEntriesByTransactionRow, error) {
+	rows, err := q.db.Query(ctx, listEntriesByTransaction, transactionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEntriesByTransactionRow
+	for rows.Next() {
+		var i ListEntriesByTransactionRow
+		if err := rows.Scan(&i.Code, &i.Direction, &i.AmountMinor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

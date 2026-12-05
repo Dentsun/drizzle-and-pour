@@ -13,6 +13,7 @@ import (
 
 const createAccount = `-- name: CreateAccount :one
 insert into accounts (code, kind) values ($1, $2)
+on conflict (code) do nothing
 returning id, code, kind, currency
 `
 
@@ -28,6 +29,7 @@ type CreateAccountRow struct {
 	Currency string
 }
 
+// A repeated code inserts nothing and returns no row; the caller then reads the existing account.
 func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (CreateAccountRow, error) {
 	row := q.db.QueryRow(ctx, createAccount, arg.Code, arg.Kind)
 	var i CreateAccountRow
@@ -47,6 +49,29 @@ insert into balances (account_id) values ($1)
 func (q *Queries) CreateBalance(ctx context.Context, accountID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, createBalance, accountID)
 	return err
+}
+
+const getAccountByCode = `-- name: GetAccountByCode :one
+select id, code, kind, currency from accounts where code = $1
+`
+
+type GetAccountByCodeRow struct {
+	ID       uuid.UUID
+	Code     string
+	Kind     string
+	Currency string
+}
+
+func (q *Queries) GetAccountByCode(ctx context.Context, code string) (GetAccountByCodeRow, error) {
+	row := q.db.QueryRow(ctx, getAccountByCode, code)
+	var i GetAccountByCodeRow
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.Kind,
+		&i.Currency,
+	)
+	return i, err
 }
 
 const getAccountsByCodes = `-- name: GetAccountsByCodes :many

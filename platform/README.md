@@ -9,6 +9,7 @@ Shared Go packages used by every service. A package belongs here only if two or 
 | `money` | `Amount{Minor int64, Currency string}` with `Add` and `Sub` that return `ErrCurrencyMismatch` or `ErrOverflow`; no floats | built |
 | `clock` | `Clock` returning UTC; `System()` for production, `NewFake` (with `Set` and `Advance`) for tests | built |
 | `pg` | `Config` from `DRIZZLE_PG_*` variables, `NewPool`, and `Healthy` (a ping that gives up after two seconds); transaction helpers come later | built |
+| `idempotencytest` | Test helper for the duplicate-request and concurrent-request rule: `Duplicate` and `Concurrent` require every call to succeed with the same result; the caller counts the effect | built |
 | `outbox` | Write an event row in the same transaction as the state change | planned |
 | `inbox` | Idempotent event consumption by `(consumer, event_id)`; built in the first M2 task, with its first consumer (ADR 0024) | planned |
 | `kafka` | Consumer loop with trace propagation and dead-letter handling | planned |

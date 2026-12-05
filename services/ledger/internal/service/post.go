@@ -3,11 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -46,6 +48,9 @@ func parsePost(req *ledgerv1.PostTransactionRequest) (postRequest, error) {
 			Amount:      money.Amount{Minor: e.GetAmountMinor(), Currency: posting.Currency},
 		})
 	}
+	if len(in.reference.GetFields()) == 0 {
+		in.reference = nil // an empty reference is stored as {} and read back as absent, so a replay equals the original
+	}
 	var reference map[string]any
 	if in.reference != nil {
 		reference = in.reference.AsMap()
@@ -77,57 +82,99 @@ func direction(d ledgerv1.Direction) posting.Direction {
 
 // PostTransaction posts balanced entries in one database transaction: the transaction row, its entries
 // and the balance changes commit together, and the commit-time trigger re-checks the balance (INV-1).
-// A repeated idempotency key returns AlreadyExists until step 1.2 returns the stored result.
+// A repeated idempotency key returns the first request's stored transaction and posts nothing (INV-5),
+// whatever the repeat's body says: a request fingerprint is deliberately deferred (design doc section 9).
 func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransactionRequest) (*ledgerv1.PostTransactionResponse, error) {
 	in, err := parsePost(req)
 	if err != nil {
 		return nil, err
 	}
-	var created db.InsertTransactionRow
+	var posted *ledgerv1.Transaction
 	err = l.inTx(ctx, "post transaction", func(q *db.Queries) error {
 		var err error
-		created, err = insertPosting(ctx, q, in)
+		posted, err = insertPosting(ctx, q, in)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &ledgerv1.PostTransactionResponse{Transaction: transactionProto(in, created)}, nil
+	return &ledgerv1.PostTransactionResponse{Transaction: posted}, nil
 }
 
-// insertPosting writes the transaction, its entries and the balance changes through q.
-func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (db.InsertTransactionRow, error) {
-	accounts, err := loadAccounts(ctx, q, in.entries)
-	if err != nil {
-		return db.InsertTransactionRow{}, err
-	}
+var errReversesRefused = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+	"reverses names an unknown transaction or one already corrected")
+
+// insertPosting claims the idempotency key first, then writes the entries and balance changes through q.
+// A conflicting insert waits for the transaction holding the key: if that one commits, this request reads
+// its result and touches nothing else; if it rolls back, this insert succeeds and this request is the original.
+func insertPosting(ctx context.Context, q *db.Queries, in postRequest) (*ledgerv1.Transaction, error) {
 	reference := []byte("{}")
 	if in.reference != nil {
+		var err error
 		if reference, err = protojson.Marshal(in.reference); err != nil {
-			return db.InsertTransactionRow{}, status.Errorf(codes.InvalidArgument, "reference: %v", err)
+			return nil, status.Errorf(codes.InvalidArgument, "reference: %v", err)
 		}
 	}
 	created, err := q.InsertTransaction(ctx, db.InsertTransactionParams{
 		IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate, Reference: reference, Reverses: in.reverses,
 	})
 	switch {
-	case violates(err, pgUniqueViolation, constraintIdempotencyKey):
-		return created, status.Errorf(codes.AlreadyExists, "transaction %q already posted", in.key)
-	case violates(err, pgUniqueViolation, constraintReverses), violates(err, pgForeignKey, constraintReversesFK):
-		return created, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
-			"reverses names an unknown transaction or one already corrected")
+	case errors.Is(err, pgx.ErrNoRows):
+		stored, err := storedTransaction(ctx, q, in.key)
+		if errors.Is(err, pgx.ErrNoRows) { // the key is free, so the conflict was another request's reversal of the same transaction
+			return nil, errReversesRefused
+		}
+		return stored, err
+	case violates(err, pgForeignKey, constraintReversesFK):
+		return nil, errReversesRefused
 	case err != nil:
-		return created, err
+		return nil, err
 	}
+	accounts, err := loadAccounts(ctx, q, in.entries)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*ledgerv1.Entry, 0, len(in.entries))
 	for _, e := range in.entries {
 		err := q.InsertEntry(ctx, db.InsertEntryParams{
 			TransactionID: created.ID, AccountID: accounts[e.AccountCode].ID, Direction: string(e.Direction), AmountMinor: e.Amount.Minor,
 		})
 		if err != nil {
-			return created, err
+			return nil, err
+		}
+		out = append(out, entryProto(e.AccountCode, string(e.Direction), e.Amount.Minor))
+	}
+	if err := applyBalances(ctx, q, in.typ, accounts, in.entries); err != nil {
+		return nil, err
+	}
+	return transactionProto(db.Transaction{
+		ID: created.ID, IdempotencyKey: in.key, Type: string(in.typ), BusinessDate: in.businessDate,
+		Reverses: in.reverses, CreatedAt: created.CreatedAt,
+	}, in.reference, out), nil
+}
+
+// storedTransaction rebuilds the response of the request that first claimed key, from the committed rows only.
+func storedTransaction(ctx context.Context, q *db.Queries, key string) (*ledgerv1.Transaction, error) {
+	tx, err := q.GetTransactionByKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.ListEntriesByTransaction(ctx, tx.ID)
+	if err != nil {
+		return nil, err
+	}
+	var ref *structpb.Struct
+	if string(tx.Reference) != "{}" {
+		ref = &structpb.Struct{}
+		if err := protojson.Unmarshal(tx.Reference, ref); err != nil {
+			return nil, err
 		}
 	}
-	return created, applyBalances(ctx, q, in.typ, accounts, in.entries)
+	entries := make([]*ledgerv1.Entry, 0, len(rows))
+	for _, r := range rows {
+		entries = append(entries, entryProto(r.Code, r.Direction, r.AmountMinor))
+	}
+	return transactionProto(tx, ref, entries), nil
 }
 
 func loadAccounts(ctx context.Context, q *db.Queries, entries []posting.Entry) (map[string]db.GetAccountsByCodesRow, error) {
@@ -198,24 +245,26 @@ func applyBalances(ctx context.Context, q *db.Queries, t posting.Type, accounts 
 	return nil
 }
 
-func transactionProto(in postRequest, created db.InsertTransactionRow) *ledgerv1.Transaction {
+func entryProto(code, dir string, minor int64) *ledgerv1.Entry {
+	d := ledgerv1.Direction_DIRECTION_CREDIT
+	if posting.Direction(dir) == posting.Debit {
+		d = ledgerv1.Direction_DIRECTION_DEBIT
+	}
+	return &ledgerv1.Entry{AccountCode: code, Direction: d, AmountMinor: minor}
+}
+
+func transactionProto(tx db.Transaction, reference *structpb.Struct, entries []*ledgerv1.Entry) *ledgerv1.Transaction {
 	out := &ledgerv1.Transaction{
-		Id:             created.ID.String(),
-		IdempotencyKey: in.key,
-		Type:           string(in.typ),
-		BusinessDate:   in.businessDate.Format(time.DateOnly),
-		Reference:      in.reference,
-		CreatedAt:      timestamppb.New(created.CreatedAt),
+		Id:             tx.ID.String(),
+		IdempotencyKey: tx.IdempotencyKey,
+		Type:           tx.Type,
+		BusinessDate:   tx.BusinessDate.Format(time.DateOnly),
+		Entries:        entries,
+		Reference:      reference,
+		CreatedAt:      timestamppb.New(tx.CreatedAt),
 	}
-	if in.reverses != nil {
-		out.Reverses = in.reverses.String()
-	}
-	for _, e := range in.entries {
-		d := ledgerv1.Direction_DIRECTION_CREDIT
-		if e.Direction == posting.Debit {
-			d = ledgerv1.Direction_DIRECTION_DEBIT
-		}
-		out.Entries = append(out.Entries, &ledgerv1.Entry{AccountCode: e.AccountCode, Direction: d, AmountMinor: e.Amount.Minor})
+	if tx.Reverses != nil {
+		out.Reverses = tx.Reverses.String()
 	}
 	return out
 }
