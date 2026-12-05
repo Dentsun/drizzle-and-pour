@@ -317,3 +317,144 @@ func TestTrialBalance_SkipsAnAccountWithNoBalanceRowAndReplayFlagsIt(t *testing.
 		t.Fatalf("replay reported %v, want one %s", r.Mismatches, replay.MissingBalance)
 	}
 }
+
+func ids(txs []*ledgerv1.Transaction) []string {
+	var out []string
+	for _, tx := range txs {
+		out = append(out, tx.Id)
+	}
+	return out
+}
+
+func TestListTransactions_ByAccount_OnlyThatAccountsTransactions(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100)
+	e.customer(t, "bob", 200)
+	mine := e.mustPost(t, "alice-2", "deposit_usdc", debit("deposit_usdc", 5), credit("customer:alice", 5))
+
+	resp, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(resp.Transactions); got != 2 {
+		t.Fatalf("alice has %d transactions, want 2 (her funding and %s)", got, mine.Id)
+	}
+	for _, tx := range resp.Transactions {
+		if tx.Entries[0].AccountCode != "customer:alice" && tx.Entries[1].AccountCode != "customer:alice" {
+			t.Errorf("transaction %s has no entry on alice", tx.Id)
+		}
+	}
+	_, err = e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: "not-a-uuid"})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("bad account_id: got %v, want InvalidArgument", err)
+	}
+}
+
+func TestListTransactions_NewestFirst_PagesDescendingWithoutGaps(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100)
+	for i := range 6 {
+		e.mustPost(t, fmt.Sprintf("n-%d", i), "deposit_usdc", debit("deposit_usdc", 1), credit("customer:alice", 1))
+	}
+	oldestFirst, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for i := len(oldestFirst.Transactions) - 1; i >= 0; i-- {
+		want = append(want, oldestFirst.Transactions[i].Id)
+	}
+
+	var got []string
+	token := ""
+	for range 10 {
+		page, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: alice, NewestFirst: true, Limit: 3, PageToken: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, ids(page.Transactions)...)
+		if token = page.NextPageToken; token == "" {
+			break
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("newest-first pages = %v, want %v", got, want)
+	}
+}
+
+func TestListHolds_ByAccountAndStatus(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	bob := e.customer(t, "bob", 1000)
+	first := e.mustPlace(t, "h1", alice, "L1", 10)
+	e.mustPlace(t, "h2", alice, "L2", 20)
+	e.mustPlace(t, "h3", bob, "L3", 30)
+	e.mustRelease(t, "r1", "L1", 0, "")
+
+	list := func(req *ledgerv1.ListHoldsRequest) []*ledgerv1.Hold {
+		t.Helper()
+		resp, err := e.client.ListHolds(ctxT(t), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Holds
+	}
+	if got := list(&ledgerv1.ListHoldsRequest{AccountId: alice}); len(got) != 2 {
+		t.Fatalf("alice's holds: %d, want 2", len(got))
+	}
+	active := list(&ledgerv1.ListHoldsRequest{AccountId: alice, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE})
+	if len(active) != 1 || active[0].LifecycleId != "L2" {
+		t.Fatalf("alice's active holds = %v, want only L2", active)
+	}
+	newest := list(&ledgerv1.ListHoldsRequest{AccountId: alice, NewestFirst: true})
+	if len(newest) != 2 || newest[1].Id != first.Id {
+		t.Fatalf("newest first = %v, want L2 then %s", newest, first.Id)
+	}
+	page := list(&ledgerv1.ListHoldsRequest{AccountId: alice, NewestFirst: true, PageToken: newest[0].Id})
+	if len(page) != 1 || page[0].Id != first.Id {
+		t.Fatalf("page after the newest = %v, want only %s", page, first.Id)
+	}
+}
+
+func TestListTransactions_ByAccount_PagesBothOrdersAmongOthersTraffic(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100)
+	e.customer(t, "bob", 100)
+	for i := range 9 {
+		key := fmt.Sprint(i)
+		e.mustPost(t, "bob-"+key, "deposit_usdc", debit("deposit_usdc", 1), credit("customer:bob", 1))
+		if i%3 == 0 { // two entries on alice in one transaction must list it once
+			e.mustPost(t, "alice-"+key, "deposit_usdc", debit("deposit_usdc", 3), credit("customer:alice", 1), credit("customer:alice", 2))
+		} else {
+			e.mustPost(t, "alice-"+key, "deposit_usdc", debit("deposit_usdc", 1), credit("customer:alice", 1))
+		}
+		e.mustPost(t, "bob2-"+key, "deposit_usdc", debit("deposit_usdc", 1), credit("customer:bob", 1))
+	}
+	ascending, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ids(ascending.Transactions)
+	if len(want) != 10 {
+		t.Fatalf("alice has %d transactions, want 10", len(want))
+	}
+	for _, newestFirst := range []bool{false, true} {
+		expected := want
+		if newestFirst {
+			expected = nil
+			for i := len(want) - 1; i >= 0; i-- {
+				expected = append(expected, want[i])
+			}
+		}
+		got := drain(t, 3, func(limit int32, token string) ([]string, string, error) {
+			page, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{AccountId: alice, NewestFirst: newestFirst, Limit: limit, PageToken: token})
+			if err != nil {
+				return nil, "", err
+			}
+			return ids(page.Transactions), page.NextPageToken, nil
+		})
+		if fmt.Sprint(got) != fmt.Sprint(expected) {
+			t.Errorf("newestFirst=%v: pages = %v, want %v", newestFirst, got, expected)
+		}
+	}
+}

@@ -29,9 +29,9 @@ service LedgerService {
   rpc ExpireHolds(ExpireHoldsRequest) returns (ExpireHoldsResponse);
   // GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
-  // ListTransactions pages transactions by ascending ID.
+  // ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account.
   rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
-  // ListHolds pages holds by ascending ID.
+  // ListHolds pages holds by ascending ID, or newest first, optionally only one account's or one status.
   rpc ListHolds(ListHoldsRequest) returns (ListHoldsResponse);
   // TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
   rpc TrialBalance(TrialBalanceRequest) returns (TrialBalanceResponse);
@@ -228,6 +228,10 @@ message ListTransactionsRequest {
   int32 limit = 1;
   // The last ID seen; empty for the first page.
   string page_token = 2;
+  // Only transactions with an entry on this account; empty for all (ADR 0041).
+  string account_id = 3;
+  // Descending ID: the page_token is then the last (lowest) ID seen.
+  bool newest_first = 4;
 }
 
 message ListTransactionsResponse {
@@ -241,6 +245,12 @@ message ListHoldsRequest {
   int32 limit = 1;
   // The last ID seen; empty for the first page.
   string page_token = 2;
+  // Only holds on this account; empty for all (ADR 0041).
+  string account_id = 3;
+  // Descending ID: the page_token is then the last (lowest) ID seen.
+  bool newest_first = 4;
+  // Only holds in this status; unspecified for all.
+  HoldStatus status = 5;
 }
 
 message ListHoldsResponse {

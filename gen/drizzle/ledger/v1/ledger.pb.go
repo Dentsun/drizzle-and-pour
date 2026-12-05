@@ -1615,7 +1615,11 @@ type ListTransactionsRequest struct {
 	// Default 50, maximum 200.
 	Limit int32 `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The last ID seen; empty for the first page.
-	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Only transactions with an entry on this account; empty for all (ADR 0041).
+	AccountId string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Descending ID: the page_token is then the last (lowest) ID seen.
+	NewestFirst   bool `protobuf:"varint,4,opt,name=newest_first,json=newestFirst,proto3" json:"newest_first,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1662,6 +1666,20 @@ func (x *ListTransactionsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListTransactionsRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ListTransactionsRequest) GetNewestFirst() bool {
+	if x != nil {
+		return x.NewestFirst
+	}
+	return false
 }
 
 type ListTransactionsResponse struct {
@@ -1722,7 +1740,13 @@ type ListHoldsRequest struct {
 	// Default 50, maximum 200.
 	Limit int32 `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
 	// The last ID seen; empty for the first page.
-	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Only holds on this account; empty for all (ADR 0041).
+	AccountId string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Descending ID: the page_token is then the last (lowest) ID seen.
+	NewestFirst bool `protobuf:"varint,4,opt,name=newest_first,json=newestFirst,proto3" json:"newest_first,omitempty"`
+	// Only holds in this status; unspecified for all.
+	Status        HoldStatus `protobuf:"varint,5,opt,name=status,proto3,enum=drizzle.ledger.v1.HoldStatus" json:"status,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1769,6 +1793,27 @@ func (x *ListHoldsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListHoldsRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ListHoldsRequest) GetNewestFirst() bool {
+	if x != nil {
+		return x.NewestFirst
+	}
+	return false
+}
+
+func (x *ListHoldsRequest) GetStatus() HoldStatus {
+	if x != nil {
+		return x.Status
+	}
+	return HoldStatus_HOLD_STATUS_UNSPECIFIED
 }
 
 type ListHoldsResponse struct {
@@ -2052,18 +2097,25 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"held_minor\x18\x05 \x01(\x03R\theldMinor\x12'\n" +
 	"\x0favailable_minor\x18\x06 \x01(\x03R\x0eavailableMinor\"J\n" +
 	"\x12GetBalanceResponse\x124\n" +
-	"\abalance\x18\x01 \x01(\v2\x1a.drizzle.ledger.v1.BalanceR\abalance\"N\n" +
+	"\abalance\x18\x01 \x01(\v2\x1a.drizzle.ledger.v1.BalanceR\abalance\"\x90\x01\n" +
 	"\x17ListTransactionsRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x02 \x01(\tR\tpageToken\"\x86\x01\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
+	"\fnewest_first\x18\x04 \x01(\bR\vnewestFirst\"\x86\x01\n" +
 	"\x18ListTransactionsResponse\x12B\n" +
 	"\ftransactions\x18\x01 \x03(\v2\x1e.drizzle.ledger.v1.TransactionR\ftransactions\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"G\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc0\x01\n" +
 	"\x10ListHoldsRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x02 \x01(\tR\tpageToken\"j\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
+	"\fnewest_first\x18\x04 \x01(\bR\vnewestFirst\x125\n" +
+	"\x06status\x18\x05 \x01(\x0e2\x1d.drizzle.ledger.v1.HoldStatusR\x06status\"j\n" +
 	"\x11ListHoldsResponse\x12-\n" +
 	"\x05holds\x18\x01 \x03(\v2\x17.drizzle.ledger.v1.HoldR\x05holds\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"F\n" +
@@ -2184,36 +2236,37 @@ var file_drizzle_ledger_v1_ledger_proto_depIdxs = []int32{
 	33, // 25: drizzle.ledger.v1.GetBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
 	23, // 26: drizzle.ledger.v1.GetBalanceResponse.balance:type_name -> drizzle.ledger.v1.Balance
 	6,  // 27: drizzle.ledger.v1.ListTransactionsResponse.transactions:type_name -> drizzle.ledger.v1.Transaction
-	7,  // 28: drizzle.ledger.v1.ListHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
-	33, // 29: drizzle.ledger.v1.TrialBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
-	23, // 30: drizzle.ledger.v1.TrialBalanceResponse.accounts:type_name -> drizzle.ledger.v1.Balance
-	8,  // 31: drizzle.ledger.v1.LedgerService.CreateAccount:input_type -> drizzle.ledger.v1.CreateAccountRequest
-	10, // 32: drizzle.ledger.v1.LedgerService.PostTransaction:input_type -> drizzle.ledger.v1.PostTransactionRequest
-	12, // 33: drizzle.ledger.v1.LedgerService.PlaceHold:input_type -> drizzle.ledger.v1.PlaceHoldRequest
-	14, // 34: drizzle.ledger.v1.LedgerService.IncrementHold:input_type -> drizzle.ledger.v1.IncrementHoldRequest
-	16, // 35: drizzle.ledger.v1.LedgerService.ReleaseHold:input_type -> drizzle.ledger.v1.ReleaseHoldRequest
-	18, // 36: drizzle.ledger.v1.LedgerService.CaptureHold:input_type -> drizzle.ledger.v1.CaptureHoldRequest
-	20, // 37: drizzle.ledger.v1.LedgerService.ExpireHolds:input_type -> drizzle.ledger.v1.ExpireHoldsRequest
-	22, // 38: drizzle.ledger.v1.LedgerService.GetBalance:input_type -> drizzle.ledger.v1.GetBalanceRequest
-	25, // 39: drizzle.ledger.v1.LedgerService.ListTransactions:input_type -> drizzle.ledger.v1.ListTransactionsRequest
-	27, // 40: drizzle.ledger.v1.LedgerService.ListHolds:input_type -> drizzle.ledger.v1.ListHoldsRequest
-	29, // 41: drizzle.ledger.v1.LedgerService.TrialBalance:input_type -> drizzle.ledger.v1.TrialBalanceRequest
-	9,  // 42: drizzle.ledger.v1.LedgerService.CreateAccount:output_type -> drizzle.ledger.v1.CreateAccountResponse
-	11, // 43: drizzle.ledger.v1.LedgerService.PostTransaction:output_type -> drizzle.ledger.v1.PostTransactionResponse
-	13, // 44: drizzle.ledger.v1.LedgerService.PlaceHold:output_type -> drizzle.ledger.v1.PlaceHoldResponse
-	15, // 45: drizzle.ledger.v1.LedgerService.IncrementHold:output_type -> drizzle.ledger.v1.IncrementHoldResponse
-	17, // 46: drizzle.ledger.v1.LedgerService.ReleaseHold:output_type -> drizzle.ledger.v1.ReleaseHoldResponse
-	19, // 47: drizzle.ledger.v1.LedgerService.CaptureHold:output_type -> drizzle.ledger.v1.CaptureHoldResponse
-	21, // 48: drizzle.ledger.v1.LedgerService.ExpireHolds:output_type -> drizzle.ledger.v1.ExpireHoldsResponse
-	24, // 49: drizzle.ledger.v1.LedgerService.GetBalance:output_type -> drizzle.ledger.v1.GetBalanceResponse
-	26, // 50: drizzle.ledger.v1.LedgerService.ListTransactions:output_type -> drizzle.ledger.v1.ListTransactionsResponse
-	28, // 51: drizzle.ledger.v1.LedgerService.ListHolds:output_type -> drizzle.ledger.v1.ListHoldsResponse
-	30, // 52: drizzle.ledger.v1.LedgerService.TrialBalance:output_type -> drizzle.ledger.v1.TrialBalanceResponse
-	42, // [42:53] is the sub-list for method output_type
-	31, // [31:42] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	1,  // 28: drizzle.ledger.v1.ListHoldsRequest.status:type_name -> drizzle.ledger.v1.HoldStatus
+	7,  // 29: drizzle.ledger.v1.ListHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
+	33, // 30: drizzle.ledger.v1.TrialBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
+	23, // 31: drizzle.ledger.v1.TrialBalanceResponse.accounts:type_name -> drizzle.ledger.v1.Balance
+	8,  // 32: drizzle.ledger.v1.LedgerService.CreateAccount:input_type -> drizzle.ledger.v1.CreateAccountRequest
+	10, // 33: drizzle.ledger.v1.LedgerService.PostTransaction:input_type -> drizzle.ledger.v1.PostTransactionRequest
+	12, // 34: drizzle.ledger.v1.LedgerService.PlaceHold:input_type -> drizzle.ledger.v1.PlaceHoldRequest
+	14, // 35: drizzle.ledger.v1.LedgerService.IncrementHold:input_type -> drizzle.ledger.v1.IncrementHoldRequest
+	16, // 36: drizzle.ledger.v1.LedgerService.ReleaseHold:input_type -> drizzle.ledger.v1.ReleaseHoldRequest
+	18, // 37: drizzle.ledger.v1.LedgerService.CaptureHold:input_type -> drizzle.ledger.v1.CaptureHoldRequest
+	20, // 38: drizzle.ledger.v1.LedgerService.ExpireHolds:input_type -> drizzle.ledger.v1.ExpireHoldsRequest
+	22, // 39: drizzle.ledger.v1.LedgerService.GetBalance:input_type -> drizzle.ledger.v1.GetBalanceRequest
+	25, // 40: drizzle.ledger.v1.LedgerService.ListTransactions:input_type -> drizzle.ledger.v1.ListTransactionsRequest
+	27, // 41: drizzle.ledger.v1.LedgerService.ListHolds:input_type -> drizzle.ledger.v1.ListHoldsRequest
+	29, // 42: drizzle.ledger.v1.LedgerService.TrialBalance:input_type -> drizzle.ledger.v1.TrialBalanceRequest
+	9,  // 43: drizzle.ledger.v1.LedgerService.CreateAccount:output_type -> drizzle.ledger.v1.CreateAccountResponse
+	11, // 44: drizzle.ledger.v1.LedgerService.PostTransaction:output_type -> drizzle.ledger.v1.PostTransactionResponse
+	13, // 45: drizzle.ledger.v1.LedgerService.PlaceHold:output_type -> drizzle.ledger.v1.PlaceHoldResponse
+	15, // 46: drizzle.ledger.v1.LedgerService.IncrementHold:output_type -> drizzle.ledger.v1.IncrementHoldResponse
+	17, // 47: drizzle.ledger.v1.LedgerService.ReleaseHold:output_type -> drizzle.ledger.v1.ReleaseHoldResponse
+	19, // 48: drizzle.ledger.v1.LedgerService.CaptureHold:output_type -> drizzle.ledger.v1.CaptureHoldResponse
+	21, // 49: drizzle.ledger.v1.LedgerService.ExpireHolds:output_type -> drizzle.ledger.v1.ExpireHoldsResponse
+	24, // 50: drizzle.ledger.v1.LedgerService.GetBalance:output_type -> drizzle.ledger.v1.GetBalanceResponse
+	26, // 51: drizzle.ledger.v1.LedgerService.ListTransactions:output_type -> drizzle.ledger.v1.ListTransactionsResponse
+	28, // 52: drizzle.ledger.v1.LedgerService.ListHolds:output_type -> drizzle.ledger.v1.ListHoldsResponse
+	30, // 53: drizzle.ledger.v1.LedgerService.TrialBalance:output_type -> drizzle.ledger.v1.TrialBalanceResponse
+	43, // [43:54] is the sub-list for method output_type
+	32, // [32:43] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_ledger_v1_ledger_proto_init() }

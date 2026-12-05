@@ -57,9 +57,9 @@ type LedgerServiceClient interface {
 	ExpireHolds(ctx context.Context, in *ExpireHoldsRequest, opts ...grpc.CallOption) (*ExpireHoldsResponse, error)
 	// GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
 	GetBalance(ctx context.Context, in *GetBalanceRequest, opts ...grpc.CallOption) (*GetBalanceResponse, error)
-	// ListTransactions pages transactions by ascending ID.
+	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account.
 	ListTransactions(ctx context.Context, in *ListTransactionsRequest, opts ...grpc.CallOption) (*ListTransactionsResponse, error)
-	// ListHolds pages holds by ascending ID.
+	// ListHolds pages holds by ascending ID, or newest first, optionally only one account's or one status.
 	ListHolds(ctx context.Context, in *ListHoldsRequest, opts ...grpc.CallOption) (*ListHoldsResponse, error)
 	// TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
 	TrialBalance(ctx context.Context, in *TrialBalanceRequest, opts ...grpc.CallOption) (*TrialBalanceResponse, error)
@@ -208,9 +208,9 @@ type LedgerServiceServer interface {
 	ExpireHolds(context.Context, *ExpireHoldsRequest) (*ExpireHoldsResponse, error)
 	// GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
 	GetBalance(context.Context, *GetBalanceRequest) (*GetBalanceResponse, error)
-	// ListTransactions pages transactions by ascending ID.
+	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account.
 	ListTransactions(context.Context, *ListTransactionsRequest) (*ListTransactionsResponse, error)
-	// ListHolds pages holds by ascending ID.
+	// ListHolds pages holds by ascending ID, or newest first, optionally only one account's or one status.
 	ListHolds(context.Context, *ListHoldsRequest) (*ListHoldsResponse, error)
 	// TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
 	TrialBalance(context.Context, *TrialBalanceRequest) (*TrialBalanceResponse, error)

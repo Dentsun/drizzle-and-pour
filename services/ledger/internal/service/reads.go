@@ -181,42 +181,77 @@ func trialAccounts(ctx context.Context, q *db.Queries, as *timestamppb.Timestamp
 	return out, nil
 }
 
-// pageParams validates a keyset page request. The page_token is the last ID served; limit 0 means the default and
-// a limit above the maximum is clamped. Rows are fetched one past the size, so the caller knows if another page exists.
-func pageParams(limit int32, token string) (size int32, after uuid.UUID, err error) {
-	switch {
-	case limit < 0:
-		return 0, after, status.Error(codes.InvalidArgument, "limit must not be negative")
-	case limit == 0:
-		size = defaultPageSize
-	default:
-		size = min(limit, maxPageSize)
-	}
-	if token != "" {
-		if after, err = uuid.Parse(token); err != nil {
-			return 0, after, status.Error(codes.InvalidArgument, "page_token is not one this service issued")
-		}
-	}
-	return size, after, nil
+// maxUUID starts a newest-first listing: every ID sorts below it.
+var maxUUID = uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+
+// pageRequest is a validated keyset page request: rows are fetched one past size, so the caller knows if another page exists.
+type pageRequest struct {
+	size        int32
+	cursor      uuid.UUID // the last ID served, or the start of the listing
+	account     *uuid.UUID
+	newestFirst bool
 }
 
-// ListTransactions pages transactions by ascending ID (time-ordered under uuidv7), keyset style, with their entries.
+// pageParams validates a keyset page request. The page_token is the last ID served; limit 0 means the default and
+// a limit above the maximum is clamped. An empty accountID lists every account.
+func pageParams(limit int32, token, accountID string, newestFirst bool) (pageRequest, error) {
+	p := pageRequest{newestFirst: newestFirst}
+	switch {
+	case limit < 0:
+		return p, status.Error(codes.InvalidArgument, "limit must not be negative")
+	case limit == 0:
+		p.size = defaultPageSize
+	default:
+		p.size = min(limit, maxPageSize)
+	}
+	if newestFirst {
+		p.cursor = maxUUID
+	}
+	if token != "" {
+		var err error
+		if p.cursor, err = uuid.Parse(token); err != nil {
+			return p, status.Error(codes.InvalidArgument, "page_token is not one this service issued")
+		}
+	}
+	if accountID != "" {
+		id, err := uuid.Parse(accountID)
+		if err != nil {
+			return p, status.Errorf(codes.InvalidArgument, "account_id %q is not a UUID", accountID)
+		}
+		p.account = &id
+	}
+	return p, nil
+}
+
+// ListTransactions pages transactions by ID (time-ordered under uuidv7), keyset style, with their entries: ascending,
+// or newest first, and optionally only those with an entry on one account (ADR 0041).
 // A row that commits after the page that would have held it was served is not revisited: the contract is that every
 // row committed before paging started is served exactly once.
 func (l *Ledger) ListTransactions(ctx context.Context, req *ledgerv1.ListTransactionsRequest) (*ledgerv1.ListTransactionsResponse, error) {
-	size, after, err := pageParams(req.GetLimit(), req.GetPageToken())
+	p, err := pageParams(req.GetLimit(), req.GetPageToken(), req.GetAccountId(), req.GetNewestFirst())
 	if err != nil {
 		return nil, err
 	}
 	resp := &ledgerv1.ListTransactionsResponse{}
 	err = l.readTx(ctx, "list transactions", func(q *db.Queries) error {
-		rows, err := q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: after, PageSize: size + 1})
+		var rows []db.Transaction
+		var err error
+		switch {
+		case p.account != nil && p.newestFirst:
+			rows, err = q.ListAccountTransactionsBefore(ctx, db.ListAccountTransactionsBeforeParams{AccountID: *p.account, Before: p.cursor, PageSize: p.size + 1})
+		case p.account != nil:
+			rows, err = q.ListAccountTransactionsAfter(ctx, db.ListAccountTransactionsAfterParams{AccountID: *p.account, After: p.cursor, PageSize: p.size + 1})
+		case p.newestFirst:
+			rows, err = q.ListTransactionsBefore(ctx, db.ListTransactionsBeforeParams{Before: p.cursor, PageSize: p.size + 1})
+		default:
+			rows, err = q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: p.cursor, PageSize: p.size + 1})
+		}
 		if err != nil {
 			return err
 		}
-		if len(rows) > int(size) {
-			rows = rows[:size]
-			resp.NextPageToken = rows[size-1].ID.String()
+		if len(rows) > int(p.size) {
+			rows = rows[:p.size]
+			resp.NextPageToken = rows[p.size-1].ID.String()
 		}
 		ids := make([]uuid.UUID, len(rows))
 		for i, r := range rows {
@@ -245,22 +280,58 @@ func (l *Ledger) ListTransactions(ctx context.Context, req *ledgerv1.ListTransac
 	return resp, nil
 }
 
-// ListHolds pages holds by ascending ID, keyset style. Tombstones (holds a release created before its authorization
-// arrived) are listed too, on the suspense account with status reversed.
+// holdStatusFilter turns the request status into the stored name; an invalid Text means every status.
+func holdStatusFilter(s ledgerv1.HoldStatus) (pgtype.Text, error) {
+	var name string
+	switch s {
+	case ledgerv1.HoldStatus_HOLD_STATUS_UNSPECIFIED:
+		return pgtype.Text{}, nil
+	case ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE:
+		name = holdActive
+	case ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED:
+		name = holdCaptured
+	case ledgerv1.HoldStatus_HOLD_STATUS_REVERSED:
+		name = holdReversed
+	case ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED:
+		name = holdExpired
+	default:
+		return pgtype.Text{}, status.Errorf(codes.InvalidArgument, "unknown hold status %d", s)
+	}
+	return pgtype.Text{String: name, Valid: true}, nil
+}
+
+// ListHolds pages holds by ID, keyset style, ascending or newest first, optionally only one account's or one status
+// (ADR 0041). Tombstones (holds a release created before its authorization arrived) are listed too, on the suspense
+// account with status reversed.
 func (l *Ledger) ListHolds(ctx context.Context, req *ledgerv1.ListHoldsRequest) (*ledgerv1.ListHoldsResponse, error) {
-	size, after, err := pageParams(req.GetLimit(), req.GetPageToken())
+	p, err := pageParams(req.GetLimit(), req.GetPageToken(), req.GetAccountId(), req.GetNewestFirst())
+	if err != nil {
+		return nil, err
+	}
+	holdStatus, err := holdStatusFilter(req.GetStatus())
 	if err != nil {
 		return nil, err
 	}
 	resp := &ledgerv1.ListHoldsResponse{}
 	err = l.readTx(ctx, "list holds", func(q *db.Queries) error {
-		rows, err := q.ListHoldsAfter(ctx, db.ListHoldsAfterParams{After: after, PageSize: size + 1})
+		var rows []db.Hold
+		var err error
+		switch {
+		case p.account != nil && p.newestFirst:
+			rows, err = q.ListAccountHoldsBefore(ctx, db.ListAccountHoldsBeforeParams{AccountID: *p.account, Before: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		case p.account != nil:
+			rows, err = q.ListAccountHoldsAfter(ctx, db.ListAccountHoldsAfterParams{AccountID: *p.account, After: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		case p.newestFirst:
+			rows, err = q.ListHoldsBefore(ctx, db.ListHoldsBeforeParams{Before: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		default:
+			rows, err = q.ListHoldsAfter(ctx, db.ListHoldsAfterParams{After: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		}
 		if err != nil {
 			return err
 		}
-		if len(rows) > int(size) {
-			rows = rows[:size]
-			resp.NextPageToken = rows[size-1].ID.String()
+		if len(rows) > int(p.size) {
+			rows = rows[:p.size]
+			resp.NextPageToken = rows[p.size-1].ID.String()
 		}
 		for _, r := range rows {
 			resp.Holds = append(resp.Holds, holdProto(r))
