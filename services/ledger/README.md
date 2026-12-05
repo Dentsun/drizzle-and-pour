@@ -39,6 +39,8 @@ A data volume created before this role existed needs it once: `docker compose -f
 | --- | --- | --- |
 | `DRIZZLE_LEDGER_ADDR` | `:9101` | gRPC listen address |
 | `DRIZZLE_LEDGER_PG_USER`, `_PASSWORD`, `_DATABASE` | `ledger_app`, `ledger_app`, `ledger` | Database login. Never falls back to `DRIZZLE_PG_USER`, which is the table owner |
+| `DRIZZLE_LEDGER_INVARIANT_INTERVAL` | `1m` | How often the invariant job checks the ledger (a Go duration such as `30s`) |
+| `DRIZZLE_LEDGER_METRICS_ADDR` | `:9102` | Where the invariant job's Prometheus metrics are served, at `/metrics` |
 | `DRIZZLE_PG_HOST`, `_PORT` | `localhost`, `5432` | Shared with every service |
 
 The health service reports `drizzle.ledger.v1.LedgerService` as `SERVING` only while Postgres answers.
@@ -103,6 +105,54 @@ What does not write an event: a repeated key (including a repeated capture or ex
 One call can write several events: a capture of an active hold writes `transaction.posted`, `hold.released` (`CAPTURED`) and, when the customer ends overdrawn, `account.overdrawn`. Replaying a hold's `hold.placed` and `hold.changed` amounts less its `hold.released` amounts gives its `held_minor`; the integration tests check this after every concurrent test.
 
 `snapshot.mode` is `no_data` (ADR 0014): rows written before the connector exists are never published, so run `make connector` before the first event matters. To watch a topic in the Compose stack (the container is named after the repository directory; `docker ps` shows it): `docker exec -e KAFKA_HEAP_OPTS=-Xmx128m drizzle-and-pour-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic drizzle.ledger.v1 --from-beginning --property print.key=true --property print.headers=true`. The value is binary protobuf; the key and the `type` and `id` headers read as text.
+
+## Reads: trial balance, point-in-time balances, paging
+
+All three are read-only and run in `REPEATABLE READ, READ ONLY` transactions (ADR 0023), so a multi-statement read sees one snapshot.
+
+- **`TrialBalance(as_of?)`** returns every account's balance, the sum of debit-normal (asset, expense) and credit-normal accounts, and `balanced` (INV-2). Without `as_of` it reads the stored balances, with `held_minor` and `available_minor`. With `as_of` it rebuilds each account's posted balance from the entries of transactions created at or before that instant; `held_minor` is 0 and available equals posted, because holds keep no history. An account is listed if it existed by `as_of` or if entries up to `as_of` name it; the second case exists because `created_at` is a start time, so a posting can start before the transaction that created its account.
+- **`GetBalance(as_of?)`** answers the same way for one account: with `as_of`, the posted side is rebuilt from entries and `held_minor` is 0; without it, the stored row is unchanged.
+- **`as_of` is the transaction's `created_at`** (its start time on the database clock), not its commit time: the ledger stores no commit time. A transaction that started before `as_of` and committed after it is counted by a later read and was not by an earlier one, so ask for an `as_of` that is a little in the past when calls are in flight. An `as_of` later than the database clock is refused with `INVALID_ARGUMENT`; a caller whose clock runs ahead of the database's will see that for "now".
+- **`ListTransactions` and `ListHolds`** page by keyset (ADR 0020): ascending by ID (`uuidv7`, so time-ordered), `limit` (default 50, maximum 200, larger values are clamped, negative is refused) and `page_token`, which is the last ID served; `next_page_token` is empty on the last page. A transaction is listed with its entries. `ListHolds` includes tombstones (status `reversed`, on `suspense`). Every row committed before paging started is served exactly once however many arrive meanwhile. A row that gets its ID before the cursor but commits after the page that would have held it is not revisited, and nothing is ever served twice. Test: `TestListTransactions_KeysetPagingStable`, `TestListHolds_KeysetPagingStable`.
+
+Tests: `TestTrialBalance_AsOfIgnoresLaterPostings`, `TestTrialBalance_FutureAsOfIsRefused`, `TestGetBalance_AsOfRebuildsPostedFromEntries`.
+
+## Invariant checking
+
+`internal/replay.Check` rebuilds what the ledger keeps in summary form and reports every disagreement, in one `REPEATABLE READ, READ ONLY` transaction:
+
+| Check | What it compares | Invariant |
+| --- | --- | --- |
+| `unbalanced_transaction` | per committed transaction: at least two entries and debits equal credits | INV-1 |
+| `trial_balance` | stored debit-normal total against credit-normal total | INV-2 |
+| `posted_minor`, `missing_balance` | `balances.posted_minor` against the sum of the account's entries signed by its normal side; an account with no balance row | INV-2 |
+| `account_held_minor` | `balances.held_minor` against the sum of the account's active holds | INV-4 |
+| `hold_held_minor` | a hold that left `active` holds nothing; an active hold's `held_minor` against its `hold_events` (place and increments less releases; exact with no capture, a ceiling with partial captures, which do not record how much they released) | INV-6 |
+| `hold_captured_minor` | `holds.captured_minor` against the sum of the hold's capture events | INV-6 |
+
+The ledger process runs `internal/invariantjob` in a goroutine: one check at start and then every `DRIZZLE_LEDGER_INVARIANT_INTERVAL`. A broken invariant is logged (`ledger invariant broken`, with the check, subject, stored and rebuilt values; at most 20 per tick) and counted, never a panic, and the ledger keeps serving. `/metrics` on `DRIZZLE_LEDGER_METRICS_ADDR` exports, in the Prometheus text format written by hand (no client library, ADR 0023):
+
+| Series | Meaning |
+| --- | --- |
+| `ledger_invariant_ok` | gauge, 1 when the last check found everything intact, 0 when it found a broken invariant; absent until the first check has run |
+| `ledger_invariant_failures_total` | counter of checks that found a broken invariant |
+| `ledger_invariant_check_errors_total` | counter of checks that could not read the database (the gauge keeps its last value) |
+
+Alert on `ledger_invariant_ok == 0` and on `absent(ledger_invariant_ok)`. Prometheus does not scrape this yet: the Compose stack scrapes its own containers and the service runs on the host, so add the target when the ledger gets a container. Shortcut: a check scans every entry and hold event, so it costs time linear in the ledger; upgrade: check from a checkpointed balance.
+
+Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`.
+
+### Property tests
+
+`TestProperty_*` in `internal/service` use `pgregory.net/rapid`: each draws up to six waves of up to eight calls (valid, refused and invalid), runs a wave's calls concurrently and the waves one after another, against one database shared by the property's sequences (each under its own account and key prefix). 100 sequences per property on every push; the nightly contract is `make properties-nightly` (`RAPID_SEQUENCES=1000`, about 8 minutes, needs Docker, not run in CI by default), and rapid's own `-rapid.checks`, `-rapid.seed` and `-rapid.v` flags work as usual. A tally fails a property whose generator stops reaching a call kind.
+
+| Property | Asserts | INV |
+| --- | --- | --- |
+| `TestProperty_BooksBalance` | `TrialBalance` balanced, `replay.Check` clean, and no call ends `Internal` (a deadlock) | 1, 2 |
+| `TestProperty_NoOverspend` | a customer that no `clearing`, `ach_return` or capture touches is never read with negative available funds, during the run (an observer polls) or after | 4 |
+| `TestProperty_IdempotentReplay` | the calls that succeeded, sent again concurrently with the same keys, succeed again with the same result and change no table, balance `version` or hold `updated_at`; a second `ExpireHolds` with the same `as_of` expires nothing | 5 |
+| `TestProperty_HoldStateMachine` | an observer paging `ListHolds` never sees a hold leave a final state or a final hold holding funds; captured amounts equal the capture events; `held` matches the active holds | 6 |
+| `TestProperty_ReplayMatchesStored` | `replay.Check` clean, and `TrialBalance(as_of = the newest transaction)` equals the stored balances | 2 |
 
 ## Failure modes
 
@@ -185,21 +235,24 @@ Shortcuts (holds):
 - A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
 - `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
 
-The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the replay property in step 1.5 reuses it.
+The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the hold properties reuse it.
 
-## Built so far (M1 steps 1.1, 1.2, 1.3a and 1.3b)
+## Built so far (M1 steps 1.1 to 1.5)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
-- `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance` (`as_of` returns `Unimplemented`).
-- Idempotent `CreateAccount` and `PostTransaction`: a repeat returns the stored result.
+- `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance`, idempotent: a repeat returns the stored result.
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
 - `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
-- Every other RPC (`ListHolds`, `ListTransactions`, `TrialBalance`, `GetBalance` with `as_of`) returns `Unimplemented`.
+- Five events through the outbox, written in the same transaction as the change.
+- `TrialBalance`, `GetBalance(as_of)` and keyset-paged `ListTransactions` and `ListHolds`.
+- `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the five property tests.
 
 ## Layout
 
 - `cmd/ledger/`: the binary's entry point.
 - `internal/posting/`: the rule table and entry validation, pure Go.
+- `internal/replay/`: rebuilds balances and holds from entries and events and reports mismatches (INV-1, INV-2, INV-4, INV-6).
+- `internal/invariantjob/`: runs `replay.Check` on a timer and serves `ledger_invariant_ok` at `/metrics`.
 - `internal/service/`: the gRPC service; `internal/db/` is generated by sqlc (`make gen`) from `db/queries/`.
 - `internal/ledgertest/`: test harness (one Postgres container per test binary, a migrated database per test, pools as owner and as `ledger_app`).
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.

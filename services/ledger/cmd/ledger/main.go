@@ -3,9 +3,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,10 +19,14 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/invariantjob"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
 
-const healthPollInterval = 2 * time.Second
+const (
+	healthPollInterval   = 2 * time.Second
+	metricsShutdownGrace = 5 * time.Second // lets an in-flight scrape finish
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -53,6 +59,12 @@ func run(ctx context.Context) error {
 	srv.SetServing(ledgerv1.LedgerService_ServiceDesc.ServiceName, false)
 	go reportHealth(ctx, srv, pool)
 
+	jobCtx, stopJob := context.WithCancel(ctx)
+	defer stopJob()
+	job := invariantjob.New(pool, cfg.InvariantInterval)
+	go job.Run(jobCtx)
+	go serveMetrics(jobCtx, cfg.MetricsAddr, job)
+
 	slog.Info("ledger listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User)
 	return srv.Serve(ctx, lis)
 }
@@ -65,5 +77,23 @@ func reportHealth(ctx context.Context, srv *grpcx.Server, pool *pgxpool.Pool) {
 			return
 		case <-time.After(healthPollInterval):
 		}
+	}
+}
+
+// serveMetrics exposes the invariant job's metrics. A failure here is logged, not fatal: the ledger's own job is to serve money calls.
+func serveMetrics(ctx context.Context, addr string, h http.Handler) {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", h)
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), metricsShutdownGrace)
+		defer cancel()
+		if err := srv.Shutdown(grace); err != nil {
+			slog.Error("ledger metrics server shutdown", "addr", addr, "err", err)
+		}
+	}()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Error("ledger metrics server stopped", "addr", addr, "err", err)
 	}
 }

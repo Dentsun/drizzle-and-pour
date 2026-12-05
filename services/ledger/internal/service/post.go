@@ -199,18 +199,24 @@ func storedTransaction(ctx context.Context, q *db.Queries, key string) (*ledgerv
 	if err != nil {
 		return nil, err
 	}
-	var ref *structpb.Struct
-	if string(tx.Reference) != "{}" {
-		ref = &structpb.Struct{}
-		if err := protojson.Unmarshal(tx.Reference, ref); err != nil {
-			return nil, err
-		}
+	ref, err := referenceFromJSON(tx.Reference)
+	if err != nil {
+		return nil, err
 	}
 	entries := make([]*ledgerv1.Entry, 0, len(rows))
 	for _, r := range rows {
 		entries = append(entries, entryProto(r.Code, r.Direction, r.AmountMinor))
 	}
 	return transactionProto(tx, ref, entries), nil
+}
+
+// referenceFromJSON reads a stored reference back; "{}" is an absent one (see parsePost).
+func referenceFromJSON(raw []byte) (*structpb.Struct, error) {
+	if string(raw) == "{}" {
+		return nil, nil
+	}
+	ref := &structpb.Struct{}
+	return ref, protojson.Unmarshal(raw, ref)
 }
 
 func loadAccounts(ctx context.Context, q *db.Queries, entries []posting.Entry) (map[string]db.GetAccountsByCodesRow, error) {

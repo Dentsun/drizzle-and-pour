@@ -1531,7 +1531,9 @@ type GetBalanceRequest struct {
 	//	*GetBalanceRequest_AccountId
 	//	*GetBalanceRequest_AccountCode
 	Account isGetBalanceRequest_Account `protobuf_oneof:"account"`
-	// Posted balance rebuilt from entries of transactions created at or before this instant; held is 0.
+	// Posted balance rebuilt from entries of transactions created at or before this instant; held is 0 and
+	// available equals posted, because holds keep no history. An instant later than the database clock is refused
+	// with INVALID_ARGUMENT. Absent: the stored balance now, with held.
 	AsOf          *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=as_of,json=asOf,proto3" json:"as_of,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1959,7 +1961,8 @@ func (x *ListHoldsResponse) GetNextPageToken() string {
 }
 
 type TrialBalanceRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Same as GetBalance.as_of for every account. Absent: the stored balances now, with held.
 	AsOf          *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=as_of,json=asOf,proto3" json:"as_of,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

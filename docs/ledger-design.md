@@ -1,6 +1,6 @@
 # Ledger design (milestone M1)
 
-Status: **agreed, simplified to an MVP on 2026-12-04**. Decisions are recorded in ADRs 0017 (design), 0018 (holds), 0019 (treasury posts deposits and sweeps) and 0020 (adjustments, point-in-time balances, paging). Cites only the public invariants (INV-1 to INV-9 in `AGENTS.md`), so it can be read without the private spec.
+Status: **agreed, simplified to an MVP on 2026-12-04**. Decisions are recorded in ADRs 0017 (design), 0018 (holds), 0019 (treasury posts deposits and sweeps) and 0020 (adjustments, point-in-time balances, paging); ADR 0021 to 0023 (proposed) cover capture keys, events and the invariant job. Cites only the public invariants (INV-1 to INV-9 in `AGENTS.md`), so it can be read without the private spec.
 
 The ledger is the one place money state lives. This is a personal learning project, so the design is a strong MVP: it solves the real pain points with the least machinery, and section 9 lists what was deliberately left out and when to bring it back.
 
@@ -95,14 +95,14 @@ States: one `active` state, three final states (`captured`, `reversed`, `expired
 
 | ID | Mechanism | Test (planned name) | Failure it prevents |
 | --- | --- | --- | --- |
-| INV-1 | Deferred constraint trigger on `transactions` and `entries`: at least 2 entries, debits = credits at commit. The service validates first for a clear `UNBALANCED` error | `TestDB_UnbalancedInsertRejectedAtCommit` (raw SQL, bypassing the service); `TestDB_ZeroEntryTransactionRejected`; property "books balance" | Money created or destroyed |
-| INV-2 | Balances change in the same transaction as entries; `TrialBalance` and the minute job compare entries and balances in one snapshot | property "books balance" and "replay"; `TestTrialBalanceZeroAfterScenario` | Balance rows drifting from entries |
+| INV-1 | Deferred constraint trigger on `transactions` and `entries`: at least 2 entries, debits = credits at commit. The service validates first for a clear `UNBALANCED` error | `TestDB_UnbalancedInsertRejectedAtCommit` (raw SQL, bypassing the service); `TestDB_ZeroEntryTransactionRejected`; `TestProperty_BooksBalance` | Money created or destroyed |
+| INV-2 | Balances change in the same transaction as entries; `TrialBalance` and the minute job compare entries and balances in one snapshot | `TestProperty_BooksBalance`, `TestProperty_ReplayMatchesStored`; `TestInvariantJob_DetectsCorruptedBalance`; `TestTrialBalance_AsOfIgnoresLaterPostings` | Balance rows drifting from entries |
 | INV-3 | The service role has only `SELECT, INSERT` on `transactions`, `entries`, `hold_events`, `accounts` | `TestAppendOnly_UpdateDeleteRefused` (connects as the service role, never the owner) | Rewriting history |
-| INV-4 | `PlaceHold` and `IncrementHold` are one `UPDATE balances ... WHERE posted - held >= $amount`; zero rows rolls back everything, including the new hold row | `TestPlaceHold_InsufficientFunds`; `TestPlaceHold_ConcurrentCannotOverspend`; property "no overspend" | Two taps spending one dollar |
-| INV-5 | Unique `idempotency_key` on `transactions` and `hold_events`; the insert comes first, a conflict reads the stored result (`CaptureHold` is the exception: it locks the hold, then the balance rows in ascending ID, then inserts, because its `overdrawn` flag must be stored in the insert-only transaction row) | duplicate-request and concurrent-request test per mutating RPC; property "idempotent" | A retry posting twice |
-| INV-6 | Status `CHECK`; every transition is `WHERE status = 'active'`; a capture and its clearing transaction commit together under one unique key | `TestHold_FinalStateIsFinal`; `TestCaptureHold_PostsExactlyOnce`; property "hold state machine" | A hold captured twice or revived |
+| INV-4 | `PlaceHold` and `IncrementHold` are one `UPDATE balances ... WHERE posted - held >= $amount`; zero rows rolls back everything, including the new hold row | `TestPlaceHold_InsufficientFunds`; `TestPlaceHold_ConcurrentCannotOverspend`; `TestProperty_NoOverspend` | Two taps spending one dollar |
+| INV-5 | Unique `idempotency_key` on `transactions` and `hold_events`; the insert comes first, a conflict reads the stored result (`CaptureHold` is the exception: it locks the hold, then the balance rows in ascending ID, then inserts, because its `overdrawn` flag must be stored in the insert-only transaction row) | duplicate-request and concurrent-request test per mutating RPC; `TestProperty_IdempotentReplay` | A retry posting twice |
+| INV-6 | Status `CHECK`; every transition is `WHERE status = 'active'`; a capture and its clearing transaction commit together under one unique key | `TestHold_FinalStateIsFinal`; `TestCaptureHold_PostsExactlyOnce`; `TestProperty_HoldStateMachine` | A hold captured twice or revived |
 
-The **replay check** rebuilds `posted_minor` from `entries` (signed by normal side) and `held_minor` from the active holds, and compares with `balances`. It runs as a property test and as a job every minute that exports `ledger_invariant_ok`.
+The **replay check** (`internal/replay`) rebuilds `posted_minor` from `entries` (signed by normal side), checks every committed transaction balances and the stored trial balance is zero, and compares each account's `held_minor` with its active holds and each hold with its `hold_events`; it flags any difference with the stored rows. It runs as the property `TestProperty_ReplayMatchesStored` and as a job every minute that exports `ledger_invariant_ok` (ADR 0023).
 
 ## 7. Concurrency
 
@@ -113,7 +113,7 @@ The **replay check** rebuilds `posted_minor` from `entries` (signed by normal si
 - `network_payable` and `interchange_revenue` are written by every clearing, so those rows serialize clearing. Fine for a sequential day close, and holds touch only the customer row.
 - `created_at` is database time for audit only; business dates and expiry cut-offs come from callers.
 
-**Reads (ADR 0020).** `GetBalance` and `TrialBalance` take an optional `as_of` timestamp. With it, balances are rebuilt from the entries of transactions created at or before that instant (posted only: holds keep no history, so `held_minor` is 0 and available equals posted). Reconciliation uses it to compare the ledger with the chain and the bank at one moment. `ListTransactions` and `ListHolds` page by keyset: ascending by ID (time-ordered under `uuidv7()`), `limit` (default 50, maximum 200) and a `page_token` that is the last ID seen.
+**Reads (ADR 0020).** `GetBalance` and `TrialBalance` take an optional `as_of` timestamp. With it, balances are rebuilt from the entries of transactions created at or before that instant (posted only: holds keep no history, so `held_minor` is 0 and available equals posted). Reconciliation uses it to compare the ledger with the chain and the bank at one moment. `ListTransactions` and `ListHolds` page by keyset: ascending by ID (time-ordered under `uuidv7()`), `limit` (default 50, maximum 200) and a `page_token` that is the last ID seen. ADR 0023 adds the details: `as_of` is the transaction's `created_at` and a time later than the database clock is refused; without `as_of`, `TrialBalance` reads the stored balances; the reads run in `REPEATABLE READ, READ ONLY`; and a row that commits behind the cursor is not revisited.
 
 ## 8. The schema
 

@@ -1,4 +1,4 @@
-// Package service implements ledger.v1.LedgerService on PostgreSQL. RPCs not built yet return Unimplemented.
+// Package service implements ledger.v1.LedgerService on PostgreSQL.
 package service
 
 import (

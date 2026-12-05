@@ -49,30 +49,24 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 }
 
 // GetBalance returns the stored posted and held balance of one account, addressed by ID or code.
-// Available is posted minus held and is not clamped: a clearing can take it below zero. A request with as_of is Unimplemented until step 1.5.
+// Available is posted minus held and is not clamped: a clearing can take it below zero. With as_of the posted balance
+// is rebuilt from the entries of transactions created at or before it, and held is 0 because holds keep no history.
 func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest) (*ledgerv1.GetBalanceResponse, error) {
+	id, code, err := accountRef(req)
+	if err != nil {
+		return nil, err
+	}
 	if req.GetAsOf() != nil {
-		return nil, status.Error(codes.Unimplemented, "GetBalance as_of is built in M1 step 1.5")
+		return l.balanceAsOf(ctx, id, code, req.GetAsOf())
 	}
 	q := db.New(l.pool)
 	var row db.GetBalanceByIDRow
-	var err error
-	switch a := req.GetAccount().(type) {
-	case *ledgerv1.GetBalanceRequest_AccountId:
-		var id uuid.UUID
-		if id, err = uuid.Parse(a.AccountId); err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "account_id %q is not a UUID", a.AccountId)
-		}
-		row, err = q.GetBalanceByID(ctx, id)
-	case *ledgerv1.GetBalanceRequest_AccountCode:
-		if err := checkText("account_code", a.AccountCode); err != nil {
-			return nil, err
-		}
+	if code != "" {
 		var byCode db.GetBalanceByCodeRow
-		byCode, err = q.GetBalanceByCode(ctx, a.AccountCode)
+		byCode, err = q.GetBalanceByCode(ctx, code)
 		row = db.GetBalanceByIDRow(byCode)
-	default:
-		return nil, status.Error(codes.InvalidArgument, "set account_id or account_code")
+	} else {
+		row, err = q.GetBalanceByID(ctx, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
@@ -80,12 +74,27 @@ func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest
 	if err != nil {
 		return nil, failed("get balance", err)
 	}
-	return &ledgerv1.GetBalanceResponse{Balance: &ledgerv1.Balance{
-		AccountId:      row.ID.String(),
-		AccountCode:    row.Code,
-		Currency:       row.Currency,
-		PostedMinor:    row.PostedMinor,
-		HeldMinor:      row.HeldMinor,
-		AvailableMinor: row.PostedMinor - row.HeldMinor,
-	}}, nil
+	return &ledgerv1.GetBalanceResponse{Balance: balanceProto(row.ID, row.Code, row.Currency, row.PostedMinor, row.HeldMinor)}, nil
+}
+
+// accountRef validates the request's account selector and returns the ID, or the code when it was selected by code.
+func accountRef(req *ledgerv1.GetBalanceRequest) (id uuid.UUID, code string, err error) {
+	switch a := req.GetAccount().(type) {
+	case *ledgerv1.GetBalanceRequest_AccountId:
+		if id, err = uuid.Parse(a.AccountId); err != nil {
+			return id, "", status.Errorf(codes.InvalidArgument, "account_id %q is not a UUID", a.AccountId)
+		}
+		return id, "", nil
+	case *ledgerv1.GetBalanceRequest_AccountCode:
+		return id, a.AccountCode, checkText("account_code", a.AccountCode)
+	default:
+		return id, "", status.Error(codes.InvalidArgument, "set account_id or account_code")
+	}
+}
+
+func balanceProto(id uuid.UUID, code, currency string, posted, held int64) *ledgerv1.Balance {
+	return &ledgerv1.Balance{
+		AccountId: id.String(), AccountCode: code, Currency: currency,
+		PostedMinor: posted, HeldMinor: held, AvailableMinor: posted - held,
+	}
 }
