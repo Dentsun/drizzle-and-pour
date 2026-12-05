@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,8 +235,8 @@ func TestClient_SendTimesOutWhenNoReply(t *testing.T) {
 }
 
 func TestClient_SendWithExpiredContextWritesNothing(t *testing.T) {
-	var calls int
-	srv := startServer(t, func(req *moov.Message) *moov.Message { calls++; return approve(req) })
+	var calls atomic.Int32
+	srv := startServer(t, func(req *moov.Message) *moov.Message { calls.Add(1); return approve(req) })
 	client, err := iso8583.Dial(context.Background(), srv.Addr(), nil)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -247,9 +248,76 @@ func TestClient_SendWithExpiredContextWritesNothing(t *testing.T) {
 		t.Errorf("err = %v, want ErrTimeout", err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if calls != 0 {
-		t.Errorf("the server saw %d messages, want 0", calls)
+	if n := calls.Load(); n != 0 {
+		t.Errorf("the server saw %d messages, want 0", n)
 	}
+}
+
+// TestClient_RepliesMatchedByClassAcquirerSTANAndTime sends four requests that
+// differ in one part of the reply key each (class, DE32, DE7) and delays the 0100
+// replies so the 0410 arrives first; dropping any part of the key mixes them up.
+func TestClient_RepliesMatchedByClassAcquirerSTANAndTime(t *testing.T) {
+	srv := startServer(t, func(req *moov.Message) *moov.Message {
+		if mti, _ := req.GetMTI(); mti == "0100" {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return approve(req)
+	})
+	client, err := iso8583.Dial(context.Background(), srv.Addr(), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	build := func(mti string, de32, de7 string) *moov.Message {
+		msg := buildRequest(t)
+		if mti == "0400" {
+			msg = moov.NewMessage(iso8583.Spec())
+			for de, v := range profileMessages[2].fields {
+				if err := msg.Field(de, v); err != nil {
+					t.Fatalf("set DE%d: %v", de, err)
+				}
+			}
+		}
+		msg.MTI(mti)
+		for de, v := range map[int]string{11: "000777", 32: de32, 7: de7} {
+			if err := msg.Field(de, v); err != nil {
+				t.Fatalf("set DE%d: %v", de, err)
+			}
+		}
+		return msg
+	}
+	cases := []struct {
+		name                       string
+		req                        *moov.Message
+		wantMTI, wantDE32, wantDE7 string
+	}{
+		{"0100", build("0100", "00000001", "1204160000"), "0110", "00000001", "1204160000"},
+		{"0400 same key", build("0400", "00000001", "1204160000"), "0410", "00000001", "1204160000"},
+		{"0100 other acquirer", build("0100", "00000002", "1204160000"), "0110", "00000002", "1204160000"},
+		{"0100 other time", build("0100", "00000001", "1204160001"), "0110", "00000001", "1204160001"},
+	}
+	var wg sync.WaitGroup
+	for _, tc := range cases {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			reply, err := client.Send(ctx, tc.req)
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+				return
+			}
+			mti, _ := reply.GetMTI()
+			de32, _ := reply.GetString(32)
+			de7, _ := reply.GetString(7)
+			if mti != tc.wantMTI || de32 != tc.wantDE32 || de7 != tc.wantDE7 {
+				t.Errorf("%s: reply %s DE32 %s DE7 %s, want %s %s %s", tc.name, mti, de32, de7, tc.wantMTI, tc.wantDE32, tc.wantDE7)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestClient_SendRefusesAMessageThePeerWouldReject(t *testing.T) {

@@ -18,12 +18,20 @@ const (
 	replacement   = "000000000500" + "000000000000000000000000000000"
 )
 
+func withChipData() map[int]string {
+	m := map[int]string{55: "9F2608AABBCCDDEEFF0011"}
+	for de, v := range authRequest {
+		m[de] = v
+	}
+	return m
+}
+
 // profileMessages holds one realistic message per type, as DE number to wire value.
 var profileMessages = []struct {
 	mti    string
 	fields map[int]string
 }{
-	{"0100", authRequest},
+	{"0100", withChipData()},
 	{"0110", map[int]string{
 		2: testPAN, 3: "000000", 4: "1250", 7: "1204153045", 11: "000123", 32: "00012345",
 		37: "334455667788", 38: "A1B2C3", 39: "00", 41: "TERM0001", 49: "840", 62: testLifecycle,

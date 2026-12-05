@@ -134,8 +134,10 @@ func orNoop(f func(error)) func(error) {
 // and any number of Sends can be in flight at once.
 type Client struct{ c *connection.Connection }
 
-// Dial connects to addr. onError, which may be nil, receives errors that cannot
-// be returned to a caller, such as a reply nobody is waiting for.
+// Dial connects to addr. ctx does not bound the dial: iso8583-connection v0.9.0
+// dials with its fixed 10 second ConnectTimeout. onError, which may be nil,
+// receives errors that cannot be returned to a caller, such as a reply nobody is
+// waiting for.
 func Dial(ctx context.Context, addr string, onError func(error)) (*Client, error) {
 	onError = orNoop(onError)
 	rd := reader{reject: func(_ *moov.Message, err error) { onError(err) }}
@@ -149,8 +151,11 @@ func Dial(ctx context.Context, addr string, onError func(error)) (*Client, error
 	return &Client{c}, nil
 }
 
-// Send sends req and waits for its reply. ctx's deadline bounds the wait and gives
-// ErrTimeout; without one the library default of 30 seconds applies.
+// Send sends req and waits for its reply. Only ctx's deadline bounds the wait and
+// gives ErrTimeout; cancelling ctx does not abort it, and without a deadline the
+// library default of 30 seconds applies. Identical requests (same class, DE32,
+// DE11 and DE7) in flight at once on one Client collide: the library keeps one
+// waiter per ID, so send a retransmission only after the first Send has returned.
 func (c *Client) Send(ctx context.Context, req *moov.Message) (*moov.Message, error) {
 	var opts []connection.Option
 	if dl, ok := ctx.Deadline(); ok {
@@ -167,8 +172,14 @@ func (c *Client) Send(ctx context.Context, req *moov.Message) (*moov.Message, er
 func (c *Client) Close() error { return c.c.Close() }
 
 // Server accepts connections and answers each request with a Handler. A frame that
-// does not parse gets a reply with response code 30 when its MTI and trace number
-// can be read, and is dropped otherwise (ADR 0030).
+// does not parse gets a reply with response code 30 when its MTI is a request
+// type, and is dropped otherwise (ADR 0030).
+//
+// Close does not wait for handlers still running, so a handler that is mid-way
+// when the server closes cannot reply; the caller must drain its handlers before
+// Close and rely on its void loop for any hold left behind. Connections have no
+// read idle timeout: a peer that sends a partial frame holds its goroutine until
+// it disconnects.
 type Server struct {
 	s *server.Server
 }
@@ -186,7 +197,7 @@ func NewServer(h Handler, onError func(error)) *Server {
 			onError(err)
 		}
 	}
-	_ = s.SetOptions(
+	err := s.SetOptions(
 		server.WithErrorHandler(onError),
 		server.WithConnectionFactory(func(nc net.Conn) (*connection.Connection, error) {
 			var c *connection.Connection
@@ -216,6 +227,9 @@ func NewServer(h Handler, onError func(error)) *Server {
 			return c, nil
 		}),
 	)
+	if err != nil {
+		panic(fmt.Errorf("iso8583 server options: %w", err))
+	}
 	return &Server{s}
 }
 
