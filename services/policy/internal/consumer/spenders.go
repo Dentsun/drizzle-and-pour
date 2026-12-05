@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/db"
 )
 
@@ -33,7 +34,7 @@ func upsertCard(ctx context.Context, q *db.Queries, c *eventsv1.CardState) error
 func cardParams(c *eventsv1.CardState) (db.InsertCardSpenderParams, error) {
 	ids, err := parseIDs(c.GetCardId(), c.GetAccountId(), c.GetLedgerAccountId())
 	if err != nil {
-		return db.InsertCardSpenderParams{}, fmt.Errorf("card %q: %w", c.GetCardId(), err)
+		return db.InsertCardSpenderParams{}, kafka.Permanent(fmt.Errorf("card %q: %w", c.GetCardId(), err))
 	}
 	return db.InsertCardSpenderParams{
 		SourceID: ids[0], AccountID: ids[1], LedgerAccountID: ids[2], PanHmac: c.GetPanHmac(), Expiry: c.GetExpiry(),
@@ -45,14 +46,14 @@ func cardParams(c *eventsv1.CardState) (db.InsertCardSpenderParams, error) {
 func upsertAgent(ctx context.Context, q *db.Queries, a *eventsv1.AgentState) error {
 	ids, err := parseIDs(a.GetAgentId(), a.GetAccountId(), a.GetLedgerAccountId())
 	if err != nil {
-		return fmt.Errorf("agent %q: %w", a.GetAgentId(), err)
+		return kafka.Permanent(fmt.Errorf("agent %q: %w", a.GetAgentId(), err))
 	}
 	var expires *time.Time
 	if a.GetExpiresAt() != nil {
 		t := a.GetExpiresAt().AsTime()
 		expires = &t
 	}
-	_, err = q.UpsertAgentSpender(ctx, db.UpsertAgentSpenderParams{
+	err = q.UpsertAgentSpender(ctx, db.UpsertAgentSpenderParams{
 		SourceID: ids[0], AccountID: ids[1], LedgerAccountID: ids[2], PanHmac: a.GetCardPanHmac(), Expiry: a.GetCardExpiry(),
 		Status: a.GetStatus(), PerTxnLimitMinor: a.GetPerTxnLimitMinor(), DailyLimitMinor: a.GetDailyLimitMinor(),
 		BlockedMccs: orEmpty(a.GetBlockedMccs()), AllowedMerchants: orEmpty(a.GetAllowedMerchants()), ExpiresAt: expires, Version: a.GetVersion(),

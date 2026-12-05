@@ -3,10 +3,13 @@ package consumer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
@@ -38,11 +41,11 @@ func New(pool *pgxpool.Pool) *Consumer { return &Consumer{pool: pool, inbox: inb
 func (c *Consumer) Handle(ctx context.Context, r kafka.Record) error {
 	var env eventsv1.Envelope
 	if err := proto.Unmarshal(r.Value, &env); err != nil {
-		return fmt.Errorf("decode envelope at %s[%d]@%d: %w", r.Topic, r.Partition, r.Offset, err)
+		return kafka.Permanent(fmt.Errorf("decode envelope at %s[%d]@%d: %w", r.Topic, r.Partition, r.Offset, err))
 	}
 	eventID, err := uuid.Parse(env.GetEventId())
 	if err != nil {
-		return fmt.Errorf("event id %q: %w", env.GetEventId(), err)
+		return kafka.Permanent(fmt.Errorf("event id %q: %w", env.GetEventId(), err))
 	}
 	var (
 		msg   proto.Message
@@ -68,10 +71,20 @@ func (c *Consumer) Handle(ctx context.Context, r kafka.Record) error {
 		return nil
 	}
 	if err := env.GetPayload().UnmarshalTo(msg); err != nil {
-		return fmt.Errorf("decode %s payload: %w", env.GetType(), err)
+		return kafka.Permanent(fmt.Errorf("decode %s payload: %w", env.GetType(), err))
 	}
-	return pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+	return classify(pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		_, err := c.inbox.Handle(ctx, tx, eventID, func() error { return apply(ctx, db.New(tx)) })
 		return err
-	})
+	}))
+}
+
+// classify marks the failures a retry cannot fix: an event the database refuses by a constraint (SQLSTATE class 23)
+// or one with a reason policy does not know. Everything else, such as a lost connection, is left to be retried.
+func classify(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") || errors.Is(err, reservations.ErrUnknownReason) {
+		return kafka.Permanent(err)
+	}
+	return err
 }

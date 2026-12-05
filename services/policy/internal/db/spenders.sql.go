@@ -46,7 +46,7 @@ func (q *Queries) InsertCardSpender(ctx context.Context, arg InsertCardSpenderPa
 	return err
 }
 
-const upsertAgentSpender = `-- name: UpsertAgentSpender :execrows
+const upsertAgentSpender = `-- name: UpsertAgentSpender :exec
 insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor,
                       blocked_mccs, allowed_merchants, expires_at, version)
 values ('agent', $1, $2, $3, nullif($4::bytea, ''::bytea), nullif($5::text, ''), $6,
@@ -77,8 +77,8 @@ type UpsertAgentSpenderParams struct {
 
 // An event that is not newer than the stored version changes nothing. A closed agent's event has no card, so the
 // stored card hash and expiry stay.
-func (q *Queries) UpsertAgentSpender(ctx context.Context, arg UpsertAgentSpenderParams) (int64, error) {
-	result, err := q.db.Exec(ctx, upsertAgentSpender,
+func (q *Queries) UpsertAgentSpender(ctx context.Context, arg UpsertAgentSpenderParams) error {
+	_, err := q.db.Exec(ctx, upsertAgentSpender,
 		arg.SourceID,
 		arg.AccountID,
 		arg.LedgerAccountID,
@@ -92,10 +92,7 @@ func (q *Queries) UpsertAgentSpender(ctx context.Context, arg UpsertAgentSpender
 		arg.ExpiresAt,
 		arg.Version,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	return err
 }
 
 const upsertCardSpender = `-- name: UpsertCardSpender :exec

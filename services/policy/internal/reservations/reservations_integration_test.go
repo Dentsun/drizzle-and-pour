@@ -200,16 +200,32 @@ func TestPolicy_HoldReleased_PartialLeavesAnIncrementWhoseHoldIsNotPlacedYet(t *
 	}
 }
 
+// A capture that leaves nothing held commits what the ledger held and gives back a reservation whose hold was never
+// placed: that money was never authorized, so it must not stay counted against the day.
+func TestPolicy_HoldReleased_FinalCapture_ReleasesAnIncrementThatWasNeverPlaced(t *testing.T) {
+	e := newEnv(t)
+	sp := e.d.SeedSpender()
+	e.d.Reserve(sp, "L", "000001", 2000) // held, then captured
+	e.d.Reserve(sp, "L", "000002", 300)  // the ledger never incremented
+
+	e.mustApply(released("L", 2000, 0, captured))
+
+	e.requireReservation("L", "000001", "committed", 0)
+	e.requireReservation("L", "000002", "released", 0)
+	if got := e.d.Used(sp); got != 2000 {
+		t.Fatalf("counter = %d, want 2000: only the captured amount stays counted", got)
+	}
+}
+
 // Place 2000 (stan 1), increment 300 (stan 2), increment 500 (stan 3), void the first increment: the ledger publishes
 // hold.released with the increment's key and card-auth calls Release(L, 2). Whichever comes first, one effect.
 func TestPolicy_IncrementVoid_EventAndDirectRelease_OneEffectInEitherOrder(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		eventFirst  bool
-		eventAmount int64
+		name       string
+		eventFirst bool
 	}{
-		{"event first", true, 300},
-		{"direct first", false, 300},
+		{"event first", true},
+		{"direct first", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -217,7 +233,7 @@ func TestPolicy_IncrementVoid_EventAndDirectRelease_OneEffectInEitherOrder(t *te
 			e.d.Reserve(sp, "L", "000001", 2000)
 			e.d.Reserve(sp, "L", "000002", 300)
 			e.d.Reserve(sp, "L", "000003", 500)
-			ev := voided("L", "000002", tc.eventAmount, 2500)
+			ev := voided("L", "000002", 300, 2500)
 
 			if tc.eventFirst {
 				e.mustApply(ev)

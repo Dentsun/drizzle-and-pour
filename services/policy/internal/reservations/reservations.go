@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +14,9 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/db"
 )
+
+// ErrUnknownReason is a hold.released whose reason policy cannot map to an outcome; no retry will change that.
+var ErrUnknownReason = errors.New("hold.released has an unknown reason")
 
 const (
 	statusReleased  = "released"
@@ -42,8 +44,8 @@ func Release(ctx context.Context, q *db.Queries, lifecycleID, stan string) (int6
 //
 //   - An increment void names its key: that increment's reservation is released and no other.
 //   - Any other release carries no key, so it is applied to the lifecycle's open reservations oldest first, for
-//     released_minor in all. A release that leaves nothing held (remaining_held_minor 0) closes every open reservation
-//     of the lifecycle, including one whose hold was never placed.
+//     released_minor in all. A release that leaves nothing held (remaining_held_minor 0) also releases whatever is
+//     still open after that, such as an increment whose hold was never placed, even when the reason is CAPTURED.
 //   - REVERSED and EXPIRED give the amount back to the day's counter. CAPTURED commits it: the clearing posts the
 //     money, so the counter keeps it.
 func ApplyHoldReleased(ctx context.Context, q *db.Queries, ev *eventsv1.HoldReleased) error {
@@ -53,7 +55,7 @@ func ApplyHoldReleased(ctx context.Context, q *db.Queries, ev *eventsv1.HoldRele
 	case eventsv1.HoldReleased_REASON_CAPTURED:
 		final = statusCommitted
 	default:
-		return fmt.Errorf("hold.released for %s has reason %s", ev.GetLifecycleId(), ev.GetReason())
+		return fmt.Errorf("%w: lifecycle %s, reason %s", ErrUnknownReason, ev.GetLifecycleId(), ev.GetReason())
 	}
 	if stan, ok := strings.CutPrefix(ev.GetIncrementKey(), incrementKeyPrefix+ev.GetLifecycleId()+":"); ok && final == statusReleased {
 		_, err := Release(ctx, q, ev.GetLifecycleId(), stan)
@@ -64,18 +66,19 @@ func ApplyHoldReleased(ctx context.Context, q *db.Queries, ev *eventsv1.HoldRele
 		return err
 	}
 	remaining := ev.GetReleasedMinor()
-	if ev.GetRemainingHeldMinor() == 0 {
-		remaining = math.MaxInt64
-	}
 	for _, r := range rows {
-		if remaining <= 0 {
-			break
-		}
 		take := min(r.OpenMinor, remaining)
-		if err := settle(ctx, q, locked(r), take, final); err != nil {
-			return err
+		if take > 0 {
+			if err := settle(ctx, q, locked(r), take, final); err != nil {
+				return err
+			}
+			remaining -= take
 		}
-		remaining -= take
+		if left := r.OpenMinor - take; left > 0 && ev.GetRemainingHeldMinor() == 0 {
+			if err := settle(ctx, q, locked(r), left, statusReleased); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
