@@ -18,23 +18,25 @@ func c(code string, minor int64) Entry {
 
 var allTypes = []Type{
 	Capital, DepositUSDC, Sweep, DepositACH, ACHReturn, Clearing, Refund,
-	RampOut, RampIn, SuspenseIn, Settlement, Adjustment,
+	RampOut, RampIn, SuspenseIn, Settlement, Adjustment, AgentAllocate, AgentReturn,
 }
 
 // A valid posting for each type, taken from the design's rule table.
 var valid = map[Type][]Entry{
-	Capital:     {d("treasury_usdc", 100), c("equity_capital", 100)},
-	DepositUSDC: {d("deposit_usdc", 100), c("customer:alice", 100)},
-	Sweep:       {d("treasury_usdc", 100), c("deposit_usdc", 100)},
-	DepositACH:  {d("bank_cash", 100), c("customer:alice", 100)},
-	ACHReturn:   {d("customer:alice", 100), c("bank_cash", 100)},
-	Clearing:    {d("customer:alice", 100), c("network_payable", 97), c("interchange_revenue", 3)},
-	Refund:      {d("network_payable", 97), d("interchange_revenue", 3), c("customer:alice", 100)},
-	RampOut:     {d("ramp_in_transit", 100), c("bank_cash", 100)},
-	RampIn:      {d("treasury_usdc", 100), c("ramp_in_transit", 100)},
-	SuspenseIn:  {d("treasury_usdc", 100), c("suspense", 100)},
-	Settlement:  {d("network_payable", 100), c("treasury_usdc", 100)},
-	Adjustment:  {d("suspense", 100), c("customer:alice", 100)},
+	Capital:       {d("treasury_usdc", 100), c("equity_capital", 100)},
+	DepositUSDC:   {d("deposit_usdc", 100), c("customer:alice", 100)},
+	Sweep:         {d("treasury_usdc", 100), c("deposit_usdc", 100)},
+	DepositACH:    {d("bank_cash", 100), c("customer:alice", 100)},
+	ACHReturn:     {d("customer:alice", 100), c("bank_cash", 100)},
+	Clearing:      {d("customer:alice", 100), c("network_payable", 97), c("interchange_revenue", 3)},
+	Refund:        {d("network_payable", 97), d("interchange_revenue", 3), c("customer:alice", 100)},
+	RampOut:       {d("ramp_in_transit", 100), c("bank_cash", 100)},
+	RampIn:        {d("treasury_usdc", 100), c("ramp_in_transit", 100)},
+	SuspenseIn:    {d("treasury_usdc", 100), c("suspense", 100)},
+	Settlement:    {d("network_payable", 100), c("treasury_usdc", 100)},
+	Adjustment:    {d("suspense", 100), c("customer:alice", 100)},
+	AgentAllocate: {d("customer:alice", 100), c("customer:alice:agent:bot", 100)},
+	AgentReturn:   {d("customer:alice:agent:bot", 100), c("customer:alice", 100)},
 }
 
 var adjustmentReference = map[string]any{"reason": "typo in clearing amount", "authorized_by": "ops-lead"}
@@ -253,5 +255,55 @@ func TestValidate_EntryCountCap(t *testing.T) {
 	}
 	if err := Validate(Capital, pairs(MaxEntries+2), nil); !errors.Is(err, ErrInvalidPosting) {
 		t.Fatalf("%d entries: got %v, want ErrInvalidPosting", MaxEntries+2, err)
+	}
+}
+
+func TestFundsChecked_AgentPostings(t *testing.T) {
+	for _, typ := range []Type{AgentAllocate, AgentReturn} {
+		if !FundsChecked(typ) {
+			t.Errorf("%s debits a customer-side account and must be funds-checked", typ)
+		}
+	}
+}
+
+func TestPosting_AgentPostings_RefuseCrossCustomer(t *testing.T) {
+	tests := []struct {
+		name    string
+		typ     Type
+		entries []Entry
+	}{
+		{"allocate to another customer's agent", AgentAllocate, []Entry{d("customer:alice", 100), c("customer:bob:agent:bot", 100)}},
+		{"return from another customer's agent", AgentReturn, []Entry{d("customer:bob:agent:bot", 100), c("customer:alice", 100)}},
+		{"allocate between two main accounts", AgentAllocate, []Entry{d("customer:alice", 100), c("customer:bob", 100)}},
+		{"allocate between two agents of one customer", AgentAllocate, []Entry{d("customer:alice:agent:a", 100), c("customer:alice:agent:b", 100)}},
+		{"allocate from an agent to its main", AgentAllocate, []Entry{d("customer:alice:agent:bot", 100), c("customer:alice", 100)}},
+		{"return from main to an agent", AgentReturn, []Entry{d("customer:alice", 100), c("customer:alice:agent:bot", 100)}},
+		{"allocate from a system account", AgentAllocate, []Entry{d("suspense", 100), c("customer:alice:agent:bot", 100)}},
+		{"agent with an empty name", AgentAllocate, []Entry{d("customer:alice", 100), c("customer:alice:agent:", 100)}},
+		{"agent id that embeds another agent", AgentAllocate, []Entry{d("customer:a", 100), c("customer:a:agent:g:agent:h", 100)}},
+		{"customer id that is a prefix of another", AgentAllocate, []Entry{d("customer:a", 100), c("customer:ab:agent:g", 100)}},
+		{"extra segment in the customer code", AgentAllocate, []Entry{d("customer:a:b", 100), c("customer:a:b:agent:g", 100)}},
+		{"extra segment before the agent", AgentAllocate, []Entry{d("customer:a", 100), c("customer:a:b:agent:g", 100)}},
+		{"trailing space in the agent code", AgentAllocate, []Entry{d("customer:a", 100), c("customer:a:agent:g ", 100)}},
+		{"trailing space in the main code", AgentReturn, []Entry{d("customer:a:agent:g", 100), c("customer:a ", 100)}},
+		{"split across two customers", AgentAllocate, []Entry{d("customer:alice", 100), c("customer:alice:agent:bot", 50), c("customer:bob:agent:bot", 50)}},
+	}
+	for _, tt := range tests {
+		if err := Validate(tt.typ, tt.entries, nil); !errors.Is(err, ErrInvalidPosting) {
+			t.Errorf("%s: got %v, want ErrInvalidPosting", tt.name, err)
+		}
+	}
+}
+
+func TestIsAccountCode(t *testing.T) {
+	for code, want := range map[string]bool{
+		"customer:alice": true, "customer:0190-abc": true, "customer:alice:agent:bot": true, "customer:0190-abc:agent:0191-def": true,
+		"customer:a:b": false, "customer:a:agent:": false, "customer::agent:x": false, "customer:bob:agent:m:x": false,
+		"customer:a:agent:g:agent:h": false, "customer:agent:bot": false, "customer:bob ": false, "customer:bob:agent:m ": false,
+		"customer:": false, "customer": false, "treasury_usdc": false, "": false,
+	} {
+		if got := IsAccountCode(code); got != want {
+			t.Errorf("IsAccountCode(%q) = %v, want %v", code, got, want)
+		}
 	}
 }

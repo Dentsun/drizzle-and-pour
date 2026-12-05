@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Capture claim order and reserved reference keys
 
-Proposed, taken without asking during the M1 run; Denton to ratify.
+Accepted. Taken without asking during the M1 run; ratified by Denton, 2026-12-04.
 
 ## Context
 

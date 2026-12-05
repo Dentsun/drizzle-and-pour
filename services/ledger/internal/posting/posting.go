@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/money"
 )
@@ -26,6 +27,9 @@ const (
 	SuspenseIn  Type = "suspense_in"
 	Settlement  Type = "settlement"
 	Adjustment  Type = "adjustment"
+
+	AgentAllocate Type = "agent_allocate"
+	AgentReturn   Type = "agent_return"
 )
 
 // Direction is the side of an entry, stored as 'D' or 'C'.
@@ -75,6 +79,8 @@ func IsCustomerCode(code string) bool {
 // accounts names the accounts one side of a posting may use.
 type accounts struct {
 	customer bool
+	main     bool
+	agent    bool
 	system   []string
 	any      bool
 }
@@ -84,6 +90,9 @@ func (a accounts) allows(code string) bool {
 		return true
 	}
 	if a.customer && IsCustomerCode(code) {
+		return true
+	}
+	if a.main && isMainCode(code) || a.agent && isAgentCode(code) {
 		return true
 	}
 	for _, s := range a.system {
@@ -97,6 +106,8 @@ func (a accounts) allows(code string) bool {
 var (
 	anyAccount = accounts{any: true}
 	customer   = accounts{customer: true}
+	mainAcct   = accounts{main: true}
+	agentAcct  = accounts{agent: true}
 )
 
 func system(codes ...string) accounts { return accounts{system: codes} }
@@ -114,16 +125,21 @@ var rules = map[Type]struct{ debit, credit accounts }{
 	SuspenseIn:  {system("treasury_usdc"), system("suspense")},
 	Settlement:  {system("network_payable"), system("treasury_usdc")},
 	Adjustment:  {anyAccount, anyAccount},
+
+	// Customer accounts are liabilities: debiting the main account lowers what the customer is owed there, crediting the sub-account raises it.
+	AgentAllocate: {mainAcct, agentAcct},
+	AgentReturn:   {agentAcct, mainAcct},
 }
 
 // FundsChecked reports whether debits to a customer account must fit within the customer's available funds.
 // Clearing and ach_return record money already owed, so they may overdraw; no other type debits a customer
-// except an adjustment, which may not.
-func FundsChecked(t Type) bool { return t == Adjustment }
+// except an adjustment and the agent postings, which may not.
+func FundsChecked(t Type) bool { return t == Adjustment || t == AgentAllocate || t == AgentReturn }
 
 // Validate checks that entries form a valid posting of type t: at least two entries, positive amounts in
-// USD, debits equal to credits, every account allowed on its side, and for an adjustment a non-empty
-// reference.reason and reference.authorized_by. It returns an error wrapping ErrUnbalanced or ErrInvalidPosting.
+// USD, debits equal to credits, every account allowed on its side, for an agent posting every account owned by
+// one customer, and for an adjustment a non-empty reference.reason and reference.authorized_by. It returns an
+// error wrapping ErrUnbalanced or ErrInvalidPosting.
 func Validate(t Type, entries []Entry, reference map[string]any) error {
 	rule, ok := rules[t]
 	if !ok {
@@ -149,11 +165,27 @@ func Validate(t Type, entries []Entry, reference map[string]any) error {
 			return fmt.Errorf("%w: %s may not %s %s", ErrInvalidPosting, t, name, e.AccountCode)
 		}
 	}
+	if t == AgentAllocate || t == AgentReturn {
+		if err := checkSameCustomer(t, entries); err != nil {
+			return err
+		}
+	}
 	if t == Adjustment {
 		for _, key := range []string{"reason", "authorized_by"} {
 			if s, _ := reference[key].(string); strings.TrimSpace(s) == "" {
 				return fmt.Errorf("%w: an adjustment needs a non-empty reference.%s", ErrInvalidPosting, key)
 			}
+		}
+	}
+	return nil
+}
+
+// checkSameCustomer refuses an agent posting whose accounts do not all belong to one customer.
+func checkSameCustomer(t Type, entries []Entry) error {
+	owner := ownerOf(entries[0].AccountCode)
+	for _, e := range entries[1:] {
+		if ownerOf(e.AccountCode) != owner {
+			return fmt.Errorf("%w: %s may not move money between customers (%s and %s)", ErrInvalidPosting, t, owner, ownerOf(e.AccountCode))
 		}
 	}
 	return nil
@@ -203,4 +235,51 @@ func Delta(kind string, d Direction, amountMinor int64) int64 {
 		return amountMinor
 	}
 	return -amountMinor
+}
+
+// IsAccountCode reports whether code is a shape CreateAccount accepts: a main account or an agent sub-account.
+func IsAccountCode(code string) bool { return isMainCode(code) || isAgentCode(code) }
+
+// segments splits "customer:<a>:<b>..." into its parts after the prefix, or returns nil when code lacks the
+// prefix or any part is empty or contains whitespace.
+func segments(code string) []string {
+	rest, ok := strings.CutPrefix(code, CustomerPrefix)
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(rest, ":")
+	for _, p := range parts {
+		if p == "" || strings.ContainsFunc(p, unicode.IsSpace) {
+			return nil
+		}
+	}
+	return parts
+}
+
+// agentOwner returns the customer code ("customer:<id>") that owns the agent sub-account code.
+func agentOwner(code string) (string, bool) {
+	parts := segments(code)
+	if len(parts) != 3 || parts[1] != "agent" {
+		return "", false
+	}
+	return CustomerPrefix + parts[0], true
+}
+
+// isMainCode reports whether code is a customer's main account: "customer:<id>" and nothing more.
+func isMainCode(code string) bool { return len(segments(code)) == 1 }
+
+// ownerOf returns the customer that owns a main or agent sub-account code, or "" for any other code.
+func ownerOf(code string) string {
+	if owner, ok := agentOwner(code); ok {
+		return owner
+	}
+	if isMainCode(code) {
+		return code
+	}
+	return ""
+}
+
+func isAgentCode(code string) bool {
+	_, ok := agentOwner(code)
+	return ok
 }

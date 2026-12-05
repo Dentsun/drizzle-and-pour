@@ -11,8 +11,8 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1;l
 // Every mutating call carries an idempotency key. A refused call returns a gRPC status whose
 // details hold one LedgerError, so callers branch on the Reason, not on message text.
 service LedgerService {
-  // CreateAccount creates a customer account and its balance row. Only "customer:<id>" codes are accepted;
-  // the code is the idempotency key.
+  // CreateAccount creates a customer account and its balance row. Only "customer:<id>" and agent sub-account
+  // "customer:<id>:agent:<agent>" codes are accepted (no empty, ':' or blank parts); the code is the idempotency key.
   rpc CreateAccount(CreateAccountRequest) returns (CreateAccountResponse);
   // PostTransaction posts balanced entries in one database transaction.
   rpc PostTransaction(PostTransactionRequest) returns (PostTransactionResponse);
@@ -129,7 +129,7 @@ message Hold {
 }
 
 message CreateAccountRequest {
-  // customer:<account_id> only; the code is the idempotency key.
+  // customer:<account_id> or customer:<account_id>:agent:<agent> only, no part empty or holding ':' or spaces; the code is the idempotency key.
   string code = 1;
 }
 

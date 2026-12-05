@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Ledger events through the outbox
 
-Proposed, taken without asking during the M1 run; Denton to ratify.
+Accepted. Taken without asking during the M1 run; ratified by Denton, 2026-12-04.
 
 ## Context
 
