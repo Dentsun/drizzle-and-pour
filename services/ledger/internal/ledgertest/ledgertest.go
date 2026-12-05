@@ -129,9 +129,19 @@ func New(t *testing.T) *DB {
 	return d
 }
 
+// poolSize is fixed because pgx defaults to max(4, NumCPU): tests that queue every caller on one lock at once
+// would pass on a many-core laptop and never queue on a 4-vCPU CI runner.
+const poolSize = 16
+
 func (d *DB) pool(user, password string) *pgxpool.Pool {
 	d.t.Helper()
-	p, err := pg.NewPool(context.Background(), pg.Config{Host: shared.host, Port: shared.port, User: user, Password: password, Database: d.Name})
+	c := pg.Config{Host: shared.host, Port: shared.port, User: user, Password: password, Database: d.Name}
+	cfg, err := pgxpool.ParseConfig(c.DSN())
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	cfg.MaxConns = poolSize
+	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		d.t.Fatal(err)
 	}

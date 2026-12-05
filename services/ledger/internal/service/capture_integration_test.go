@@ -292,6 +292,8 @@ func TestCaptureHold_DuplicatesQueuedOnHoldLockPostOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Without it a failure before Commit keeps the connection, and closing the pool waits for it forever.
+	defer func() { _ = blocker.Rollback(ctx) }()
 	if _, err := blocker.Exec(ctx, "select 1 from holds where lifecycle_id = 'L1' for update"); err != nil {
 		t.Fatal(err)
 	}
@@ -356,6 +358,8 @@ func forcePostDuplicatesQueuedOnBalanceLock(t *testing.T, funds int64, overdrawn
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Without it a failure before Commit keeps the connection, and closing the pool waits for it forever.
+	defer func() { _ = blocker.Rollback(ctx) }()
 	if _, err := blocker.Exec(ctx, "select 1 from balances b join accounts a on a.id = b.account_id where a.code = 'network_payable' for update"); err != nil {
 		t.Fatal(err)
 	}
