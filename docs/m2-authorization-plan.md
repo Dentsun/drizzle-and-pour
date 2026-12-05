@@ -97,8 +97,8 @@ dev <- docs/m2-2a-acquirer-contract    (independent, contract only)
 
 ### 2.5 `platform/inbox` and the `policy` read model ([ADR 0029](adr/0029-authorization-limit-and-funds-checks.md))
 
-- Create: `platform/inbox` (`Handle(ctx, tx, eventID, fn)` records the event ID and runs `fn` once; the table lives in each consumer's database); `services/policy` with migrations (`spenders`, `limit_usage`, `reservations` with `usage_date` (ADR 0032), `decisions`, `inbox`), consumers for `card.created`, `card.updated`, `agent.*` and `hold.released`; default limits $500 per transaction and $2,000 per day set on `card.created`.
-- Tests: `TestInbox_RedeliveryRunsOnce` and `_ConcurrentRedeliveryRunsOnce`; `TestPolicy_CardCreated_CreatesSpenderWithDefaultLimits`; `TestPolicy_CardCreatedTwice_OneSpender`; `TestPolicy_HoldReleased_Reversed_ReleasesReservation`; `TestPolicy_HoldReleased_Captured_CommitsReservation`.
+- Create: `platform/inbox` (`Handle(ctx, tx, eventID, fn)` records the event ID and runs `fn` once; the table lives in each consumer's database); `services/policy` with migrations (`spenders`, `limit_usage`, `reservations` with `usage_date` (ADR 0032), `decisions`, `inbox`), consumers for `card.created`, `card.updated`, `agent.*` and `hold.released`; the limits ($500 per transaction, $2,000 per day by default) come in `card.created`, set by `accounts-api` (ADR 0042).
+- Tests: `TestInbox_RedeliveryRunsOnce` and `_ConcurrentRedeliveryRunsOnce`; `TestPolicy_CardCreated_CreatesSpenderWithTheEventsLimits`; `TestPolicy_CardCreatedTwice_OneSpender`; `TestPolicy_HoldReleased_Reversed_ReleasesReservation`; `TestPolicy_HoldReleased_Captured_CommitsReservation`.
 - Check: publish a `card.created` twice and `psql` one spender row.
 - Explain: "an inbox row plus the effect in one transaction makes at-least-once delivery safe".
 
@@ -142,7 +142,7 @@ dev <- docs/m2-2a-acquirer-contract    (independent, contract only)
 
 - Implements the handlers against the contract from 2.2a; a needed contract change is made here and copied to Shop3.
 
-- Create: `sims/network-sim/api/acquirer.openapi.yaml` and handlers for `POST /v1/acquirer/payment_tokens`, `/authorizations` and `/reversals` (captures and refunds arrive with M3); token checks before any `0100` (unused, unexpired, same merchant and session, amount within the maximum; a failed check is HTTP 422 with no card message); merchants authenticate with an API key; every POST takes an `Idempotency-Key`. Create the agent and API-client section of `services/accounts-api/api/openapi.yaml`.
+- Create: `sims/network-sim/api/acquirer.openapi.yaml` and handlers for `POST /v1/acquirer/payment_tokens`, `/authorizations` and `/reversals` (captures and refunds arrive with M3); token checks before any `0100` (unused, unexpired, same merchant and session, amount within the maximum; a failed check is HTTP 422 with no card message); merchants authenticate with an API key; every POST takes an `Idempotency-Key`. Create the agent and API-client section of `services/accounts-api/api/openapi.yaml`, and the rest of the accounts-api surface: agent allocation and return (owner top-up), card replacement, agent lists and agent transactions, API clients and tokens (with `agents.created_by_client_id`).
 - Tests: `TestToken_ReuseRefused_NoCardMessage`; `TestToken_WrongMerchantRefused`; `TestToken_OverMaximumRefused`; `TestAcquirer_Authorize_Duplicate` and `_Concurrent`; `TestAgentRules_Scenario` (merchant not on its list 57, over its limit 61, frozen 62, after its expiry 54, in that order, no hold after any).
 - Check: `curl` a payment token, authorize it, authorize the same token again (refused), read the contract.
 - Explain: "the shop can be a real outside merchant: it gets a one-time token, never a card number".

@@ -9,8 +9,9 @@ Shared Go packages used by every service. A package belongs here only if two or 
 | `money` | `Amount{Minor int64, Currency string}` with `Add` and `Sub` that return `ErrCurrencyMismatch` or `ErrOverflow`; no floats | built |
 | `clock` | `Clock` returning UTC; `System()` for production, `NewFake` (with `Set` and `Advance`) for tests | built |
 | `pg` | `Config` from `DRIZZLE_PG_*` variables, `NewPool`, and `Healthy` (a ping that gives up after two seconds); transaction helpers come later | built |
+| `pan` | Card numbers: `Generate` (prefix 999942, Luhn), `Valid`, `Hash` (HMAC-SHA256 over the ASCII digits, 32 raw bytes) and `Last4`; `accounts-api` issues, `card-auth` and `pour` hash (ADR 0042) | built |
 | `idempotencytest` | Test helper for the duplicate-request and concurrent-request rule: `Duplicate` and `Concurrent` require every call to succeed with the same result; the caller counts the effect | built |
-| `outbox` | Write an event row in the same transaction as the state change | planned |
+| `outbox` | `Insert` writes an event row in the same transaction as the state change; `Enveloped` wraps a payload in the Envelope and returns the row to insert | built |
 | `inbox` | Idempotent event consumption by `(consumer, event_id)`; built in the first M2 task, with its first consumer (ADR 0024) | planned |
 | `kafka` | Consumer loop with trace propagation and dead-letter handling | planned |
 | `grpcx` | gRPC server with the health service, graceful shutdown and OpenTelemetry tracing (health checks are not traced); client setup comes later | built |

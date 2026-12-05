@@ -105,16 +105,36 @@ func New(t *testing.T) *DB {
 		_, _ = shared.admin.Exec(context.Background(), "drop database "+name+" with (force)")
 	})
 	d.Owner = d.Pool(ownerUser, ownerSecret, 4)
-	sqlDB := stdlib.OpenDBFromPool(d.Owner)
-	defer func() { _ = sqlDB.Close() }()
-	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := provider.Up(ctx); err != nil {
+	if err := migrate(ctx, d.Owner); err != nil {
 		t.Fatalf("migrate up: %v", err)
 	}
 	return d
+}
+
+func migrate(ctx context.Context, owner *pgxpool.Pool) error {
+	sqlDB := stdlib.OpenDBFromPool(owner)
+	defer func() { _ = sqlDB.Close() }()
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		return err
+	}
+	_, err = provider.Up(ctx)
+	return err
+}
+
+// Provision creates the accounts_app role and applies every migration on a database another harness started (the
+// outbox stack's), as its owner. AppConfig then says how the service connects.
+func Provision(ctx context.Context, owner *pgxpool.Pool) error {
+	if _, err := owner.Exec(ctx, fmt.Sprintf("create role %s login password '%s'", appUser, appSecret)); err != nil {
+		return err
+	}
+	return migrate(ctx, owner)
+}
+
+// AppConfig is owner's connection config with the accounts_app login.
+func AppConfig(owner pg.Config) pg.Config {
+	owner.User, owner.Password = appUser, appSecret
+	return owner
 }
 
 // Pool opens a pool of at most maxConns connections as user, closed with the test. A small pool shows a handler that

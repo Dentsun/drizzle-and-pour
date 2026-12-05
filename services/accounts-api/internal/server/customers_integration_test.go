@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
 
@@ -225,8 +226,8 @@ func TestCreateCustomer_LedgerFailsAfterCreating_RetryUsesTheSameLedgerAccount(t
 	e := newEnv(t)
 	e.ledger.FailNextCreateAfterCreating()
 	body := e.mustDo(t, http.StatusServiceUnavailable, "POST", "/v1/customers", "", "retry-key", credentials("r@example.com", testPassword))
-	if !strings.Contains(body, `"ledger_unavailable"`) || e.count(t, "customers") != 0 || e.count(t, "idempotency_keys") != 0 {
-		t.Fatalf("a failed sign-up must leave nothing locally: %s, %d customers", body, e.count(t, "customers"))
+	if !strings.Contains(body, `"ledger_unavailable"`) || e.count(t, "customers") != 0 || e.count(t, "idempotency_keys") != 0 || e.count(t, "outbox") != 0 {
+		t.Fatalf("a failed sign-up must leave nothing locally: %s, %d customers, %d events", body, e.count(t, "customers"), e.count(t, "outbox"))
 	}
 	e.mustDo(t, http.StatusCreated, "POST", "/v1/customers", "", "retry-key", credentials("r@example.com", testPassword))
 	if e.ledger.AccountCount() != 1 || e.count(t, "customers") != 1 {
@@ -258,9 +259,28 @@ func TestCreateCustomer_LedgerStalls_503WithinTheDeadlineAndNothingKept(t *testi
 	if !strings.Contains(body, `"ledger_unavailable"`) {
 		t.Fatalf("body %s, want reason ledger_unavailable", body)
 	}
-	for _, table := range []string{"customers", "accounts", "idempotency_keys"} {
+	for _, table := range []string{"customers", "accounts", "idempotency_keys", "outbox"} {
 		if n := e.count(t, table); n != 0 {
 			t.Errorf("%d rows in %s after a stalled sign-up, want 0", n, table)
 		}
+	}
+}
+
+func TestSignUp_PublishesAccountCreatedOnce(t *testing.T) {
+	e := newEnv(t)
+	c := e.signUp(t, "k-1", "alice@example.com")
+	e.mustDo(t, http.StatusCreated, "POST", "/v1/customers", "", "k-1", credentials("alice@example.com", testPassword)) // a replay
+	created := e.eventsOfType(t, "account.created")
+	if len(created) != 1 || created[0].Aggregate != "account" || created[0].Key != c.AccountId.String() {
+		t.Fatalf("account.created events = %+v, want one keyed by the account ID on the account aggregate", created)
+	}
+	var ev eventsv1.AccountCreated
+	created[0].payload(t, &ev)
+	var ledgerID string
+	if err := e.db.Owner.QueryRow(t.Context(), "select ledger_account_id::text from accounts where id = $1", c.AccountId).Scan(&ledgerID); err != nil {
+		t.Fatal(err)
+	}
+	if ev.AccountId != c.AccountId.String() || ev.CustomerId != c.CustomerId.String() || ev.LedgerAccountId != ledgerID || ev.Mode != "usd" {
+		t.Fatalf("event = %v, want the account, customer and ledger account IDs and mode usd", &ev)
 	}
 }

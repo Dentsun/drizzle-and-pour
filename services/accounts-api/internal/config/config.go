@@ -12,6 +12,9 @@ import (
 // MinJWTKeyBytes is the shortest HS256 key accepted: the size of the hash output.
 const MinJWTKeyBytes = 32
 
+// MinPANKeyBytes is the shortest card number HMAC key accepted: the size of the hash output.
+const MinPANKeyBytes = 32
+
 // Config is accounts-api's runtime configuration.
 type Config struct {
 	// Addr is the HTTP listen address (DRIZZLE_ACCOUNTS_ADDR, default 127.0.0.1:8090).
@@ -21,6 +24,9 @@ type Config struct {
 	PG pg.Config
 	// JWTKey signs customer tokens (DRIZZLE_ACCOUNTS_JWT_KEY, required, at least 32 bytes).
 	JWTKey []byte
+	// PANKey keys the HMAC that stores a card number (DRIZZLE_PAN_HMAC_KEY, required, at least 32 bytes). The variable's
+	// bytes are used as they are, not hex-decoded; card-auth and pour must read it the same way (ADR 0042).
+	PANKey []byte
 	// LedgerTarget is the ledger's gRPC address (DRIZZLE_LEDGER_TARGET, default localhost:9101).
 	LedgerTarget string
 }
@@ -41,8 +47,15 @@ func Load() (Config, error) {
 	case len(key) < MinJWTKeyBytes:
 		return Config{}, fmt.Errorf("config: DRIZZLE_ACCOUNTS_JWT_KEY must be at least %d bytes", MinJWTKeyBytes)
 	}
+	panKey := []byte(os.Getenv("DRIZZLE_PAN_HMAC_KEY"))
+	switch {
+	case len(panKey) == 0:
+		return Config{}, errors.New("config: DRIZZLE_PAN_HMAC_KEY is required")
+	case len(panKey) < MinPANKeyBytes:
+		return Config{}, fmt.Errorf("config: DRIZZLE_PAN_HMAC_KEY must be at least %d bytes", MinPANKeyBytes)
+	}
 	return Config{
-		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key,
+		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
 		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
 	}, nil
 }

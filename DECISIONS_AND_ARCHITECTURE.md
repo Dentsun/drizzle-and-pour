@@ -69,7 +69,7 @@ The bar for the whole ecosystem: not a production app (testnet, no clients), so 
 | `network-sim` | Plays merchant, acquirer and card network: sends ISO 8583 to `card-auth`, owns the business date, writes clearing files. Also the acquirer API for outside merchants. |
 | `card-auth` | Takes `0100`, `0400` and `0800` messages, dedupes, asks `policy`, places the hold in `ledger`, replies within 80 ms (late replies get code 91 and the hold is voided). |
 | `policy` | Card controls: card active and not expired, category and merchant rules, per-transaction and daily limits; owns the limit counters; returns the ledger account. |
-| `accounts-api` | Public REST (Chi, OpenAPI): customers, accounts, cards, JWT. Publishes `account` and `card` events. |
+| `accounts-api` | Public REST (Chi, OpenAPI): customers, accounts, cards, agents, JWT. Publishes `account`, `card` and `agent` events. |
 | `ledger` | Double-entry source of truth: accounts, balances, holds, postings, `TrialBalance`. Enforces INV-1, INV-3, INV-4 in the database. Eleven RPCs, outbox events, a minute-by-minute invariant check. |
 | `pour` | The `DailyClose` Temporal workflow: fetch the clearing file, match, post, settle. |
 | `treasury` | Deposit scanning, sweeps, liquidity, the settlement transfer, via `signer`. |
@@ -117,6 +117,7 @@ Other pieces: a dashboard and the `drizzlectl` CLI, a mock USDC contract (Foundr
 - M1 done: the ledger service with all RPCs, idempotency, holds (place, increment, release, capture, expire), events through the outbox, property tests, `TrialBalance`, the invariant job. Merged as PRs #59 to #64 and #68.
 - Everything else (`card-auth`, `policy`, `pour`, `recon`, `treasury`, both sims, both apps) is a README and a `.gitkeep`. The signer has only its HSM code.
 - `accounts-api` (M2 task 2.3): four REST routes (sign-up, login, account balance, account activity) plus `/healthz` and `/readyz`, its own `accounts` database with the `accounts_app` role, and the ledger's list filters by account (ADR 0041).
+- `accounts-api` (M2 task 2.4): cards (issue, read, freeze, limits, blocked categories), agents (create, change rules, freeze, close with a closing job) and the events `account.created`, `card.created`, `card.updated`, `agent.created`, `agent.updated` through its outbox and its own Debezium connector (ADRs 0042 and 0043). Allocation, return, card replacement, agent lists and client tokens come in a later task.
 - Build order: M2 authorization, M3 clearing, M4 treasury (can run beside M2 and M3), M5 settlement and recon (the interview-ready point), M6 USD account mode, M7 demo and deploy.
 
 ## 4. Decision log
@@ -167,6 +168,8 @@ Status: **Accepted** (an ADR exists), **Decided** (settled by the owner, ADR sti
 | 0039 | `accounts-api` REST: contract first, `oapi-codegen` models and chi routes only (runtime v1.8.0, no strict-server), deny-by-default auth guard, one `{"reason","message"}` error shape, the token decides the customer, argon2id and 15-minute HS256 tokens | Accepted | strict-server on Go 1.26; auth in the generated middleware; 403 for a foreign account | The module stays on Go 1.25.4; auth runs before parameter binding |
 | 0040 | REST idempotency keys are claimed and stored in the request transaction; sign-up derives the account ID from the key so a retry reuses the ledger account | Accepted | A random ID with ledger call first; a pending row committed first | One transaction, no orphan ledger accounts, no recovery state |
 | 0041 | The ledger's list RPCs gain `account_id`, `newest_first` and (holds) `status`; `accounts-api` shows active holds plus posted transactions newest first | Accepted | One merged stream with a compound cursor; filtering in `accounts-api` | Additive proto change; one cursor; no ledger reads outside the ledger |
+| 0042 | Card numbers are 16 digits (prefix 999942, Luhn), stored only as `HMAC-SHA256` over the digits under `DRIZZLE_PAN_HMAC_KEY` (the variable's raw bytes, 32 raw bytes stored and published) plus the last four; a replayed issue never has the number; idempotency keys get a scope; account, card and agent events with the card's whole state | Accepted | An encrypted number so a replay can return it; hex for the HMAC; a customer prefix on the key; defaults in `policy` | `card-auth` and `pour` compute the same bytes; no number is ever stored; `policy` builds its spender from one event |
+| 0043 | Agent create keyed by account and `external_ref` (a committed pending row, then one locked transaction for the ledger account, card, allocation and activation); no-change patches write no event; closing is a job, built in M2 (amends 0032, which put it after M2) | Accepted | One transaction with no pending row; a commit per step; an `Idempotency-Key` header; closing in the request; the closing job after M2; a key on `PATCH` and `DELETE` | A crash is finished by the next request; one event however many racers |
 
 ### 4b. Product and design decisions from the spec
 
@@ -276,3 +279,4 @@ Found during the 2026-12-04 review; none is a code bug.
 | 2026-12-05 | Task 2.1b: ADR 0037 accepted; hold_events.voids_key and a partial unique index make the ledger void each increment once. |
 | 2026-12-05 | Task 2.2: `Reason` and `Money` moved to `drizzle.common.v1` (ADR 0028); `REASON_MERCHANT_NOT_ALLOWED` (14) and `REASON_SPENDER_EXPIRED` (15) added. |
 | 2026-12-05 | Task 2.3: ADRs 0039 to 0041; `accounts-api` serves sign-up, login, account and activity over REST; the ledger list RPCs gain account, order and status filters. |
+| 2026-12-05 | Task 2.4: ADRs 0042 and 0043; `accounts-api` issues cards, creates, changes and closes agents, and publishes account, card and agent events through its own connector; `platform/pan` and `outbox.Enveloped` added. |

@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads accounts-api publishes. Each travels as the payload of an Envelope (envelope.proto).
+// Money is int64 minor units (USD cents); IDs are strings; a card number is never in an event, only its HMAC.
+
+// AccountCreated: sign-up made a customer account. Topic drizzle.account.v1, key account_id.
+message AccountCreated {
+  string account_id = 1;
+  string customer_id = 2;
+  string ledger_account_id = 3;
+  // "usd" or "usdc_visible".
+  string mode = 4;
+}
+
+// CardState is a customer card as policy needs it, so a consumer never waits for another topic.
+message CardState {
+  string card_id = 1;
+  string account_id = 2;
+  // The ledger account that pays for this card's purchases.
+  string ledger_account_id = 3;
+  // HMAC-SHA256 of the card number under DRIZZLE_PAN_HMAC_KEY: 32 raw bytes.
+  bytes pan_hmac = 4;
+  string last4 = 5;
+  // YYMM.
+  string expiry = 6;
+  // "active", "frozen" or "closed".
+  string status = 7;
+  int64 per_txn_limit_minor = 8;
+  int64 daily_limit_minor = 9;
+  // Four-digit merchant category codes the card may not be used at.
+  repeated string blocked_mccs = 10;
+}
+
+// CardCreated: a customer issued a card. Agent cards never publish this; their agent's events carry the card.
+// Topic drizzle.card.v1, key card_id.
+message CardCreated {
+  CardState card = 1;
+}
+
+// CardUpdated: a card was frozen, unfrozen, or had its limits or blocked categories changed.
+// Topic drizzle.card.v1, key card_id.
+message CardUpdated {
+  CardState card = 1;
+}
+
+// AgentState is an agent as policy needs it: its rules, its sub-account and its card's HMAC and expiry.
+message AgentState {
+  string agent_id = 1;
+  string account_id = 2;
+  // The agent's sub-account; spending is held against it.
+  string ledger_account_id = 3;
+  // "pending", "active", "frozen", "closing" or "closed". Closing and closed decline like frozen.
+  string status = 4;
+  int64 per_txn_limit_minor = 5;
+  int64 daily_limit_minor = 6;
+  repeated string blocked_mccs = 7;
+  // Merchant IDs (trimmed) the agent may pay; an empty list means any merchant.
+  repeated string allowed_merchants = 8;
+  // Unset means the agent does not expire.
+  google.protobuf.Timestamp expires_at = 9;
+  // Starts at 1 and rises with every change; a consumer ignores an event older than the version it holds.
+  int64 version = 10;
+  // The agent's active card; empty once the agent is closed.
+  bytes card_pan_hmac = 11;
+  string card_expiry = 12;
+}
+
+// AgentCreated: an agent finished onboarding. Topic drizzle.agent.v1, key account_id.
+message AgentCreated {
+  AgentState agent = 1;
+}
+
+// AgentUpdated: an agent's rules, status or card changed, or it finished closing.
+// Topic drizzle.agent.v1, key account_id.
+message AgentUpdated {
+  AgentState agent = 1;
+}
