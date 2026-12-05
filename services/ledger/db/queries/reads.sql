@@ -29,27 +29,41 @@ select e.transaction_id, a.code, e.direction, e.amount_minor
  order by e.transaction_id, e.id;
 
 -- name: ListTransactionsAfter :many
--- account_id, when set, keeps only transactions with an entry on that account (entries_account_id_id_idx).
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id > @after
-   and (sqlc.narg('account_id')::uuid is null
-        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = sqlc.narg('account_id')))
  order by t.id limit @page_size::int;
 
 -- name: ListTransactionsBefore :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id < @before
-   and (sqlc.narg('account_id')::uuid is null
-        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = sqlc.narg('account_id')))
  order by t.id desc limit @page_size::int;
+
+-- name: ListAccountTransactionsAfter :many
+-- The page of IDs comes from entries_account_id_transaction_id_idx with account_id as a plain equality, then the
+-- transactions are fetched by primary key, so the cost is the page's own rows whatever else the ledger holds (ADR 0041).
+-- A join here lets the planner seq-scan transactions under a generic plan. distinct: one transaction may have
+-- several entries on the account.
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id = any(array(select distinct e.transaction_id from entries e
+                         where e.account_id = @account_id and e.transaction_id > @after
+                         order by e.transaction_id limit @page_size::int))
+ order by t.id;
+
+-- name: ListAccountTransactionsBefore :many
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id = any(array(select distinct e.transaction_id from entries e
+                         where e.account_id = @account_id and e.transaction_id < @before
+                         order by e.transaction_id desc limit @page_size::int))
+ order by t.id desc;
 
 -- name: ListHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > @after
-   and (sqlc.narg('account_id')::uuid is null or account_id = sqlc.narg('account_id'))
    and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
  order by id limit @page_size::int;
 
@@ -57,6 +71,20 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < @before
-   and (sqlc.narg('account_id')::uuid is null or account_id = sqlc.narg('account_id'))
+   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+ order by id desc limit @page_size::int;
+
+-- name: ListAccountHoldsAfter :many
+-- account_id is a plain equality so holds_account_id_id_idx serves it even from a cached generic plan (ADR 0041).
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds
+ where account_id = @account_id and id > @after
+   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+ order by id limit @page_size::int;
+
+-- name: ListAccountHoldsBefore :many
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds
+ where account_id = @account_id and id < @before
    and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
  order by id desc limit @page_size::int;

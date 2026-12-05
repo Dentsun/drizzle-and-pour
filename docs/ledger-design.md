@@ -171,8 +171,9 @@ create table outbox (
   event_type text not null, payload bytea not null, traceparent text,
   created_at timestamptz not null default now()
 );
--- plus indexes: entries (account_id, id), entries (transaction_id), transactions (business_date), transactions (created_at),
--- holds (expires_at) where status = 'active'
+-- plus indexes: entries (account_id, id), entries (account_id, transaction_id), entries (transaction_id),
+-- transactions (business_date), transactions (created_at), holds (expires_at) where status = 'active',
+-- holds (account_id, id)  -- the two account indexes serve the account-filtered lists, ADR 0041
 ```
 
 The one trigger and the grants, in outline:

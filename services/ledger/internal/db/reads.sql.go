@@ -25,6 +25,199 @@ func (q *Queries) IsFuture(ctx context.Context, at time.Time) (bool, error) {
 	return future, err
 }
 
+const listAccountHoldsAfter = `-- name: ListAccountHoldsAfter :many
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds
+ where account_id = $1 and id > $2
+   and ($3::text is null or status = $3)
+ order by id limit $4::int
+`
+
+type ListAccountHoldsAfterParams struct {
+	AccountID uuid.UUID
+	After     uuid.UUID
+	Status    pgtype.Text
+	PageSize  int32
+}
+
+// account_id is a plain equality so holds_account_id_id_idx serves it even from a cached generic plan (ADR 0041).
+func (q *Queries) ListAccountHoldsAfter(ctx context.Context, arg ListAccountHoldsAfterParams) ([]Hold, error) {
+	rows, err := q.db.Query(ctx, listAccountHoldsAfter,
+		arg.AccountID,
+		arg.After,
+		arg.Status,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Hold
+	for rows.Next() {
+		var i Hold
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.LifecycleID,
+			&i.AuthorizedMinor,
+			&i.CapturedMinor,
+			&i.HeldMinor,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAccountHoldsBefore = `-- name: ListAccountHoldsBefore :many
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds
+ where account_id = $1 and id < $2
+   and ($3::text is null or status = $3)
+ order by id desc limit $4::int
+`
+
+type ListAccountHoldsBeforeParams struct {
+	AccountID uuid.UUID
+	Before    uuid.UUID
+	Status    pgtype.Text
+	PageSize  int32
+}
+
+func (q *Queries) ListAccountHoldsBefore(ctx context.Context, arg ListAccountHoldsBeforeParams) ([]Hold, error) {
+	rows, err := q.db.Query(ctx, listAccountHoldsBefore,
+		arg.AccountID,
+		arg.Before,
+		arg.Status,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Hold
+	for rows.Next() {
+		var i Hold
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.LifecycleID,
+			&i.AuthorizedMinor,
+			&i.CapturedMinor,
+			&i.HeldMinor,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAccountTransactionsAfter = `-- name: ListAccountTransactionsAfter :many
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id = any(array(select distinct e.transaction_id from entries e
+                         where e.account_id = $1 and e.transaction_id > $2
+                         order by e.transaction_id limit $3::int))
+ order by t.id
+`
+
+type ListAccountTransactionsAfterParams struct {
+	AccountID uuid.UUID
+	After     uuid.UUID
+	PageSize  int32
+}
+
+// The page of IDs comes from entries_account_id_transaction_id_idx with account_id as a plain equality, then the
+// transactions are fetched by primary key, so the cost is the page's own rows whatever else the ledger holds (ADR 0041).
+// A join here lets the planner seq-scan transactions under a generic plan. distinct: one transaction may have
+// several entries on the account.
+func (q *Queries) ListAccountTransactionsAfter(ctx context.Context, arg ListAccountTransactionsAfterParams) ([]Transaction, error) {
+	rows, err := q.db.Query(ctx, listAccountTransactionsAfter, arg.AccountID, arg.After, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Transaction
+	for rows.Next() {
+		var i Transaction
+		if err := rows.Scan(
+			&i.ID,
+			&i.IdempotencyKey,
+			&i.Type,
+			&i.BusinessDate,
+			&i.Reference,
+			&i.Reverses,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAccountTransactionsBefore = `-- name: ListAccountTransactionsBefore :many
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id = any(array(select distinct e.transaction_id from entries e
+                         where e.account_id = $1 and e.transaction_id < $2
+                         order by e.transaction_id desc limit $3::int))
+ order by t.id desc
+`
+
+type ListAccountTransactionsBeforeParams struct {
+	AccountID uuid.UUID
+	Before    uuid.UUID
+	PageSize  int32
+}
+
+func (q *Queries) ListAccountTransactionsBefore(ctx context.Context, arg ListAccountTransactionsBeforeParams) ([]Transaction, error) {
+	rows, err := q.db.Query(ctx, listAccountTransactionsBefore, arg.AccountID, arg.Before, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Transaction
+	for rows.Next() {
+		var i Transaction
+		if err := rows.Scan(
+			&i.ID,
+			&i.IdempotencyKey,
+			&i.Type,
+			&i.BusinessDate,
+			&i.Reference,
+			&i.Reverses,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAccounts = `-- name: ListAccounts :many
 select id, code, kind, currency, created_at from accounts order by code
 `
@@ -145,25 +338,18 @@ const listHoldsAfter = `-- name: ListHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > $1
-   and ($2::uuid is null or account_id = $2)
-   and ($3::text is null or status = $3)
- order by id limit $4::int
+   and ($2::text is null or status = $2)
+ order by id limit $3::int
 `
 
 type ListHoldsAfterParams struct {
-	After     uuid.UUID
-	AccountID *uuid.UUID
-	Status    pgtype.Text
-	PageSize  int32
+	After    uuid.UUID
+	Status   pgtype.Text
+	PageSize int32
 }
 
 func (q *Queries) ListHoldsAfter(ctx context.Context, arg ListHoldsAfterParams) ([]Hold, error) {
-	rows, err := q.db.Query(ctx, listHoldsAfter,
-		arg.After,
-		arg.AccountID,
-		arg.Status,
-		arg.PageSize,
-	)
+	rows, err := q.db.Query(ctx, listHoldsAfter, arg.After, arg.Status, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -197,25 +383,18 @@ const listHoldsBefore = `-- name: ListHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < $1
-   and ($2::uuid is null or account_id = $2)
-   and ($3::text is null or status = $3)
- order by id desc limit $4::int
+   and ($2::text is null or status = $2)
+ order by id desc limit $3::int
 `
 
 type ListHoldsBeforeParams struct {
-	Before    uuid.UUID
-	AccountID *uuid.UUID
-	Status    pgtype.Text
-	PageSize  int32
+	Before   uuid.UUID
+	Status   pgtype.Text
+	PageSize int32
 }
 
 func (q *Queries) ListHoldsBefore(ctx context.Context, arg ListHoldsBeforeParams) ([]Hold, error) {
-	rows, err := q.db.Query(ctx, listHoldsBefore,
-		arg.Before,
-		arg.AccountID,
-		arg.Status,
-		arg.PageSize,
-	)
+	rows, err := q.db.Query(ctx, listHoldsBefore, arg.Before, arg.Status, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -249,20 +428,16 @@ const listTransactionsAfter = `-- name: ListTransactionsAfter :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id > $1
-   and ($2::uuid is null
-        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = $2))
- order by t.id limit $3::int
+ order by t.id limit $2::int
 `
 
 type ListTransactionsAfterParams struct {
-	After     uuid.UUID
-	AccountID *uuid.UUID
-	PageSize  int32
+	After    uuid.UUID
+	PageSize int32
 }
 
-// account_id, when set, keeps only transactions with an entry on that account (entries_account_id_id_idx).
 func (q *Queries) ListTransactionsAfter(ctx context.Context, arg ListTransactionsAfterParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listTransactionsAfter, arg.After, arg.AccountID, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTransactionsAfter, arg.After, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -293,19 +468,16 @@ const listTransactionsBefore = `-- name: ListTransactionsBefore :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id < $1
-   and ($2::uuid is null
-        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = $2))
- order by t.id desc limit $3::int
+ order by t.id desc limit $2::int
 `
 
 type ListTransactionsBeforeParams struct {
-	Before    uuid.UUID
-	AccountID *uuid.UUID
-	PageSize  int32
+	Before   uuid.UUID
+	PageSize int32
 }
 
 func (q *Queries) ListTransactionsBefore(ctx context.Context, arg ListTransactionsBeforeParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listTransactionsBefore, arg.Before, arg.AccountID, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTransactionsBefore, arg.Before, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}

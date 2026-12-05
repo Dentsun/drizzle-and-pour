@@ -236,10 +236,15 @@ func (l *Ledger) ListTransactions(ctx context.Context, req *ledgerv1.ListTransac
 	err = l.readTx(ctx, "list transactions", func(q *db.Queries) error {
 		var rows []db.Transaction
 		var err error
-		if p.newestFirst {
-			rows, err = q.ListTransactionsBefore(ctx, db.ListTransactionsBeforeParams{Before: p.cursor, AccountID: p.account, PageSize: p.size + 1})
-		} else {
-			rows, err = q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: p.cursor, AccountID: p.account, PageSize: p.size + 1})
+		switch {
+		case p.account != nil && p.newestFirst:
+			rows, err = q.ListAccountTransactionsBefore(ctx, db.ListAccountTransactionsBeforeParams{AccountID: *p.account, Before: p.cursor, PageSize: p.size + 1})
+		case p.account != nil:
+			rows, err = q.ListAccountTransactionsAfter(ctx, db.ListAccountTransactionsAfterParams{AccountID: *p.account, After: p.cursor, PageSize: p.size + 1})
+		case p.newestFirst:
+			rows, err = q.ListTransactionsBefore(ctx, db.ListTransactionsBeforeParams{Before: p.cursor, PageSize: p.size + 1})
+		default:
+			rows, err = q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: p.cursor, PageSize: p.size + 1})
 		}
 		if err != nil {
 			return err
@@ -311,10 +316,15 @@ func (l *Ledger) ListHolds(ctx context.Context, req *ledgerv1.ListHoldsRequest) 
 	err = l.readTx(ctx, "list holds", func(q *db.Queries) error {
 		var rows []db.Hold
 		var err error
-		if p.newestFirst {
-			rows, err = q.ListHoldsBefore(ctx, db.ListHoldsBeforeParams{Before: p.cursor, AccountID: p.account, Status: holdStatus, PageSize: p.size + 1})
-		} else {
-			rows, err = q.ListHoldsAfter(ctx, db.ListHoldsAfterParams{After: p.cursor, AccountID: p.account, Status: holdStatus, PageSize: p.size + 1})
+		switch {
+		case p.account != nil && p.newestFirst:
+			rows, err = q.ListAccountHoldsBefore(ctx, db.ListAccountHoldsBeforeParams{AccountID: *p.account, Before: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		case p.account != nil:
+			rows, err = q.ListAccountHoldsAfter(ctx, db.ListAccountHoldsAfterParams{AccountID: *p.account, After: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		case p.newestFirst:
+			rows, err = q.ListHoldsBefore(ctx, db.ListHoldsBeforeParams{Before: p.cursor, Status: holdStatus, PageSize: p.size + 1})
+		default:
+			rows, err = q.ListHoldsAfter(ctx, db.ListHoldsAfterParams{After: p.cursor, Status: holdStatus, PageSize: p.size + 1})
 		}
 		if err != nil {
 			return err
