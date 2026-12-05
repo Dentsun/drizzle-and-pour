@@ -14,14 +14,14 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
 )
 
-// CreateAccount creates a customer account and its balance row. Any other code, including a system code
-// or an unknown prefix, is refused with REASON_INVALID_POSTING: there is no closer Reason, and a typo must
-// never create a phantom system account. The code is the idempotency key (INV-5): a repeat returns the
+// CreateAccount creates a customer account or an agent sub-account and its balance row. Any other code, including
+// a system code, an unknown prefix or a malformed sub-account code, is refused with REASON_INVALID_POSTING: there is
+// no closer Reason, and a typo must never create a phantom system account. The code is the idempotency key (INV-5): a repeat returns the
 // existing account and creates no second balance row.
 func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
-	if !posting.IsCustomerCode(req.GetCode()) {
+	if !posting.IsAccountCode(req.GetCode()) {
 		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
-			"only customer:<id> accounts can be created; system accounts are seeded by the migration")
+			"only customer:<id> and customer:<id>:agent:<agent> accounts can be created (each part non-empty, without ':' or spaces); system accounts are seeded by the migration")
 	}
 	if err := checkText("code", req.GetCode()); err != nil {
 		return nil, err

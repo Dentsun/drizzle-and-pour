@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -40,5 +41,15 @@ func TestFailed_BalanceOverflowIsInvalidPosting(t *testing.T) {
 	err := failed("post transaction", &pgconn.PgError{Code: "22003", Message: "bigint out of range"})
 	if status.Code(err) != codes.InvalidArgument || ReasonOf(err) != ledgerv1.Reason_REASON_INVALID_POSTING {
 		t.Fatalf("got %v (reason %s)", err, ReasonOf(err))
+	}
+}
+
+// A deadlock victim or a serialization failure rolled back cleanly, so a retry with the same key is safe.
+func TestFailed_DeadlockAndSerializationFailureAreAborted(t *testing.T) {
+	for _, sqlstate := range []string{pgDeadlock, pgSerializationFailure} {
+		err := failed("post transaction", fmt.Errorf("commit: %w", &pgconn.PgError{Code: sqlstate, Message: "deadlock detected"}))
+		if status.Code(err) != codes.Aborted || ReasonOf(err) != ledgerv1.Reason_REASON_UNSPECIFIED {
+			t.Errorf("sqlstate %s: got %v (reason %s), want Aborted with no reason", sqlstate, err, ReasonOf(err))
+		}
 	}
 }

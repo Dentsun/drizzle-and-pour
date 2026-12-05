@@ -47,11 +47,12 @@ Trial balance after step 6: debit-normal `treasury_usdc` 107838 = credit-normal 
 
 ## 4. Accounts and posting rules
 
-System accounts are seeded by the migration with fixed IDs; `CreateAccount` accepts only `customer:<id>` codes (a typo can't create a phantom system account).
+System accounts are seeded by the migration with fixed IDs; `CreateAccount` accepts only a customer's main account `customer:<id>` and its agents' sub-accounts `customer:<id>:agent:<agent>`, each part non-empty with no `:` or whitespace (a typo can't create a phantom system account, and no id can pose as another customer's agent).
 
 | Code | Kind | Normal |
 | --- | --- | --- |
 | `customer:<id>` | liability | credit |
+| `customer:<id>:agent:<agent>` | liability | credit |
 | `treasury_usdc`, `deposit_usdc`, `bank_cash`, `ramp_in_transit` | asset | debit |
 | `network_payable`, `suspense` | liability | credit |
 | `interchange_revenue` | revenue | credit |
@@ -71,10 +72,13 @@ The ledger holds a small Go table of which account kinds each transaction type m
 | `suspense_in` | `treasury_usdc` | `suspense` |
 | `settlement` | `network_payable` | `treasury_usdc` |
 | `adjustment` | any account | any account |
+| `agent_allocate` / `agent_return` | `customer:<id>` / `customer:<id>:agent:*` | `customer:<id>:agent:*` / `customer:<id>` (the same `<id>`, ADR 0027) |
 
-**Overdrafts.** Only `clearing` and `ach_return` debit a customer, so no other path can overdraw one. Those two record money already owed (tips, a late clearing, a returned deposit that was spent), so the ledger posts them and publishes `account.overdrawn` rather than refuse. A negative customer cannot open new holds (available is below zero), and a later deposit repays the debt. Authorization itself can never overdraw (INV-4).
+**Overdrafts.** Only `clearing` and `ach_return` debit a customer without a funds check, so no other path can overdraw one. Those two record money already owed (tips, a late clearing, a returned deposit that was spent), so the ledger posts them and publishes `account.overdrawn` rather than refuse. A negative customer cannot open new holds (available is below zero), and a later deposit repays the debt. Authorization itself can never overdraw (INV-4).
 
 **Corrections (ADR 0020).** INV-3 says a mistake is fixed by a new transaction. `adjustment` is the operator's tool for that: balanced entries over any accounts, with `reference.reason` and `reference.authorized_by` required and non-empty, and an optional `reverses` naming the transaction it corrects (nothing checks that it mirrors it). It may debit a customer only within that customer's available funds (the same conditional update as a hold), so it is not a third way to overdraw. Reducing how often it happens (tip buffer, hold lifetimes, an ACH funds delay) belongs to `policy` and `accounts-api`.
+
+**Agent postings (ADR 0027).** `agent_allocate` and `agent_return` debit a customer-side account, so they are funds-checked the same way as an `adjustment`, and are refused unless every account belongs to one customer.
 
 ## 5. Holds
 
