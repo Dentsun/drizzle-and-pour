@@ -4,6 +4,7 @@ run:
   # Integration tests are real code: lint them too. The softhsm tag needs cgo and runs in the Linux container (make test-int).
   build-tags:
     - integration
+    - e2e
 
 linters:
   default: none

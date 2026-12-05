@@ -127,9 +127,9 @@ dev <- docs/m2-2a-acquirer-contract    (independent, contract only)
 
 ### 2.9 `network-sim` core and test funding ([ADR 0033](adr/0033-network-sim-owns-a-database-and-holds-synthetic-card-numbers.md), [ADR 0032](adr/0032-agent-hooks-and-test-funding-in-m2.md))
 
-- Create: `sims/network-sim` (`cmd`, migrations: lifecycle sequence, authorizations, idempotency replies, business date, merchants), its Compose database and role; the ISO 8583 client; the control API (`/v1/authorizations`, `/v1/reversals`, `/v1/scenarios/{name}`, `/v1/faults`); the named scenarios only: approved tap, decline matrix, duplicate request, race for the last funds, reversal with a forced timeout; `test/` helper that funds accounts through the ledger's `adjustment` posting.
+- Create: `sims/network-sim` (`cmd`, migrations: lifecycle and STAN sequences, authorizations, reversals, idempotency replies, merchants; the business date arrives with day close in M3 and the payment tokens with task 2.11, which are their first users), its Compose database and role; the ISO 8583 client; the control API on port 8091, ADR 0048 (`/v1/authorizations`, `/v1/reversals`, `/v1/scenarios/{name}`, `/v1/faults`); the named scenarios only: approved tap, decline matrix, duplicate request, race for the last funds, reversal with a forced timeout; `test/` helper that funds accounts through the ledger's `adjustment` posting.
 - Tests: `TestNetworkSim_AssignsUniqueLifecycleIDs`; `TestNetworkSim_RestartKeepsSequence` (the crash-safety test); each scenario as an end-to-end test over the real stack: approved tap shows posted $100.00, held $4.50, available $95.50; decline matrix returns the right codes in order; three identical requests give one hold; twenty $5 taps give one approval; a reversal released once, repeated once more, then a timeout reversal leaves no hold.
-- Check: `make test-e2e` prints each scenario's replies.
+- Check: `make test-e2e` (Compose Postgres, Kafka and Connect, then the five services as host processes) prints each scenario's replies. The simulator tests (`go test -tags integration ./sims/...`) cover the sequences, restarts, retransmissions, DE90, timeouts and the 20-way race against a fake issuer.
 - Explain: "the simulator plays the network; the system under test never knows it is a simulation".
 
 ### 2.10 One trace and the load test

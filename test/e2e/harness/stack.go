@@ -1,0 +1,289 @@
+// Package harness starts the Drizzle services as host processes for the end-to-end tests (ADR 0048). The tests need
+// `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka and Kafka Connect are the only containers.
+// Each service is built from source into a temporary directory and started with the same environment variables a
+// deployment would set, so what runs is what ships. Nothing here is imported by a service.
+package harness
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/test/fund"
+)
+
+// ErrInfraDown means Postgres, Kafka or Kafka Connect is not reachable: the Compose stack is not up.
+var ErrInfraDown = errors.New("harness: the Compose stack is not running (make up, make migrate, make connectors)")
+
+// Host ports of the services. They are the defaults of each service's own configuration.
+const (
+	ledgerAddr     = "127.0.0.1:9101"
+	ledgerMetrics  = "127.0.0.1:9102"
+	policyAddr     = "127.0.0.1:9111"
+	accountsAddr   = "127.0.0.1:8090"
+	cardAuthAddr   = "127.0.0.1:8583"
+	networkSimAddr = "127.0.0.1:8091"
+)
+
+// Stack is the running services and clients for the ones a test talks to.
+type Stack struct {
+	AccountsURL   string
+	NetworkSimURL string
+	PANKey        []byte
+	Ledger        ledgerv1.LedgerServiceClient
+	Policy        policyv1.PolicyServiceClient
+	Funder        fund.Funder
+
+	procs []*proc
+	conns []*grpc.ClientConn
+	dir   string
+}
+
+type proc struct {
+	name string
+	cmd  *exec.Cmd
+	log  string
+	done chan struct{}
+}
+
+// Start builds and starts ledger, policy, accounts-api, card-auth and network-sim, in that order, and waits for each
+// to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack is missing.
+func Start(ctx context.Context) (*Stack, error) {
+	if err := checkInfra(); err != nil {
+		return nil, err
+	}
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr} {
+		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("harness: %s is already in use: stop the process that holds it before running the end-to-end tests", a)
+		}
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "drizzle-e2e-")
+	if err != nil {
+		return nil, err
+	}
+	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
+	panKey, jwtKey := randomHex(32), randomHex(32)
+	s := &Stack{
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, PANKey: []byte(panKey), dir: dir,
+	}
+	services := []struct {
+		name, pkg, wait string
+		env             []string
+	}{
+		{"ledger", "./services/ledger/cmd/ledger", ledgerAddr, []string{"DRIZZLE_LEDGER_ADDR=" + ledgerAddr, "DRIZZLE_LEDGER_METRICS_ADDR=" + ledgerMetrics}},
+		{"policy", "./services/policy/cmd/policy", policyAddr, []string{"DRIZZLE_POLICY_ADDR=" + policyAddr}},
+		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
+			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
+		}},
+		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{
+			"DRIZZLE_CARD_AUTH_ADDR=" + cardAuthAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
+		}},
+		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
+			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
+		}},
+	}
+	for _, svc := range services {
+		bin := filepath.Join(dir, svc.name)
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		build := exec.CommandContext(ctx, "go", "build", "-o", bin, svc.pkg) //nolint:gosec // a package path from the table above
+		build.Dir = root
+		if out, err := build.CombinedOutput(); err != nil {
+			s.Stop()
+			return nil, fmt.Errorf("harness: go build %s: %w\n%s", svc.pkg, err, out)
+		}
+		p, err := startProc(svc.name, bin, root, filepath.Join(dir, svc.name+".log"), svc.env)
+		if err != nil {
+			s.Stop()
+			return nil, err
+		}
+		s.procs = append(s.procs, p)
+		if err := waitListening(ctx, p, svc.wait, 90*time.Second); err != nil {
+			s.Dump(os.Stderr)
+			s.Stop()
+			return nil, err
+		}
+	}
+	if err := s.dialClients(); err != nil {
+		s.Stop()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Stack) dialClients() error {
+	for _, c := range []struct {
+		target string
+		set    func(*grpc.ClientConn)
+	}{
+		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
+		{policyAddr, func(c *grpc.ClientConn) { s.Policy = policyv1.NewPolicyServiceClient(c) }},
+	} {
+		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			return err
+		}
+		s.conns = append(s.conns, conn)
+		c.set(conn)
+	}
+	s.Funder = fund.Funder{Ledger: s.Ledger, Clock: clock.System()}
+	return nil
+}
+
+// Stop ends every process, last started first, and closes the clients.
+func (s *Stack) Stop() {
+	for _, c := range s.conns {
+		_ = c.Close()
+	}
+	for i := len(s.procs) - 1; i >= 0; i-- {
+		s.procs[i].stop()
+	}
+	_ = os.RemoveAll(s.dir)
+}
+
+// Dump prints the last lines of every service's log, for a failing test.
+func (s *Stack) Dump(w io.Writer) {
+	for _, p := range s.procs {
+		_, _ = fmt.Fprintf(w, "---- %s (last lines of %s)\n", p.name, p.log)
+		for _, line := range tail(p.log, 25) {
+			_, _ = fmt.Fprintln(w, line)
+		}
+	}
+}
+
+func startProc(name, bin, dir, logPath string, env []string) (*proc, error) {
+	logFile, err := os.Create(logPath) //nolint:gosec // a path under the run's own temporary directory
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bin) //nolint:gosec // the binary this harness just built
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return nil, fmt.Errorf("harness: start %s: %w", name, err)
+	}
+	p := &proc{name: name, cmd: cmd, log: logPath, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		_ = logFile.Close()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+// stop asks for a clean exit and kills the process when it does not come (Windows cannot signal a process).
+func (p *proc) stop() {
+	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	select {
+	case <-p.done:
+	case <-time.After(15 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
+func waitListening(ctx context.Context, p *proc, addr string, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		select {
+		case <-p.done:
+			return fmt.Errorf("harness: %s exited before it listened on %s (see its log %s)", p.name, addr, p.log)
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if c, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+			_ = c.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("harness: %s did not listen on %s within %s (see its log %s)", p.name, addr, within, p.log)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func checkInfra() error {
+	host := envOr("DRIZZLE_PG_HOST", "localhost")
+	for _, t := range []struct{ host, port string }{
+		{host, envOr("DRIZZLE_PG_PORT", "5432")},
+		{"localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")},
+		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
+	} {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInfraDown, err)
+		}
+		_ = c.Close()
+	}
+	return nil
+}
+
+func repoRoot() (string, error) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", errors.New("harness: cannot locate the source tree")
+	}
+	return filepath.Abs(filepath.Join(filepath.Dir(file), "..", "..", ".."))
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// tail returns the last n lines of a file; a missing file has none.
+func tail(path string, n int) []string {
+	f, err := os.Open(path) //nolint:gosec // a log this harness created
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var lines []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		lines = append(lines, strings.TrimRight(sc.Text(), "\r"))
+		if len(lines) > n {
+			lines = lines[1:]
+		}
+	}
+	return lines
+}
