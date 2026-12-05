@@ -87,3 +87,38 @@ func (q *Queries) GetBalanceByID(ctx context.Context, id uuid.UUID) (GetBalanceB
 	)
 	return i, err
 }
+
+const lockBalances = `-- name: LockBalances :many
+select account_id, posted_minor, held_minor from balances
+ where account_id = any($1::uuid[])
+ order by account_id
+ for no key update
+`
+
+type LockBalancesRow struct {
+	AccountID   uuid.UUID
+	PostedMinor int64
+	HeldMinor   int64
+}
+
+// Locks the rows in ascending account ID, the order applyBalances updates them in, so a caller that needs to read a
+// balance before posting can do so without breaking the lock order.
+func (q *Queries) LockBalances(ctx context.Context, accountIds []uuid.UUID) ([]LockBalancesRow, error) {
+	rows, err := q.db.Query(ctx, lockBalances, accountIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockBalancesRow
+	for rows.Next() {
+		var i LockBalancesRow
+		if err := rows.Scan(&i.AccountID, &i.PostedMinor, &i.HeldMinor); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -109,6 +109,7 @@ message Transaction {
   // YYYY-MM-DD, from the caller.
   string business_date = 4;
   repeated Entry entries = 5;
+  // The cause. Keys starting "ledger_" are the ledger's own (a capture's match kind and overdrawn flag, ADR 0021).
   google.protobuf.Struct reference = 6;
   string reverses = 7;
   google.protobuf.Timestamp created_at = 8;
@@ -145,6 +146,7 @@ message PostTransactionRequest {
   // Must balance.
   repeated Entry entries = 4;
   // The cause: lifecycle_id, clearing_record_id, tx_hash and so on.
+  // Keys starting "ledger_" are reserved and refused (ADR 0021).
   google.protobuf.Struct reference = 5;
   // Adjustment only: the transaction being corrected.
   string reverses = 6;

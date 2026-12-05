@@ -12,6 +12,47 @@ import (
 	"github.com/google/uuid"
 )
 
+const captureActiveHold = `-- name: CaptureActiveHold :one
+update holds
+   set captured_minor = captured_minor + $1::bigint,
+       held_minor = held_minor - $2::bigint,
+       status = case when $3::boolean then 'captured' else status end,
+       updated_at = now()
+ where id = $4 and status = 'active'
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+`
+
+type CaptureActiveHoldParams struct {
+	AmountMinor  int64
+	ReleaseMinor int64
+	Final        bool
+	ID           uuid.UUID
+}
+
+// INV-6: a capture changes only an active hold. release_minor is computed from the locked row, so held_minor stays >= 0.
+func (q *Queries) CaptureActiveHold(ctx context.Context, arg CaptureActiveHoldParams) (Hold, error) {
+	row := q.db.QueryRow(ctx, captureActiveHold,
+		arg.AmountMinor,
+		arg.ReleaseMinor,
+		arg.Final,
+		arg.ID,
+	)
+	var i Hold
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.LifecycleID,
+		&i.AuthorizedMinor,
+		&i.CapturedMinor,
+		&i.HeldMinor,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const decreaseHold = `-- name: DecreaseHold :one
 update holds
    set authorized_minor = authorized_minor - $1::bigint, held_minor = held_minor - $1::bigint, updated_at = now()
@@ -26,6 +67,32 @@ type DecreaseHoldParams struct {
 
 func (q *Queries) DecreaseHold(ctx context.Context, arg DecreaseHoldParams) (Hold, error) {
 	row := q.db.QueryRow(ctx, decreaseHold, arg.AmountMinor, arg.ID)
+	var i Hold
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.LifecycleID,
+		&i.AuthorizedMinor,
+		&i.CapturedMinor,
+		&i.HeldMinor,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const expireActiveHold = `-- name: ExpireActiveHold :one
+update holds
+   set status = 'expired', held_minor = 0, updated_at = now()
+ where id = $1 and status = 'active'
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+`
+
+// INV-6: a hold leaves active exactly once; the guard makes a second final transition touch nothing.
+func (q *Queries) ExpireActiveHold(ctx context.Context, id uuid.UUID) (Hold, error) {
+	row := q.db.QueryRow(ctx, expireActiveHold, id)
 	var i Hold
 	err := row.Scan(
 		&i.ID,
@@ -192,6 +259,71 @@ type InsertTombstoneHoldParams struct {
 // A release that arrived before its authorization. expires_at is database time with no meaning: the row is never active.
 func (q *Queries) InsertTombstoneHold(ctx context.Context, arg InsertTombstoneHoldParams) (Hold, error) {
 	row := q.db.QueryRow(ctx, insertTombstoneHold, arg.AccountID, arg.LifecycleID)
+	var i Hold
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.LifecycleID,
+		&i.AuthorizedMinor,
+		&i.CapturedMinor,
+		&i.HeldMinor,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const listExpirableHoldIDs = `-- name: ListExpirableHoldIDs :many
+select id from holds
+ where status = 'active' and expires_at <= $1 and id > $2
+ order by id
+ limit $3::int
+`
+
+type ListExpirableHoldIDsParams struct {
+	AsOf     time.Time
+	After    uuid.UUID
+	PageSize int32
+}
+
+// One page of active holds past as_of, by ID. Paging by ID (not re-reading from the start) means a hold that
+// stays active, for whatever reason, cannot make the caller's loop run forever.
+func (q *Queries) ListExpirableHoldIDs(ctx context.Context, arg ListExpirableHoldIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listExpirableHoldIDs, arg.AsOf, arg.After, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockExpirableHold = `-- name: LockExpirableHold :one
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds where id = $1 and status = 'active' and expires_at <= $2 for no key update
+`
+
+type LockExpirableHoldParams struct {
+	ID   uuid.UUID
+	AsOf time.Time
+}
+
+// Locks the hold and re-checks, in one statement, that it is still active and past as_of: a capture or release
+// that committed first leaves no row.
+func (q *Queries) LockExpirableHold(ctx context.Context, arg LockExpirableHoldParams) (Hold, error) {
+	row := q.db.QueryRow(ctx, lockExpirableHold, arg.ID, arg.AsOf)
 	var i Hold
 	err := row.Scan(
 		&i.ID,

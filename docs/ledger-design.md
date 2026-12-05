@@ -99,7 +99,7 @@ States: one `active` state, three final states (`captured`, `reversed`, `expired
 | INV-2 | Balances change in the same transaction as entries; `TrialBalance` and the minute job compare entries and balances in one snapshot | property "books balance" and "replay"; `TestTrialBalanceZeroAfterScenario` | Balance rows drifting from entries |
 | INV-3 | The service role has only `SELECT, INSERT` on `transactions`, `entries`, `hold_events`, `accounts` | `TestAppendOnly_UpdateDeleteRefused` (connects as the service role, never the owner) | Rewriting history |
 | INV-4 | `PlaceHold` and `IncrementHold` are one `UPDATE balances ... WHERE posted - held >= $amount`; zero rows rolls back everything, including the new hold row | `TestPlaceHold_InsufficientFunds`; `TestPlaceHold_ConcurrentCannotOverspend`; property "no overspend" | Two taps spending one dollar |
-| INV-5 | Unique `idempotency_key` on `transactions` and `hold_events`; the insert comes first, a conflict reads the stored result | duplicate-request and concurrent-request test per mutating RPC; property "idempotent" | A retry posting twice |
+| INV-5 | Unique `idempotency_key` on `transactions` and `hold_events`; the insert comes first, a conflict reads the stored result (`CaptureHold` is the exception: it locks the hold, then the balance rows in ascending ID, then inserts, because its `overdrawn` flag must be stored in the insert-only transaction row) | duplicate-request and concurrent-request test per mutating RPC; property "idempotent" | A retry posting twice |
 | INV-6 | Status `CHECK`; every transition is `WHERE status = 'active'`; a capture and its clearing transaction commit together under one unique key | `TestHold_FinalStateIsFinal`; `TestCaptureHold_PostsExactlyOnce`; property "hold state machine" | A hold captured twice or revived |
 
 The **replay check** rebuilds `posted_minor` from `entries` (signed by normal side) and `held_minor` from the active holds, and compares with `balances`. It runs as a property test and as a job every minute that exports `ledger_invariant_ok`.
@@ -108,7 +108,7 @@ The **replay check** rebuilds `posted_minor` from `entries` (signed by normal si
 
 - Writes run at **`READ COMMITTED`**; races are closed inside the statements (conditional updates, unique keys).
 - **One lock order: holds before balances, ascending ID inside each.** Every operation follows it, so a deadlock cycle cannot form. `ExpireHolds` handles one hold per transaction to keep it.
-- **Duplicates serialize on the unique index:** the second request waits for the first, then reads its result. If the first rolls back, the second proceeds on its own.
+- **Duplicates serialize on the unique index:** the second request waits for the first, then reads its result. If the first rolls back, the second proceeds on its own. For `CaptureHold` they queue on the hold row, or on the first balance row for a force post, and then meet the index (ADR 0021).
 - `TrialBalance` and the replay use `REPEATABLE READ, READ ONLY` for a consistent snapshot.
 - `network_payable` and `interchange_revenue` are written by every clearing, so those rows serialize clearing. Fine for a sequential day close, and holds touch only the customer row.
 - `created_at` is database time for audit only; business dates and expiry cut-offs come from callers.
@@ -134,7 +134,7 @@ create table balances (
 create table transactions (
   id uuid primary key default uuidv7(), idempotency_key text not null unique,
   type text not null, business_date date not null,    -- business_date comes from the caller
-  reference jsonb not null,                           -- the cause: lifecycle_id, clearing_record_id, tx_hash ...
+  reference jsonb not null,                           -- the cause: lifecycle_id, clearing_record_id, tx_hash ...; keys starting ledger_ are the ledger's own (ADR 0021)
   reverses uuid unique references transactions(id),   -- reserved; reversal logic is deferred
   created_at timestamptz not null default now()
 );

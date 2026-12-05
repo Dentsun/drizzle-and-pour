@@ -99,16 +99,16 @@ go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Dup
 - Known gap: `-0.0` in `reference` replays as `0.0`: `jsonb` numbers have no negative zero. The values are equal, the bytes differ.
 - Repeated call (INV-5): see Idempotency above. A repeat of a valid request returns the stored result; a repeat whose body fails validation gets that validation error, because the request is checked before the key is looked up.
 - Overspend by authorization (INV-4): `PlaceHold` and `IncrementHold` refuse with `INSUFFICIENT_FUNDS` and write nothing; see Holds below.
-- Hold in the wrong state (INV-6): `HOLD_NOT_ACTIVE`; reversed lifecycle or increment: `LIFECYCLE_REVERSED`; no hold: `HOLD_NOT_FOUND`. Capture and expiry (the other two final states) are not built yet (step 1.3b).
-- Deadlocks between holds: every hold operation locks the hold row first and the balance row last, and touches one hold per call. The only waits left are on a unique index or a hold row, and nothing that waits holds a balance row.
+- Hold in the wrong state (INV-6): `HOLD_NOT_ACTIVE`; reversed lifecycle or increment: `LIFECYCLE_REVERSED`; no hold: `HOLD_NOT_FOUND`. A capture never fails on hold state: it posts and says `late` (see Capture and expiry below).
+- Deadlocks between holds: every hold operation locks the hold row first and the balance row last, and touches one hold per call. Place, increment, release and expiry wait only on a unique index or a hold row, and nothing that waits holds a balance row. `CaptureHold` is the exception: it holds the customer's and the system accounts' balance rows (locked in ascending ID, the order every posting uses) while it inserts into the `transactions` and `hold_events` key indexes, so a key shared with another call that touches the same customer can deadlock (below).
 
 ## Holds
 
 A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the two voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, and a void with no hold writes nothing); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
 
-A hold is `active` or has ended `reversed` (a full release, or a tombstone left by a release that arrived first); capture and expiry add `captured` and `expired` in step 1.3b. A hold starts active, or reversed when it is a tombstone, and only an active hold changes: every transition says `where status = 'active'` (INV-6).
+A hold is `active` or has ended in one of three final states: `reversed` (a full release, or a tombstone left by a release that arrived first), `captured` (a final capture) or `expired` (`ExpireHolds`). A hold starts active, or reversed when it is a tombstone; only an active hold changes, and every transition says `where status = 'active'` under the hold's row lock (INV-6). Active goes to a final state exactly once; a final hold never changes again, whatever calls follow.
 
-A partial release and a void of one increment lower `authorized_minor` and `held_minor` together. A full release leaves `authorized_minor` as it was and sets `held_minor` to 0 (step 1.3b's capture arithmetic relies on this).
+A partial release and a void of one increment lower `authorized_minor` and `held_minor` together. A full release leaves `authorized_minor` as it was and sets `held_minor` to 0.
 
 | Call | Key | Effect |
 | --- | --- | --- |
@@ -126,21 +126,56 @@ How the calls stay correct:
 - **Void of an increment that was applied, on a hold that has since ended,** is `HOLD_NOT_ACTIVE`, like any other release. A void of an increment that never landed succeeds on any hold, active or not.
 - **Text limits:** `idempotency_key`, `lifecycle_id`, `increment_key` and account codes are at most 256 bytes and may not contain a NUL byte; otherwise `INVALID_ARGUMENT` with `INVALID_POSTING`. This applies to `PostTransaction`, `CreateAccount` and `GetBalance` too.
 
-Shortcuts:
+## Capture and expiry
+
+`CaptureHold` and `ExpireHolds` are the other two ways a hold ends (INV-6). Both run in one `READ COMMITTED` database transaction per call (`ExpireHolds`: per hold), take the hold row first and the balance rows second, and write the hold's `hold_events` row with the transaction.
+
+### CaptureHold
+
+The caller sends the clearing record's ID as the key (`clr:<file_id>:<seq>`), the lifecycle, the **customer account**, the amount, the interchange (0 to the amount) and `final`. The ledger builds and posts the purchase `clearing` transaction itself, under the request key: debit the customer `amount`; credit `network_payable` `amount - interchange`; credit `interchange_revenue` `interchange` (an entry that would be 0 is left out). The customer debit is not funds-checked: a clearing records money already owed, so a tip above the hold, or a clearing after the hold was released, is posted.
+
+| Hold for the lifecycle | `final` | Posted | Hold afterwards | Released from the hold and `held_minor` | `match_kind` |
+| --- | --- | --- | --- | --- | --- |
+| active | yes | yes | `captured`, `captured_minor += amount` | all that is still held | `matched` |
+| active | no | yes | stays active, `captured_minor += amount` | `min(amount, held)`, never below zero | `matched` |
+| `expired` or `reversed` (a tombstone too) | any | yes | unchanged | nothing | `late` |
+| `captured` | any | yes | unchanged (an over-capture is posted, not recorded on the hold) | nothing | `late` |
+| none | any | yes, to the request's account | no row is created | nothing | `force_post` |
+
+- **The money goes to the request's `account_id`**, never to `hold.account_id`: a tombstone's account is the borrowed `suspense` account. When a real hold exists, the request's account must be the hold's, else `INVALID_ARGUMENT` with `INVALID_POSTING` (the closest Reason) and nothing is written. The account must be a customer account, else `INVALID_POSTING`.
+- **Overdrawn.** `overdrawn` in the response is true when the customer's `posted - held` is below zero after this capture (the `account.overdrawn` event comes with the outbox, step 1.4). It counts holds still active on the account, so it can be true while `posted` is positive.
+- **A `capture` event** (key = the request key, amount = the amount posted) is written whenever the hold was active, because then the hold changes. Late and force-posted clearings change no hold and write no event.
+- **Exactly once.** The clearing transaction and the hold change commit together, and the transaction's unique `idempotency_key` is the arbiter. A repeat returns the stored transaction, the stored `match_kind` and `overdrawn`, and the hold as it is now (a hold that was captured can only look the same; an active one may have been expired since).
+- **Reserved reference keys.** The ledger stores what it decided in the clearing's `reference`: `lifecycle_id`, `ledger_match_kind` (`matched`, `late`, `force_post`) and `ledger_overdrawn` (bool). A replay reads them back instead of recomputing, which would turn a repeat of a final capture into `late`. `PostTransaction` refuses any reference key starting with `ledger_`, so a stored value is always the ledger's own. A repeated key whose stored row is not this lifecycle's capture (another type, no `ledger_match_kind`, another lifecycle) is refused with `ALREADY_EXISTS` and `INVALID_POSTING`, as is a key already used by another hold event.
+- **Claim order.** `PostTransaction` claims its key before touching a balance. A capture cannot: `overdrawn` depends on the customer's balance, `transactions` rows are insert-only, and the customer row sorts after `network_payable` and `interchange_revenue`. So a capture locks the hold, then the balance rows it will touch in ascending ID (`select ... for no key update`), reads the customer's balance, and only then inserts the transaction. Two captures of one key meet on the hold row, or on the first balance row, so neither holds a lock the other's key insert waits behind. A failing first request has claimed nothing, so its key stays free.
+- **Overflow.** `captured_minor` or a balance leaving the int64 range is `INVALID_POSTING`, and nothing is written.
+
+Shortcut: two requests can deadlock here when a `CaptureHold` shares a key string with another call that touches the same customer: a `PostTransaction` posting the same accounts, or a place, increment or release on another hold of that customer (the capture waits on the key while holding the customer's balance row, the other call waits on that balance row); Postgres aborts one with `Internal` (reasoned, not tested; `TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock` does test that a capture and a refund on one customer cannot deadlock, which fails if the capture locks balances in descending ID order). Callers use the `clr:` namespace for both purchases and refunds but each record is only ever one of them; upgrade: map `40P01` to `ABORTED` so callers can retry.
+
+### ExpireHolds
+
+`as_of` is required (`INVALID_POSTING` when missing or the zero timestamp). It is the caller's clock reading: the ledger never reads the wall clock for expiry. Candidates are active holds with `expires_at <= as_of`, read 500 at a time by ID (the partial index on `expires_at`); the call loops page after page until none are left. Each hold is expired in its own transaction: lock the hold with the check `status = 'active' and expires_at <= as_of` in the same statement, claim `hold_events` key `expire:<as_of UTC date>:<hold id>` with an `expire` event, set `expired`, release the held amount from the hold and from `balances`. A hold that was captured, released or expired meanwhile is skipped. The response lists the holds this call expired, so a repeat with the same `as_of` returns none; the list is not capped. A hold that fails is skipped, the rest are still expired, and after the last page the call returns `Internal` naming the first failure and how many holds failed; the caller retries. Shortcut: a very large backlog makes a large response, and gRPC's default 4 MB limit fails the call on the client somewhere past about 25,000 expired holds, after they are committed (a repeat returns an empty list), so the day close must not depend on the returned list; upgrade: return a count.
+
+### Racing a capture against an expiry
+
+Both lock the hold row first; the second one waits and then sees the first one's result. If the capture wins, the hold is `captured` and the expiry skips it. If the expiry wins, the hold is `expired` and the capture posts as `late` and leaves the hold alone. Either way the clearing posts once and `held_minor` equals the sum of the active holds (`TestCaptureHold_RacingExpire`).
+
+Shortcuts (holds):
 
 - A second void of the same increment under a different release key is not recognised: the caller derives the release key from the increment key, but if it did not, base-authorization money the network still treats as approved would be freed (place 2000, increment 300, void under key A then key B: held ends 1700). The clamp keeps holds and balances consistent. Upgrade: store a voided-increment marker on the hold (needs a schema decision).
 - A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
 - `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
 
-The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the replay property in step 1.5 reuses it.
+The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the replay property in step 1.5 reuses it.
 
-## Built so far (M1 steps 1.1, 1.2 and 1.3a)
+## Built so far (M1 steps 1.1, 1.2, 1.3a and 1.3b)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
 - `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance` (`as_of` returns `Unimplemented`).
 - Idempotent `CreateAccount` and `PostTransaction`: a repeat returns the stored result.
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
-- Every other RPC (`CaptureHold`, `ExpireHolds`, `ListHolds`, `ListTransactions`, `TrialBalance`, `GetBalance` with `as_of`) returns `Unimplemented`.
+- `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
+- Every other RPC (`ListHolds`, `ListTransactions`, `TrialBalance`, `GetBalance` with `as_of`) returns `Unimplemented`.
 
 ## Layout
 
