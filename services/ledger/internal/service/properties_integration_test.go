@@ -746,7 +746,7 @@ func TestProperty_VoidsReleaseOnlyTheIncrementsTheyName(t *testing.T) {
 					voided[o.i] = true
 					c.add("void")
 					for r := range voidedBy[o.i] {
-						if r != o.r {
+						if landed[o.i] && r != o.r { // a tombstone's second void released nothing before ADR 0037 either
 							c.add("second void")
 							break
 						}

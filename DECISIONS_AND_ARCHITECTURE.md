@@ -233,7 +233,6 @@ Made in the M2 design interview. Nothing is built yet. "Owner" rows were chosen 
 - Hosted demo: open sign-up or one shared account that resets nightly? Demo domain? Start date and hours per week.
 - Whether the architecture notes should move from the old service name `settlement` to `pour`.
 - A deposit that is not a whole number of cents needs a rounding rule in `treasury` (the spec is silent).
-- Double void of an increment under two different keys can free base-authorization money: fixed in M2 task 2.1b (ADR 0037).
 - Prometheus does not yet scrape the ledger's invariant job on `:9102` and there is no alert.
 - Outbox rows from the ledger leave `traceparent` empty; M2 services must set it for the trace to cross Kafka.
 
@@ -270,3 +269,4 @@ Found during the 2026-12-04 review; none is a code bug.
 | 2026-12-04 | File created from the ADRs (0001 to 0026), the private spec, the M0 and M1 results and the M2 design interview. |
 | 2026-12-04 | M2 decisions confirmed; ADRs 0027 to 0034 written; ADRs 0021 to 0023 accepted; section 4b statuses updated. |
 | 2026-12-04 | Sprint decisions (pickforme, confirmed): ADRs 0035 and 0036; 0037 planned for task 2.1b; M2 plan amended. |
+| 2026-12-05 | Task 2.1b: ADR 0037 accepted; hold_events.voids_key and a partial unique index make the ledger void each increment once. |

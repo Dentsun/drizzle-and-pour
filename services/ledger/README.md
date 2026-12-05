@@ -258,7 +258,7 @@ Both are funds-checked like an `adjustment` (the debited account's `posted - hel
 - One void per increment: migration `db/migrations/00002_one_void_per_increment.sql` adds `hold_events.voids_key` and a unique index on `(hold_id, voids_key)`, so voiding an increment twice under two release keys releases its money once (ADR 0037).
 - Five events through the outbox, written in the same transaction as the change.
 - `TrialBalance`, `GetBalance(as_of)` and keyset-paged `ListTransactions` and `ListHolds`.
-- `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the five property tests.
+- `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the seven property tests.
 
 ## Layout
 
