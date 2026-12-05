@@ -251,6 +251,70 @@ func TestAcquirerContract_PaymentTokenCallDocumentsRateLimit(t *testing.T) {
 	}
 }
 
+func words(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+
+func requireText(t *testing.T, where, text string, phrases ...string) {
+	t.Helper()
+	got := words(text)
+	for _, p := range phrases {
+		if !strings.Contains(got, strings.ToLower(p)) {
+			t.Errorf("%s must say %q", where, p)
+		}
+	}
+}
+
+func TestAcquirerContract_IdempotencyScopeStorageAndInFlightRules(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	rules := []string{
+		"one merchant and one operation",
+		"allowance.merchant_id",
+		"only 2xx replies are stored",
+		"never stored",
+		"waits for the first request",
+	}
+	requireText(t, "info.description", doc.Info.Description, rules...)
+	requireText(t, "Idempotency-Key parameter", doc.Components.Parameters["IdempotencyKey"].Value.Description, rules...)
+	requireText(t, "AcquirerUnavailable", *doc.Components.Responses["AcquirerUnavailable"].Value.Description, "not stored")
+	for _, v := range doc.Components.Schemas["Error"].Value.Properties["error"].Value.Enum {
+		if v == "request_in_progress" {
+			t.Error("a duplicate in flight waits for the first reply; it has no error code")
+		}
+	}
+}
+
+func TestAcquirerContract_TokenIsKeptOnlyAsHashAndInItsStoredReply(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	op := postOperations(t, doc)["/v1/acquirer/payment_tokens"]
+	requireText(t, "payment_tokens description", op.Description,
+		"only a hash of the token",
+		"deleted together with its key",
+		"even after the token is spent",
+		"returns the same token")
+	if strings.Contains(words(op.Description), "stored only as a hash") {
+		t.Error("the stored reply holds the token in the clear, so it is not stored only as a hash")
+	}
+	bounds := doc.Components.Schemas["TokenBounds"].Value
+	requireText(t, "TokenBounds", bounds.Description, "`allowance`")
+	requireText(t, "expires_at", bounds.Properties["expires_at"].Value.Description,
+		"not in the future", "more than five minutes ahead", "400 invalid_request", "no clamping")
+}
+
+func TestAcquirerContract_UnapprovedAuthorizationsHaveDefinedStates(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	ops := postOperations(t, doc)
+	requireText(t, "reversals", ops["/v1/acquirer/reversals"].Description,
+		"declined or timed-out", "succeeds with response code `00`", "0410", "503")
+	for _, path := range []string{"/v1/acquirer/captures", "/v1/acquirer/refunds"} {
+		requireText(t, path, ops[path].Description, "declined or timed-out", "`409 invalid_state`", "that day's clearing file")
+	}
+	requireText(t, "AcquirerUnavailable", *doc.Components.Responses["AcquirerUnavailable"].Value.Description, "0400", "safe")
+}
+
+func TestAcquirerContract_ResponseCodeListIncludesExpiredAndIsOnlyExamples(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	requireText(t, "info.description", doc.Info.Description, "`54` expired", "for example")
+}
+
 func walkProperties(doc *openapi3.T, visit func(schema, name string, p *openapi3.Schema)) {
 	for sname, s := range doc.Components.Schemas {
 		var walk func(path string, schema *openapi3.Schema)
