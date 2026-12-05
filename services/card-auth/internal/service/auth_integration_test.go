@@ -22,6 +22,7 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/cardauthtest"
 )
@@ -662,5 +663,22 @@ func TestAuth_NeverExposesPAN(t *testing.T) {
 	}
 	if attrs["mti"] != "0100" || attrs["stan"] != stanOf(1) || attrs["lifecycle_id"] != lc(1) || attrs["response_code"] != "00" {
 		t.Errorf("root span attributes: %v", attrs)
+	}
+}
+
+func TestAuth_Duplicate_And_Concurrent_SameRequest(t *testing.T) {
+	e := newEnv(t, 1_000_000, roomyOptions())
+	e.policy.SetDelay(10 * time.Millisecond) // keeps the copies overlapping
+	p := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}
+	call := e.oneShot(p.msg)
+
+	idempotencytest.Concurrent(t, 8, call)
+	idempotencytest.Duplicate(t, call)
+
+	if got := len(e.ledger.PlaceHolds()); got != 1 {
+		t.Errorf("%d PlaceHold calls for ten copies of one message, want 1", got)
+	}
+	if got := len(e.outbox("card.authorized")); got != 1 || e.ledger.Funds() != 1_000_000-450 || e.rowCount() != 1 {
+		t.Errorf("%d events, funds %d, %d rows: the message took effect more than once", got, e.ledger.Funds(), e.rowCount())
 	}
 }

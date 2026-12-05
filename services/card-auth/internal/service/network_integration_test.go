@@ -10,6 +10,7 @@ import (
 
 	moov "github.com/moov-io/iso8583"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 )
 
@@ -50,8 +51,21 @@ func TestNetworkMessage_UnknownDE70_Code30(t *testing.T) {
 func TestServer_HandlerPanic_ConnectionSurvives(t *testing.T) {
 	logs := captureLogs(t)
 	e := newEnv(t, 1_000_000, roomyOptions())
-	e.h.policy = nil // calling it panics: a programming error the server must survive
-	c := e.client()
+	// A handler whose policy client is nil panics when it calls it: a programming error the server must survive.
+	broken, err := New(e.db.AppPool(2), clock.System(), nil, e.ledgerClient, e.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := iso8583.NewServer(broken.Handle, func(err error) { t.Logf("server: %v", err) })
+	if err := srv.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	c, err := iso8583.Dial(context.Background(), srv.Addr(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
 
 	if _, err := trySend(c, tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}.msg(), 300*time.Millisecond); err != iso8583.ErrTimeout {
 		t.Fatalf("send error %v, want a timeout: a panicking handler sends no reply", err)

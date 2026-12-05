@@ -14,6 +14,7 @@ import (
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 )
 
@@ -264,5 +265,22 @@ func TestReversal_MissingField_Code30_NoRow(t *testing.T) {
 	}
 	if e.rowCount() != 0 || len(e.ledger.Releases()) != 0 {
 		t.Errorf("a malformed reversal left a row or reached the ledger")
+	}
+}
+
+func TestReversal_Duplicate_And_Concurrent_SameRequest(t *testing.T) {
+	e := newEnv(t, 1_000_000, roomyOptions())
+	e.authorized(e.client(), 1, 5000)
+	e.ledger.SetDelay(20*time.Millisecond, false) // keeps the copies overlapping
+	call := e.oneShot(func() *moov.Message { return reversal(lc(1), stanOf(2), 3000) })
+
+	idempotencytest.Concurrent(t, 8, call)
+	idempotencytest.Duplicate(t, call)
+
+	if got := len(e.ledger.Releases()); got != 1 {
+		t.Errorf("%d ledger releases for ten copies of one reversal, want 1", got)
+	}
+	if got := len(e.outbox("card.reversed")); got != 1 || e.ledger.Held(lc(1)) != 3000 {
+		t.Errorf("%d events, held %d: the reversal took effect more than once", got, e.ledger.Held(lc(1)))
 	}
 }

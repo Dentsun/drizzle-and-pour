@@ -282,3 +282,21 @@ func percentile(d []time.Duration, p float64) time.Duration {
 	sort.Slice(s, func(i, j int) bool { return s[i] < s[j] })
 	return s[min(len(s)-1, int(float64(len(s))*p))]
 }
+
+// oneShot sends m on a client of its own and returns "code/DE38": identical requests in flight at once need separate
+// connections, because one client keeps a single waiter per request.
+func (e *env) oneShot(m func() *moov.Message) func() (string, error) {
+	return func() (string, error) {
+		c, err := iso8583.Dial(context.Background(), e.srv.Addr(), nil)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = c.Close() }()
+		r, err := trySend(c, m(), 10*time.Second)
+		if err != nil {
+			return "", err
+		}
+		a, _ := r.GetString(38)
+		return code(r) + "/" + a, nil
+	}
+}
