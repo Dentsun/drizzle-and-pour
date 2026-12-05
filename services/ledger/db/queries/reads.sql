@@ -22,16 +22,41 @@ select e.account_id, e.direction, sum(e.amount_minor)::bigint as total_minor
    and (sqlc.narg('account_id')::uuid is null or e.account_id = sqlc.narg('account_id'))
  group by e.account_id, e.direction;
 
--- name: ListTransactionsAfter :many
-select id, idempotency_key, type, business_date, reference, reverses, created_at
-  from transactions where id > @after order by id limit @page_size::int;
-
 -- name: ListEntriesByTransactions :many
 select e.transaction_id, a.code, e.direction, e.amount_minor
   from entries e join accounts a on a.id = e.account_id
  where e.transaction_id = any(@transaction_ids::uuid[])
  order by e.transaction_id, e.id;
 
+-- name: ListTransactionsAfter :many
+-- account_id, when set, keeps only transactions with an entry on that account (entries_account_id_id_idx).
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id > @after
+   and (sqlc.narg('account_id')::uuid is null
+        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = sqlc.narg('account_id')))
+ order by t.id limit @page_size::int;
+
+-- name: ListTransactionsBefore :many
+select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
+  from transactions t
+ where t.id < @before
+   and (sqlc.narg('account_id')::uuid is null
+        or exists (select 1 from entries e where e.transaction_id = t.id and e.account_id = sqlc.narg('account_id')))
+ order by t.id desc limit @page_size::int;
+
 -- name: ListHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
-  from holds where id > @after order by id limit @page_size::int;
+  from holds
+ where id > @after
+   and (sqlc.narg('account_id')::uuid is null or account_id = sqlc.narg('account_id'))
+   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+ order by id limit @page_size::int;
+
+-- name: ListHoldsBefore :many
+select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+  from holds
+ where id < @before
+   and (sqlc.narg('account_id')::uuid is null or account_id = sqlc.narg('account_id'))
+   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+ order by id desc limit @page_size::int;
