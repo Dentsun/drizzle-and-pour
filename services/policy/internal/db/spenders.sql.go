@@ -12,6 +12,34 @@ import (
 	"github.com/google/uuid"
 )
 
+const getSpenderByHmac = `-- name: GetSpenderByHmac :one
+select id, kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, created_at, updated_at from spenders where pan_hmac = $1::bytea
+`
+
+func (q *Queries) GetSpenderByHmac(ctx context.Context, panHmac []byte) (Spender, error) {
+	row := q.db.QueryRow(ctx, getSpenderByHmac, panHmac)
+	var i Spender
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.SourceID,
+		&i.AccountID,
+		&i.LedgerAccountID,
+		&i.PanHmac,
+		&i.Expiry,
+		&i.Status,
+		&i.PerTxnLimitMinor,
+		&i.DailyLimitMinor,
+		&i.BlockedMccs,
+		&i.AllowedMerchants,
+		&i.ExpiresAt,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertCardSpender = `-- name: InsertCardSpender :exec
 insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs)
 values ('card', $1, $2, $3, $4::bytea, $5::text, $6, $7, $8, $9)

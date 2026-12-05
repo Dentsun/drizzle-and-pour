@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package drizzle.policy.v1;
+
+import "drizzle/common/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1;policyv1";
+
+// PolicyService applies the card rules (everything except the funds check) and keeps the daily-limit counter.
+// A decline is a normal reply with approved false. A refused call returns a gRPC status whose details hold one
+// PolicyError, so callers branch on the drizzle.common.v1.Reason, not on message text. Aborted means the database
+// rolled the call back and the same request may be sent again.
+service PolicyService {
+  // Authorize runs the rules in order, first failure wins, and on approval reserves the amount against the spender's
+  // UTC-day limit. It is idempotent on (lifecycle_id, stan): a repeat returns the stored decision, reserves nothing
+  // and re-evaluates nothing, whatever the card has become since.
+  rpc Authorize(AuthorizeRequest) returns (AuthorizeResponse);
+  // Release ends the reservation of one authorization message and gives its open amount back to the day's limit.
+  // An unknown or already ended reservation is a no-op.
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+  // GetDecision returns a stored decision with the result of each rule evaluated.
+  rpc GetDecision(GetDecisionRequest) returns (GetDecisionResponse);
+  // ResolveCard maps a card HMAC to its accounts, for any spender status.
+  rpc ResolveCard(ResolveCardRequest) returns (ResolveCardResponse);
+}
+
+message AuthorizeRequest {
+  // HMAC-SHA256 of the card number, 32 raw bytes.
+  bytes pan_hmac = 1;
+  // amount_minor is 1 to 999999999999. Any currency other than USD is declined, not rejected.
+  drizzle.common.v1.Money amount = 2;
+  // Merchant category code, four digits.
+  string mcc = 3;
+  // Card expiry as YYMM; the card is valid through the end of that month in UTC.
+  string expiry = 4;
+  // Identifies the card transaction, at most 64 bytes.
+  string lifecycle_id = 5;
+  // Six-digit system trace audit number (DE11). Each authorization or incremental message has its own, and
+  // (lifecycle_id, stan) is the reservation key; an incremental is just another stan under the same lifecycle.
+  string stan = 6;
+  // Compared trimmed and case-sensitive against an agent spender's allowed merchants.
+  string merchant_id = 7;
+  // Accepted and not used in v1.
+  string merchant_name = 8;
+}
+
+message AuthorizeResponse {
+  bool approved = 1;
+  // REASON_UNSPECIFIED when approved.
+  drizzle.common.v1.Reason reason = 2;
+  // The spender's accounts; empty only when the card is unknown.
+  string account_id = 3;
+  string ledger_account_id = 4;
+  string decision_id = 5;
+}
+
+message ReleaseRequest {
+  string lifecycle_id = 1;
+  string stan = 2;
+}
+
+message ReleaseResponse {
+  // What this call gave back; 0 for a repeat or an unknown reservation.
+  int64 released_minor = 1;
+}
+
+message GetDecisionRequest {
+  string decision_id = 1;
+}
+
+message GetDecisionResponse {
+  Decision decision = 1;
+}
+
+message Decision {
+  string decision_id = 1;
+  string lifecycle_id = 2;
+  string stan = 3;
+  bool approved = 4;
+  drizzle.common.v1.Reason reason = 5;
+  // Every rule evaluated up to and including the first failure, in order.
+  repeated RuleResult rule_results = 6;
+  google.protobuf.Timestamp created_at = 7;
+}
+
+message RuleResult {
+  string rule = 1;
+  bool passed = 2;
+  drizzle.common.v1.Reason reason = 3;
+}
+
+message ResolveCardRequest {
+  bytes pan_hmac = 1;
+}
+
+message ResolveCardResponse {
+  string account_id = 1;
+  string ledger_account_id = 2;
+}
+
+// PolicyError is the detail of a refused call.
+message PolicyError {
+  drizzle.common.v1.Reason reason = 1;
+}

@@ -1,0 +1,241 @@
+//go:build integration
+
+package service_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/policytest"
+)
+
+func TestRelease_Twice_NoOp(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+
+	first, err := e.release("L1", "000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.release("L1", "000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if first.ReleasedMinor != 500 || second.ReleasedMinor != 0 {
+		t.Fatalf("released %d then %d, want 500 then 0", first.ReleasedMinor, second.ReleasedMinor)
+	}
+	if status, open := e.d.Reservation("L1", "000001"); status != "released" || open != 0 || e.d.Used(s.ID) != 0 {
+		t.Fatalf("reservation %s with %d open, counter %d; want released, 0, 0", status, open, e.d.Used(s.ID))
+	}
+}
+
+func TestRelease_IncrementOnly_ReleasesThatIncrement(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+	e.mustAuthorize(tap(s, "L1", "000002", 200))
+
+	if _, err := e.release("L1", "000002"); err != nil {
+		t.Fatal(err)
+	}
+
+	if status, open := e.d.Reservation("L1", "000001"); status != "reserved" || open != 500 {
+		t.Fatalf("base reservation = %s with %d open, want it untouched", status, open)
+	}
+	if status, _ := e.d.Reservation("L1", "000002"); status != "released" || e.d.Used(s.ID) != 500 {
+		t.Fatalf("increment %s, counter %d; want released and 500", status, e.d.Used(s.ID))
+	}
+}
+
+func TestRelease_Duplicate(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+	e.mustAuthorize(tap(s, "L2", "000001", 300))
+
+	idempotencytest.Duplicate(t, func() (string, error) {
+		_, err := e.release("L1", "000001")
+		return "released", err
+	})
+
+	if e.d.Used(s.ID) != 300 {
+		t.Fatalf("counter = %d, want 300: the first reservation is lowered once", e.d.Used(s.ID))
+	}
+}
+
+func TestRelease_Concurrent(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+	e.mustAuthorize(tap(s, "L2", "000001", 300))
+
+	idempotencytest.Concurrent(t, 20, func() (string, error) {
+		_, err := e.release("L1", "000001")
+		return "released", err
+	})
+
+	if e.d.Used(s.ID) != 300 {
+		t.Fatalf("counter = %d, want 300: the first reservation is lowered once", e.d.Used(s.ID))
+	}
+}
+
+func TestRelease_UnknownReservation_NoOp(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+
+	resp, err := e.release("NOPE", "000001")
+
+	if err != nil || resp.ReleasedMinor != 0 || e.d.Used(s.ID) != 500 {
+		t.Fatalf("resp %v, err %v, counter %d; want 0 released, no error and the counter untouched", resp, err, e.d.Used(s.ID))
+	}
+}
+
+func TestRelease_InvalidRequest(t *testing.T) {
+	e := newEnv(t)
+	for name, req := range map[string]*policyv1.ReleaseRequest{
+		"empty stan":      {LifecycleId: "L1"},
+		"short stan":      {LifecycleId: "L1", Stan: "1"},
+		"empty lifecycle": {Stan: "000001"},
+		"long lifecycle":  {LifecycleId: strings.Repeat("L", 65), Stan: "000001"},
+	} {
+		if _, err := e.client.Release(ctxT(t), req); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s: err = %v, want InvalidArgument", name, err)
+		}
+	}
+}
+
+func TestRelease_ConcurrentWithUnkeyedHoldReleased_NonFirstRow_OneEffectNoDeadlock(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	for round := range 50 {
+		lifecycle := fmt.Sprintf("L%02d", round)
+		for _, stan := range []string{"000001", "000002", "000003"} {
+			e.d.Reserve(s.ID, lifecycle, stan, 100)
+		}
+		direct := []string{"000002", "000003"}[round%2]
+
+		errs := together(
+			func() error { return e.events.Handle(ctxT(t), releaseEvent(t, lifecycle, 300)) },
+			func() error { _, err := e.release(lifecycle, direct); return err },
+		)
+
+		for _, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v (code %s): the two routes must not deadlock or abort", round, err, status.Code(err))
+			}
+		}
+		if used := e.d.Used(s.ID); used != 0 {
+			t.Fatalf("round %d: counter = %d, want 0: each of the three rows is released once", round, used)
+		}
+	}
+	if n := e.d.Count(`select count(*) from reservations where status <> 'released'`); n != 0 {
+		t.Fatalf("%d reservations are not released", n)
+	}
+}
+
+func TestPolicy_AgentUpdated_V2AgainstV3_ConcurrentEndsAtV3(t *testing.T) {
+	e := newEnv(t)
+	for round := range 50 {
+		agentID, account, ledger := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		state := func(version, perTxn int64) *eventsv1.AgentState {
+			return &eventsv1.AgentState{
+				AgentId: agentID, AccountId: account, LedgerAccountId: ledger, Status: "active", PerTxnLimitMinor: perTxn,
+				DailyLimitMinor: 90000, Version: version, ExpiresAt: timestamppb.New(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)),
+			}
+		}
+		if err := e.events.Handle(ctxT(t), newEvent(t, "agent.created", &eventsv1.AgentCreated{Agent: state(1, 1000)})); err != nil {
+			t.Fatal(err)
+		}
+		v2 := func() error {
+			return e.events.Handle(ctxT(t), newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: state(2, 2000)}))
+		}
+		v3 := func() error {
+			return e.events.Handle(ctxT(t), newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: state(3, 3000)}))
+		}
+		fns := []func() error{v2, v3}
+		if round%2 == 1 {
+			fns = []func() error{v3, v2}
+		}
+
+		for _, err := range together(fns...) {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+
+		var version, perTxn int64
+		if err := e.d.Owner.QueryRow(ctxT(t), `select version, per_txn_limit_minor from spenders where source_id = $1`, agentID).Scan(&version, &perTxn); err != nil {
+			t.Fatal(err)
+		}
+		if version != 3 || perTxn != 3000 {
+			t.Fatalf("round %d: version %d with per-transaction limit %d, want version 3 with v3's 3000", round, version, perTxn)
+		}
+	}
+}
+
+func TestStuckReservations_CountsOnlyOldReserved(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.clock.Set(time.Now())
+	for _, stan := range []string{"000001", "000002", "000003"} {
+		e.mustAuthorize(tap(s, "L1", stan, 100))
+	}
+	if _, err := e.release("L1", "000003"); err != nil {
+		t.Fatal(err)
+	}
+	e.d.AgeReservation("L1", "000001", 10*time.Minute) // old and open: counted
+	e.d.AgeReservation("L1", "000003", 10*time.Minute) // old but released: not counted
+	// 000002 is open and new: not counted
+
+	reader := sdkmetric.NewManualReader()
+	if err := e.policy.RegisterStuckGauge(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test"), 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctxT(t), &rm); err != nil {
+		t.Fatal(err)
+	}
+
+	got := int64(-1)
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name == "drizzle_policy_stuck_reservations" {
+			got = m.Data.(metricdata.Gauge[int64]).DataPoints[0].Value
+		}
+	}
+	if got != 1 {
+		t.Fatalf("stuck reservations = %d, want 1", got)
+	}
+}
+
+func TestRelease_CounterDrift_IsInternalNotSwallowed(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	e.mustAuthorize(tap(s, "L1", "000001", 500))
+	if _, err := e.d.Owner.Exec(ctxT(t), `update limit_usage set used_minor = 100 where spender_id = $1`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := e.release("L1", "000001")
+
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("err = %v, want Internal for a counter that disagrees with the reservation", err)
+	}
+	if status, open := e.d.Reservation("L1", "000001"); status != "reserved" || open != 500 {
+		t.Fatalf("reservation %s with %d open; the failed release must roll back", status, open)
+	}
+}

@@ -1,22 +1,35 @@
-// Command policy keeps the spender read model and the daily-limit reservations up to date from Kafka.
+// Command policy serves policy.v1.PolicyService and keeps the spender read model and the daily-limit reservations up to
+// date from Kafka.
 package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	gootel "go.opentelemetry.io/otel"
+
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/consumer"
+	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/service"
 )
 
-const shutdownGrace = 10 * time.Second
+const (
+	shutdownGrace      = 10 * time.Second
+	healthPollInterval = 2 * time.Second
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -51,6 +64,43 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer in.Close()
-	slog.Info("policy consuming", "topics", consumer.Topics, "group", consumer.Name, "database", cfg.PG.Database, "user", cfg.PG.User)
-	return kafka.Run(ctx, in, consumer.New(pool).Handle)
+
+	lis, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
+	}
+	policy := service.New(pool, clock.System())
+	if err := policy.RegisterStuckGauge(gootel.Meter("services/policy"), cfg.StuckAfter); err != nil {
+		return err
+	}
+	srv := grpcx.NewServer()
+	policyv1.RegisterPolicyServiceServer(srv.Server, policy)
+	// NOT_SERVING until Postgres answers, and again whenever it stops answering.
+	srv.SetServing(policyv1.PolicyService_ServiceDesc.ServiceName, false)
+
+	// The server and the consumer run together; the first to stop, with or without an error, stops the other.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go reportHealth(ctx, srv, pool)
+	slog.Info("policy listening", "addr", lis.Addr().String(), "topics", consumer.Topics, "group", consumer.Name, "database", cfg.PG.Database, "user", cfg.PG.User)
+	stopped := make(chan error, 2)
+	go func() { stopped <- srv.Serve(ctx, lis) }()
+	go func() { stopped <- kafka.Run(ctx, in, consumer.New(pool).Handle) }()
+	first := <-stopped
+	cancel()
+	if second := <-stopped; first == nil {
+		first = second
+	}
+	return first
+}
+
+func reportHealth(ctx context.Context, srv *grpcx.Server, pool *pgxpool.Pool) {
+	for {
+		srv.SetServing(policyv1.PolicyService_ServiceDesc.ServiceName, pg.Healthy(ctx, pool) == nil)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(healthPollInterval):
+		}
+	}
 }

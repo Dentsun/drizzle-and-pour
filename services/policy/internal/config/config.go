@@ -2,8 +2,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
@@ -13,6 +15,11 @@ type Config struct {
 	// PG connects as the policy_app role. Host and port come from DRIZZLE_PG_HOST and _PORT; the user, password and
 	// database come only from DRIZZLE_POLICY_PG_*, because DRIZZLE_PG_USER is the table owner.
 	PG pg.Config
+	// Addr is the gRPC listen address (DRIZZLE_POLICY_ADDR, default 127.0.0.1:9111).
+	Addr string
+	// StuckAfter is how long a reservation may stay open before the stuck-reservation gauge counts it
+	// (DRIZZLE_POLICY_STUCK_AFTER, a Go duration, default 5m).
+	StuckAfter time.Duration
 	// Brokers are the Kafka bootstrap servers (DRIZZLE_KAFKA_BROKERS, comma separated, default localhost:19092).
 	Brokers []string
 }
@@ -26,7 +33,14 @@ func Load() (Config, error) {
 	cfg.User = env("DRIZZLE_POLICY_PG_USER", "policy_app")
 	cfg.Password = env("DRIZZLE_POLICY_PG_PASSWORD", "policy_app")
 	cfg.Database = env("DRIZZLE_POLICY_PG_DATABASE", "policy")
-	return Config{PG: cfg, Brokers: brokers(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"))}, nil
+	stuckAfter, err := time.ParseDuration(env("DRIZZLE_POLICY_STUCK_AFTER", "5m"))
+	if err != nil || stuckAfter <= 0 {
+		return Config{}, fmt.Errorf("config: DRIZZLE_POLICY_STUCK_AFTER must be a positive duration such as 5m, got %q", os.Getenv("DRIZZLE_POLICY_STUCK_AFTER"))
+	}
+	return Config{
+		Addr: env("DRIZZLE_POLICY_ADDR", "127.0.0.1:9111"), StuckAfter: stuckAfter, PG: cfg,
+		Brokers: brokers(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092")),
+	}, nil
 }
 
 func env(key, def string) string {
