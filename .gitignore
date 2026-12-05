@@ -22,6 +22,7 @@ docs/sessions/
 docs/architecture.md
 docs/deps.md
 docs/drizzle-and-pour_spec.md
+ROADMAP.md
 
 # Go build output
 /bin/
