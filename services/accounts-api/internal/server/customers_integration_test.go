@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
 
@@ -61,6 +63,84 @@ func TestCreateCustomer_Concurrent(t *testing.T) {
 	idempotencytest.Concurrent(t, 8, func() (string, error) { return signUpCall(e, "conc-key", "conc@example.com") })
 	if e.count(t, "customers") != 1 || e.count(t, "accounts") != 1 || e.ledger.AccountCount() != 1 {
 		t.Fatalf("concurrent requests with one key made %d customers, %d accounts, %d ledger accounts; want 1 each", e.count(t, "customers"), e.count(t, "accounts"), e.ledger.AccountCount())
+	}
+}
+
+// raceSignUp starts n sign-ups with one key and returns their statuses and bodies once all of them are blocked on the
+// key's row lock behind the one that is inside the ledger call. The gate decides how that first call ends.
+func raceSignUp(t *testing.T, e *env, n int, first codes.Code) (statuses []int, bodies []string) {
+	t.Helper()
+	entered, release := e.ledger.GateCreateAccount()
+	statuses, bodies = make([]int, n), make([]string, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i], bodies[i], _ = e.do("POST", "/v1/customers", "", "gate-key", credentials("gate@example.com", testPassword))
+		}()
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no request reached the ledger")
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for waiting := 0; waiting < n-1; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests are waiting on the key's lock, want %d", waiting, n-1)
+		}
+		if err := e.db.Owner.QueryRow(t.Context(), "select count(*) from pg_stat_activity where wait_event_type = 'Lock'").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	release(first)
+	wg.Wait()
+	return statuses, bodies
+}
+
+func TestCreateCustomer_Concurrent_WaitersReplayTheFirstReply(t *testing.T) {
+	e := newEnv(t)
+	const n = 6
+	statuses, bodies := raceSignUp(t, e, n, codes.OK)
+	for i := range n {
+		if statuses[i] != http.StatusCreated || bodies[i] != bodies[0] {
+			t.Fatalf("request %d: %d %s; want 201 and the same body as request 0 (%s)", i, statuses[i], bodies[i], bodies[0])
+		}
+	}
+	if e.count(t, "customers") != 1 || e.count(t, "accounts") != 1 || e.ledger.AccountCount() != 1 {
+		t.Fatalf("%d customers, %d accounts, %d ledger accounts; want 1 each", e.count(t, "customers"), e.count(t, "accounts"), e.ledger.AccountCount())
+	}
+}
+
+func TestCreateCustomer_Concurrent_FirstRollsBack_AWaiterCompletesTheSignUp(t *testing.T) {
+	e := newEnv(t)
+	const n = 6
+	statuses, bodies := raceSignUp(t, e, n, codes.Unavailable)
+	failed, created := 0, 0
+	var reply string
+	for i := range n {
+		switch statuses[i] {
+		case http.StatusServiceUnavailable:
+			failed++
+		case http.StatusCreated:
+			created++
+			if reply == "" {
+				reply = bodies[i]
+			}
+			if bodies[i] != reply {
+				t.Fatalf("201 bodies differ: %s and %s", bodies[i], reply)
+			}
+		default:
+			t.Fatalf("request %d: %d %s", i, statuses[i], bodies[i])
+		}
+	}
+	if failed != 1 || created != n-1 {
+		t.Fatalf("statuses %v: want one 503 (the first) and %d 201s", statuses, n-1)
+	}
+	if e.count(t, "customers") != 1 || e.count(t, "accounts") != 1 || e.ledger.AccountCount() != 1 {
+		t.Fatalf("%d customers, %d accounts, %d ledger accounts; want 1 each", e.count(t, "customers"), e.count(t, "accounts"), e.ledger.AccountCount())
 	}
 }
 
@@ -121,12 +201,15 @@ func TestCreateCustomer_EmailTakenWithDifferentKeys_ExactlyOneWins(t *testing.T)
 func TestCreateCustomer_RefusesBadRequests(t *testing.T) {
 	e := newEnv(t)
 	for name, tc := range map[string]struct{ key, body string }{
-		"no key":         {"", credentials("a@example.com", testPassword)},
-		"bad email":      {"k", credentials("not-an-email", testPassword)},
-		"display name":   {"k", credentials("Alice <a@example.com>", testPassword)},
-		"short password": {"k", credentials("a@example.com", "short")},
-		"unknown field":  {"k", `{"email":"a@example.com","password":"correct horse battery","admin":true}`},
-		"not json":       {"k", "nope"},
+		"no key":               {"", credentials("a@example.com", testPassword)},
+		"bad email":            {"k", credentials("not-an-email", testPassword)},
+		"display name":         {"k", credentials("Alice <a@example.com>", testPassword)},
+		"short password":       {"k", credentials("a@example.com", "short")},
+		"unknown field":        {"k", `{"email":"a@example.com","password":"correct horse battery","admin":true}`},
+		"not json":             {"k", "nope"},
+		"key with a high byte": {"badÿkey", credentials("a@example.com", testPassword)},
+		"key with a space":     {"bad key", credentials("a@example.com", testPassword)},
+		"non-ascii email":      {"k", credentials("jürgen@example.com", testPassword)},
 	} {
 		status, body, err := e.do("POST", "/v1/customers", "", tc.key, tc.body)
 		if err != nil || status != http.StatusBadRequest || !strings.Contains(body, `"invalid_request"`) {

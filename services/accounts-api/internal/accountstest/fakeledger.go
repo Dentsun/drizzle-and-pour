@@ -33,6 +33,8 @@ type FakeLedger struct {
 	failAfterCreate bool
 	// blockCreate makes CreateAccount wait for the caller's deadline before doing anything.
 	blockCreate bool
+	// gate holds the next CreateAccount until the test releases it; one call only.
+	gate *createGate
 	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
 	failReads codes.Code
 }
@@ -68,6 +70,21 @@ func (f *FakeLedger) BlockCreateAccount() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.blockCreate = true
+}
+
+type createGate struct {
+	entered chan struct{}
+	release chan codes.Code
+}
+
+// GateCreateAccount holds the next CreateAccount call. entered closes when that call is inside the ledger; release
+// lets it go and answers with code (codes.OK to create the account). Later calls are not held.
+func (f *FakeLedger) GateCreateAccount() (entered <-chan struct{}, release func(codes.Code)) {
+	g := &createGate{entered: make(chan struct{}), release: make(chan codes.Code, 1)}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gate = g
+	return g.entered, func(c codes.Code) { g.release <- c }
 }
 
 // FailReads makes the read RPCs answer with code.
@@ -136,8 +153,15 @@ func newID() string { return uuid.Must(uuid.NewV7()).String() }
 // CreateAccount creates the account once per code.
 func (f *FakeLedger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
 	f.mu.Lock()
-	block := f.blockCreate
+	block, gate := f.blockCreate, f.gate
+	f.gate = nil
 	f.mu.Unlock()
+	if gate != nil {
+		close(gate.entered)
+		if code := <-gate.release; code != codes.OK {
+			return nil, status.Error(code, "fake ledger: gated call failed")
+		}
+	}
 	if block {
 		select {
 		case <-ctx.Done():

@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,7 +24,12 @@ func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	customer, err := db.New(s.pool).GetCustomerByEmail(ctx, strings.ToLower(strings.TrimSpace(body.Email)))
+	email, valid := normalizeEmail(body.Email)
+	err := pgx.ErrNoRows // an address that cannot be registered is an unknown one
+	var customer db.GetCustomerByEmailRow
+	if valid {
+		customer, err = db.New(s.pool).GetCustomerByEmail(ctx, email)
+	}
 	var customerID uuid.UUID
 	matched := false
 	switch {

@@ -31,7 +31,8 @@ create table idempotency_keys (
 
 revoke all on all tables in schema public from accounts_app;
 grant select, insert on customers, accounts to accounts_app;
-grant select, insert, update on idempotency_keys to accounts_app;
+grant select, insert on idempotency_keys to accounts_app;
+grant update (status_code, reply) on idempotency_keys to accounts_app;
 
 -- +goose Down
 drop table idempotency_keys, accounts, customers;

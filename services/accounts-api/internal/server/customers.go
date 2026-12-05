@@ -59,12 +59,39 @@ func ledgerFailure(op string, err error) *refusal {
 	return internalFailure(op, err)
 }
 
+// validIdempotencyKey is printable ASCII: the key is stored in a text column, which refuses bytes that are not UTF-8.
+func validIdempotencyKey(key string) bool {
+	if len(key) < 1 || len(key) > maxIdempotencyKey {
+		return false
+	}
+	for i := range len(key) {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
 func ledgerCode(accountID uuid.UUID) string { return "customer:" + accountID.String() }
 
+// normalizeEmail lowercases a bare address and refuses non-ASCII ones: Go's ToLower and Postgres lower() disagree on
+// some characters, and the column check would turn that into a 500.
 func normalizeEmail(s string) (string, bool) {
+	if !isASCII(s) {
+		return "", false
+	}
 	e := strings.ToLower(strings.TrimSpace(s))
 	addr, err := mail.ParseAddress(e)
 	return e, err == nil && addr.Address == e && len(e) <= maxEmailLen
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] > 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // fingerprint identifies a sign-up body for the idempotency check. It is an HMAC because the body holds the password.
@@ -80,8 +107,8 @@ func (s *Server) fingerprint(email, password string) []byte {
 // stored reply share one transaction, and the HTTP reply is written after the commit (ADR 0040).
 func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params api.CreateCustomerParams) {
 	key := params.IdempotencyKey
-	if n := len(key); n < 1 || n > maxIdempotencyKey {
-		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be 1 to 255 characters")
+	if !validIdempotencyKey(key) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be 1 to 255 printable ASCII characters")
 		return
 	}
 	var body api.Credentials
@@ -144,7 +171,10 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 // replay answers a key that is already stored: the stored reply for the same request, 409 for a different one.
 func replay(ctx context.Context, w http.ResponseWriter, q *db.Queries, key string, fingerprint []byte) {
 	stored, err := q.GetIdempotencyKey(ctx, key)
-	if err != nil || stored.StatusCode == nil {
+	if err == nil && stored.StatusCode == nil {
+		err = errors.New("stored key has no reply")
+	}
+	if err != nil {
 		internalFailure("read stored reply", err).write(w)
 		return
 	}
