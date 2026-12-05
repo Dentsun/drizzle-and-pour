@@ -10,11 +10,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	moov "github.com/moov-io/iso8583"
+
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/networksimtest"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
@@ -236,5 +240,52 @@ func TestScenarios_UnknownName_404(t *testing.T) {
 	e := newEnv(t)
 	if status, body := e.do(http.MethodPost, "/v1/scenarios/nope", "k1", `{}`); status != http.StatusNotFound || !strings.Contains(body, "not_found") {
 		t.Errorf("status %d %s, want 404 not_found", status, body)
+	}
+}
+
+// Once the 0100 has gone out the call ends in a stored 2xx reply, so a retry under the same key cannot send a second
+// one. Here the answer cannot be recorded.
+func TestAuthorizations_AnswerNotRecorded_StillStoresTheReply(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.db.Owner.Exec(context.Background(), `
+		create function refuse_answer() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
+		create trigger refuse_answer before update on authorizations for each row when (new.status = 'answered') execute function refuse_answer();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, body := e.do(http.MethodPost, "/v1/authorizations", "k1", tap)
+	if status != http.StatusOK || !strings.Contains(body, `"response_code":"00"`) {
+		t.Fatalf("status %d %s, want 200 with the issuer's answer", status, body)
+	}
+	if again, got := e.do(http.MethodPost, "/v1/authorizations", "k1", tap); again != http.StatusOK || got != body || e.sent("0100") != 1 {
+		t.Errorf("retry: status %d, %d 0100 messages, want the stored reply and one message", again, e.sent("0100"))
+	}
+}
+
+// brokenIssuer takes every message and then fails the way a connection that closed mid-send does.
+type brokenIssuer struct{ sends atomic.Int32 }
+
+func (b *brokenIssuer) Send(context.Context, *moov.Message) (*moov.Message, error) {
+	b.sends.Add(1)
+	return nil, iso8583.ErrClosed
+}
+
+func TestAuthorizations_ConnectionClosedAfterSend_IsATimeoutAndIsStored(t *testing.T) {
+	db := networksimtest.New(t)
+	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC))
+	pool := db.AppPool(4)
+	broken := &brokenIssuer{}
+	s, err := sim.New(pool, clk, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{db: db, srv: New(s, pool, clk).Routes()}
+	status, body := e.do(http.MethodPost, "/v1/authorizations", "k1", tap)
+	if status != http.StatusOK || !strings.Contains(body, `"timed_out":true`) {
+		t.Fatalf("status %d %s, want 200 with timed_out", status, body)
+	}
+	sent := broken.sends.Load()
+	if again, got := e.do(http.MethodPost, "/v1/authorizations", "k1", tap); again != http.StatusOK || got != body || broken.sends.Load() != sent {
+		t.Errorf("retry: status %d, %d sends after %d, want the stored reply and no new message", again, broken.sends.Load(), sent)
 	}
 }

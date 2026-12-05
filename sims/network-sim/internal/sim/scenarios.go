@@ -146,6 +146,12 @@ func (s *Sim) declineMatrix(ctx context.Context, params json.RawMessage) ([]Step
 		{"insufficient_funds", "51", p.Plain.request(p.AvailableMinor+1, coffeeShop)},
 		{"non_usd", "12", eur},
 	}
+	// Every card is checked before the first send, so a bad request leaves nothing in flight to replay on a retry.
+	for _, c := range cases {
+		if _, _, err := c.req.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.name, err)
+		}
+	}
 	steps := make([]Step, 0, len(cases))
 	for _, c := range cases {
 		o, err := s.Authorize(ctx, c.req)
@@ -185,6 +191,9 @@ func (s *Sim) duplicateRequest(ctx context.Context, params json.RawMessage) ([]S
 			return steps, err
 		}
 		steps = append(steps, step(fmt.Sprintf("send_%d", i), "", o))
+		if o.TimedOut {
+			break // the timeout reversal went out: a 0100 after it is never retried
+		}
 	}
 	return steps, nil
 }

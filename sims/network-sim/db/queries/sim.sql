@@ -19,7 +19,7 @@ select * from authorizations where lifecycle_id = @lifecycle_id;
 -- name: AnswerAuthorization :exec
 update authorizations
 set status = 'answered', response_code = @response_code::text, approval_code = sqlc.narg('approval_code')::text, updated_at = @now
-where lifecycle_id = @lifecycle_id;
+where lifecycle_id = @lifecycle_id and status in ('sent', 'answered');
 
 -- name: TimeOutAuthorization :exec
 update authorizations set status = 'timed_out', updated_at = @now where lifecycle_id = @lifecycle_id and status = 'sent';
@@ -30,7 +30,7 @@ values (@lifecycle_id, @stan, @transmitted_at, sqlc.narg('new_total_minor'), @re
 
 -- name: AnswerReversal :exec
 update reversals set status = 'answered', response_code = @response_code::text, updated_at = @now
-where lifecycle_id = @lifecycle_id and stan = @stan;
+where lifecycle_id = @lifecycle_id and stan = @stan and status = 'sent';
 
 -- name: LeaveReversalUnanswered :exec
 update reversals set status = 'unanswered', updated_at = @now

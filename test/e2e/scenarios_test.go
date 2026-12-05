@@ -83,7 +83,7 @@ func TestScenario_ApprovedTap_HoldsTheAmount(t *testing.T) {
 	}
 }
 
-// Decline matrix: each tap trips one rule; 14, 54, 62, 57, 61, 51, 12 in that order, and no hold after any.
+// Decline matrix: each tap trips one rule; 14, 54, 62, 57, 61, 51, 12 in that order, and no hold once the matrix has run.
 func TestScenario_DeclineMatrix_CodesInOrderAndNoHold(t *testing.T) {
 	cust := stack.NewCustomer(t)
 	plain, frozen, blocked, daily := stack.IssueCard(t, cust), stack.IssueCard(t, cust), stack.IssueCard(t, cust), stack.IssueCard(t, cust)
@@ -162,6 +162,9 @@ func TestScenario_Reversal_ReleasedOnceThenTimeoutReversal(t *testing.T) {
 	}
 
 	res := stack.Scenario(t, "reversal", map[string]any{"card": asCard(c)})
+	if len(res.Steps) != 4 {
+		t.Fatalf("%d steps, want 4 (tap, reversal, reversal_again, tap_reply_lost)", len(res.Steps))
+	}
 	last := res.Steps[len(res.Steps)-1]
 	if !last.TimedOut || last.TimeoutReversalCode != "00" {
 		t.Errorf("last step %+v, want a timeout answered by a 00 timeout reversal", last)

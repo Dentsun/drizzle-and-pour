@@ -24,7 +24,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
-	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/test/fund"
 )
@@ -46,9 +45,7 @@ const (
 type Stack struct {
 	AccountsURL   string
 	NetworkSimURL string
-	PANKey        []byte
 	Ledger        ledgerv1.LedgerServiceClient
-	Policy        policyv1.PolicyServiceClient
 	Funder        fund.Funder
 
 	procs []*proc
@@ -86,7 +83,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
 	panKey, jwtKey := randomHex(32), randomHex(32)
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, PANKey: []byte(panKey), dir: dir,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, dir: dir,
 	}
 	services := []struct {
 		name, pkg, wait string
@@ -140,7 +137,6 @@ func (s *Stack) dialClients() error {
 		set    func(*grpc.ClientConn)
 	}{
 		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
-		{policyAddr, func(c *grpc.ClientConn) { s.Policy = policyv1.NewPolicyServiceClient(c) }},
 	} {
 		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {

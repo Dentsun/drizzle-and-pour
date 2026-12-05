@@ -17,6 +17,7 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/networksimtest"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
@@ -75,12 +76,19 @@ func TestNetworkSim_AssignsUniqueLifecycleIDs(t *testing.T) {
 	e := newEnv(t, 2*time.Second)
 	const n = 40
 	outs := make([]sim.Outcome, n)
+	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Add(1)
-		go func() { defer wg.Done(); outs[i] = e.auth(t, 450) }()
+		go func() {
+			defer wg.Done()
+			outs[i], errs[i] = e.sim.Authorize(context.Background(), sim.AuthRequest{PAN: testPAN, Expiry: "2912", AmountMinor: 450, MerchantID: coffee})
+		}()
 	}
 	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
 	lifecycles, stans := map[string]bool{}, map[string]bool{}
 	for _, o := range outs {
 		if len(o.LifecycleID) != 15 || strings.Trim(o.LifecycleID, "0123456789") != "" {
@@ -413,5 +421,68 @@ func TestScenario_UnknownNameAndBadParameters(t *testing.T) {
 	}
 	if got := e.issuer.Received(); len(got) != 0 {
 		t.Errorf("bad parameters reached the issuer: %v", got)
+	}
+}
+
+// The checks of every card come before the first send, so a corrected retry does not replay the earlier taps.
+func TestScenario_DeclineMatrix_BadLaterCardSendsNothing(t *testing.T) {
+	e := newEnv(t, time.Second)
+	params := `{"plain":{"pan":"9999420000000012","expiry":"2912"},"frozen":{"pan":"x"},"blocked_category":{"pan":"9999420000000038","expiry":"2912"},` +
+		`"daily_limit":{"pan":"9999420000000046","expiry":"2912"},"available_minor":10000,"daily_limit_minor":5000}`
+	if _, err := e.sim.RunScenario(context.Background(), "decline-matrix", json.RawMessage(params)); !errors.Is(err, sim.ErrInvalid) {
+		t.Errorf("a bad frozen card: %v, want ErrInvalid", err)
+	}
+	if got := e.issuer.Received(); len(got) != 0 {
+		t.Errorf("a bad card let earlier taps through: %v", got)
+	}
+}
+
+// After a copy timed out and its timeout reversal went out, the 0100 is not sent again (ADR 0048).
+func TestScenario_DuplicateRequest_StopsAfterATimeout(t *testing.T) {
+	e := newEnv(t, 100*time.Millisecond)
+	e.issuer.Handle = func(req *moov.Message) *moov.Message {
+		if mti(req) == "0100" {
+			return nil
+		}
+		reply, _ := iso8583.NewReply(req, "00")
+		return reply
+	}
+	res := run(t, e, "duplicate-request", sim.DuplicateRequestParams{Card: sim.Card{PAN: testPAN, Expiry: "2912"}})
+	if len(res.Steps) != 1 || !res.Steps[0].TimedOut {
+		t.Errorf("steps %+v, want one timed-out copy", res.Steps)
+	}
+	if got := e.issuer.Received(); len(got) != 2 {
+		t.Errorf("issuer got %v, want the 0100 once and its timeout reversal", got)
+	}
+}
+
+// A late answer does not move a row out of timed_out, and a late 0410 does not reopen an unanswered reversal.
+func TestQueries_StateTransitionsAreGuarded(t *testing.T) {
+	e := newEnv(t, 100*time.Millisecond)
+	e.issuer.Handle = nil
+	ctx := context.Background()
+	o, err := e.sim.Authorize(ctx, sim.AuthRequest{PAN: testPAN, Expiry: "2912", AmountMinor: 450, MerchantID: coffee})
+	if err != nil || !o.TimedOut || o.TimeoutReversalCode != "" {
+		t.Fatalf("outcome %+v, %v, want a timeout whose reversal went unanswered", o, err)
+	}
+	q := db.New(e.db.AppPool(2))
+	if err := q.AnswerAuthorization(ctx, db.AnswerAuthorizationParams{ResponseCode: "00", Now: time.Now(), LifecycleID: o.LifecycleID}); err != nil {
+		t.Fatal(err)
+	}
+	var auth, rev, revSTAN string
+	if err := e.db.Owner.QueryRow(ctx, "select stan from reversals where lifecycle_id = $1", o.LifecycleID).Scan(&revSTAN); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AnswerReversal(ctx, db.AnswerReversalParams{ResponseCode: "00", Now: time.Now(), LifecycleID: o.LifecycleID, Stan: revSTAN}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Owner.QueryRow(ctx, "select status from authorizations where lifecycle_id = $1", o.LifecycleID).Scan(&auth); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Owner.QueryRow(ctx, "select status from reversals where lifecycle_id = $1", o.LifecycleID).Scan(&rev); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "timed_out" || rev != "unanswered" {
+		t.Errorf("authorization %q, reversal %q after late answers, want timed_out and unanswered", auth, rev)
 	}
 }

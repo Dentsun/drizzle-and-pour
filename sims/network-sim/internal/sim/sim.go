@@ -210,11 +210,13 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 	} else {
 		reply, err = s.send(ctx, req, s.opts.ReplyTimeout)
 	}
-	if errors.Is(err, iso8583.ErrTimeout) {
-		return s.afterTimeout(ctx, a, m, out)
-	}
 	if err != nil {
-		return Outcome{}, fmt.Errorf("send 0100: %w", err)
+		// Whatever went wrong, the 0100 may have reached the issuer, so the call must end in a reply the API can store: a
+		// retry then replays it instead of sending a second 0100 on a new lifecycle.
+		if !errors.Is(err, iso8583.ErrTimeout) {
+			slog.Warn("0100 not answered", "lifecycle_id", a.LifecycleID, "err", err)
+		}
+		return s.afterTimeout(ctx, a, m, out)
 	}
 	code, _ := reply.GetString(39)
 	approval, _ := reply.GetString(38)
@@ -223,20 +225,25 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 	if approval != "" {
 		approvalPtr = &approval
 	}
-	err = s.q.AnswerAuthorization(ctx, db.AnswerAuthorizationParams{
+	if err := s.q.AnswerAuthorization(ctx, db.AnswerAuthorizationParams{
 		ResponseCode: code, ApprovalCode: approvalPtr, Now: s.clock.Now(), LifecycleID: a.LifecycleID,
-	})
-	return out, err
+	}); err != nil {
+		slog.Error("could not record the issuer's answer", "lifecycle_id", a.LifecycleID, "err", err)
+	}
+	return out, nil
 }
 
+// afterTimeout sends the timeout reversal. Its failures are logged, not returned: the 0100 has gone out, so the timeout
+// is the outcome whatever else breaks.
 func (s *Sim) afterTimeout(ctx context.Context, a db.Authorization, m db.Merchant, out Outcome) (Outcome, error) {
 	out.TimedOut = true
 	if err := s.q.TimeOutAuthorization(ctx, db.TimeOutAuthorizationParams{Now: s.clock.Now(), LifecycleID: a.LifecycleID}); err != nil {
-		return Outcome{}, err
+		slog.Error("could not record the timeout", "lifecycle_id", a.LifecycleID, "err", err)
 	}
 	rev, err := s.reverse(ctx, a, m, nil, "timeout")
 	if err != nil {
-		return Outcome{}, err
+		slog.Error("timeout reversal failed", "lifecycle_id", a.LifecycleID, "err", err)
+		return out, nil
 	}
 	out.TimeoutReversalCode = rev.ResponseCode
 	return out, nil

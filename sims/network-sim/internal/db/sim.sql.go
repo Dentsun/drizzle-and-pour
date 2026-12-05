@@ -13,7 +13,7 @@ import (
 const answerAuthorization = `-- name: AnswerAuthorization :exec
 update authorizations
 set status = 'answered', response_code = $1::text, approval_code = $2::text, updated_at = $3
-where lifecycle_id = $4
+where lifecycle_id = $4 and status in ('sent', 'answered')
 `
 
 type AnswerAuthorizationParams struct {
@@ -35,7 +35,7 @@ func (q *Queries) AnswerAuthorization(ctx context.Context, arg AnswerAuthorizati
 
 const answerReversal = `-- name: AnswerReversal :exec
 update reversals set status = 'answered', response_code = $1::text, updated_at = $2
-where lifecycle_id = $3 and stan = $4
+where lifecycle_id = $3 and stan = $4 and status = 'sent'
 `
 
 type AnswerReversalParams struct {

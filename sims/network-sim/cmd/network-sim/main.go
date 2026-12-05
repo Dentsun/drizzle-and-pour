@@ -79,15 +79,17 @@ func run(ctx context.Context) error {
 // dialIssuer connects to card-auth, retrying for issuerWait. shortcut: the connection is not redialled once it is up,
 // so a card-auth restart needs a network-sim restart too; add a reconnecting Issuer when a scenario needs it.
 func dialIssuer(ctx context.Context, addr string) (*iso8583.Client, error) {
-	deadline := time.Now().Add(issuerWait)
+	ctx, cancel := context.WithTimeout(ctx, issuerWait)
+	defer cancel()
 	for {
 		c, err := iso8583.Dial(ctx, addr, func(err error) { slog.Warn("network-sim: issuer connection", "err", err) })
 		if err == nil {
 			return c, nil
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil, fmt.Errorf("card-auth %s: %w", addr, errors.Join(err, ctx.Err()))
+		case <-time.After(time.Second):
 		}
-		time.Sleep(time.Second)
 	}
 }

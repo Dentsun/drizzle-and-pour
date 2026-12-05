@@ -71,6 +71,16 @@ func (s Scenario) Codes() []string {
 	return out
 }
 
+// CheckExpected fails the test for every step whose script names a code the issuer did not answer.
+func (s Scenario) CheckExpected(t testing.TB) {
+	t.Helper()
+	for _, st := range s.Steps {
+		if st.ExpectedCode != "" && st.ResponseCode != st.ExpectedCode {
+			t.Errorf("%s / %s: answered %q, the scenario expects %q", s.Scenario, st.Name, st.ResponseCode, st.ExpectedCode)
+		}
+	}
+}
+
 // Show prints a scenario's replies, so a run of make test-e2e shows what each one answered.
 func (s Scenario) Show(t testing.TB) {
 	t.Helper()
@@ -183,6 +193,7 @@ func (s *Stack) Scenario(t testing.TB, name string, params any) Scenario {
 	var res Scenario
 	call(t, http.MethodPost, s.NetworkSimURL+"/v1/scenarios/"+name, "", params, http.StatusOK, &res)
 	res.Show(t)
+	res.CheckExpected(t)
 	return res
 }
 
