@@ -1,6 +1,7 @@
 // Package iso8583 holds the Drizzle message profile on top of the 1987 ASCII spec
-// from moov-io/iso8583. Messages carry no length header: the TCP framing belongs
-// to the connection library.
+// from moov-io/iso8583: the spec, pack and unpack checks, field helpers, the
+// two-byte length framing and a client and server on moov-io/iso8583-connection.
+// A packed message carries no length header; framing adds it.
 package iso8583
 
 import (
@@ -17,13 +18,12 @@ import (
 	"github.com/moov-io/iso8583/prefix"
 )
 
-// knownMTIs are the types the profile can carry. Replies and reversals need data
-// elements it does not define (DE38, DE39, DE70, DE90, DE95), so they are not listed.
-var knownMTIs = []string{"0100"}
+// knownMTIs are the types the profile can carry.
+var knownMTIs = []string{"0100", "0110", "0400", "0410", "0800", "0810"}
 
 // numericContent are the fixed or LL string fields whose content must be digits.
 // moov's Numeric would check this but drops leading zeros on read.
-var numericContent = []int{2, 3, 7, 11, 14, 18, 22, 32, 49}
+var numericContent = []int{2, 3, 7, 11, 14, 18, 22, 32, 39, 49, 70, 90, 95}
 
 var spec = buildSpec()
 
@@ -49,12 +49,18 @@ func buildSpec() *moov.MessageSpec {
 			22: fixed(3, "Entry mode"),
 			32: field.NewString(&field.Spec{Length: 11, Description: "Acquirer ID", Enc: encoding.ASCII, Pref: prefix.ASCII.LL}),
 			37: fixedChars(12, "Retrieval reference"),
+			38: fixedChars(6, "Approval code"),
+			39: fixed(2, "Response code"),
 			41: fixedChars(8, "Terminal ID"),
 			42: fixedChars(15, "Merchant ID"),
 			43: fixedChars(40, "Merchant name and location"),
 			48: field.NewString(&field.Spec{Length: 999, Description: "Additional data: authorization type", Enc: encoding.ASCII, Pref: prefix.ASCII.LLL}),
 			49: fixed(3, "Currency"),
+			55: field.NewString(&field.Spec{Length: 999, Description: "Chip data, accepted and ignored", Enc: encoding.ASCII, Pref: prefix.ASCII.LLL}),
 			62: field.NewString(&field.Spec{Length: 999, Description: "Private data: lifecycle ID", Enc: encoding.ASCII, Pref: prefix.ASCII.LLL}),
+			70: fixed(3, "Network code: 001 sign-on, 301 echo"),
+			90: fixed(42, "Original data elements"),
+			95: fixed(42, "Replacement amount: new total, then zero fill"),
 		},
 	}
 }
@@ -84,6 +90,9 @@ func Unpack(raw []byte) (*moov.Message, error) {
 		if strings.Trim(v, "0123456789") != "" {
 			return nil, fmt.Errorf("DE%d is not all digits", de)
 		}
+	}
+	if _, err := LifecycleID(msg); err != nil {
+		return nil, err
 	}
 	amt, err := msg.GetString(4)
 	if err != nil {
@@ -126,4 +135,9 @@ func amount() field.Field {
 }
 
 // plain drops the wrapped moov error so no raw message travels with it.
-func plain(err error) error { return errors.New(err.Error()) }
+func plain(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(err.Error())
+}
