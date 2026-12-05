@@ -26,7 +26,7 @@ func Load() (Config, error) {
 	cfg.User = env("DRIZZLE_POLICY_PG_USER", "policy_app")
 	cfg.Password = env("DRIZZLE_POLICY_PG_PASSWORD", "policy_app")
 	cfg.Database = env("DRIZZLE_POLICY_PG_DATABASE", "policy")
-	return Config{PG: cfg, Brokers: strings.Split(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), ",")}, nil
+	return Config{PG: cfg, Brokers: brokers(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"))}, nil
 }
 
 func env(key, def string) string {
@@ -34,4 +34,14 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func brokers(list string) []string {
+	var out []string
+	for _, b := range strings.Split(list, ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			out = append(out, b)
+		}
+	}
+	return out
 }

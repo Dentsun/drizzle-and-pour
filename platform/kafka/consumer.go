@@ -23,6 +23,10 @@ type Record struct {
 // so a service can commit after its database commit.
 type Consumer struct {
 	cl *kgo.Client
+	// dlq produces dead-letter records. It is separate so only it may create topics: franz-go never creates a topic
+	// unless told to, the dead-letter topic does not exist until its first record, and the consumer must not create
+	// the source topics with broker defaults.
+	dlq *kgo.Client
 }
 
 // NewConsumer joins group on topics, starting from the oldest record when the group has no offset.
@@ -33,13 +37,16 @@ func NewConsumer(brokers []string, group string, topics ...string) (*Consumer, e
 		kgo.ConsumeTopics(topics...),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
-		// franz-go never creates a topic unless told to; the dead-letter topic does not exist until its first record.
-		kgo.AllowAutoTopicCreation(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("kafka: new consumer: %w", err)
 	}
-	return &Consumer{cl: cl}, nil
+	dlq, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.AllowAutoTopicCreation())
+	if err != nil {
+		cl.Close()
+		return nil, fmt.Errorf("kafka: new dead-letter producer: %w", err)
+	}
+	return &Consumer{cl: cl, dlq: dlq}, nil
 }
 
 // Poll blocks until at least one record arrives or ctx ends. Records are returned even when err is
@@ -76,4 +83,7 @@ func (c *Consumer) Commit(ctx context.Context) error {
 }
 
 // Close leaves the group and releases the connections.
-func (c *Consumer) Close() { c.cl.Close() }
+func (c *Consumer) Close() {
+	c.cl.Close()
+	c.dlq.Close()
+}

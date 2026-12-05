@@ -44,6 +44,10 @@ func cardParams(c *eventsv1.CardState) (db.InsertCardSpenderParams, error) {
 
 // upsertAgent applies an agent.created or agent.updated; one older than the stored version is ignored.
 func upsertAgent(ctx context.Context, q *db.Queries, a *eventsv1.AgentState) error {
+	// An agent that never activated has no ledger account and policy never saw it: there is no row to close.
+	if a.GetLedgerAccountId() == "" && a.GetStatus() == "closed" {
+		return nil
+	}
 	ids, err := parseIDs(a.GetAgentId(), a.GetAccountId(), a.GetLedgerAccountId())
 	if err != nil {
 		return kafka.Permanent(fmt.Errorf("agent %q: %w", a.GetAgentId(), err))

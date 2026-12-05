@@ -168,6 +168,6 @@ func (c *Consumer) DeadLetter(ctx context.Context, r Record, cause error) error 
 	)
 	ctx, cancel := context.WithTimeout(ctx, deadLetterTimeout)
 	defer cancel()
-	res := c.cl.ProduceSync(ctx, &kgo.Record{Topic: r.Topic + DeadLetterSuffix, Key: r.Key, Value: r.Value, Headers: hdrs})
+	res := c.dlq.ProduceSync(ctx, &kgo.Record{Topic: r.Topic + DeadLetterSuffix, Key: r.Key, Value: r.Value, Headers: hdrs})
 	return res.FirstErr()
 }

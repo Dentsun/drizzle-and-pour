@@ -18,6 +18,10 @@ import (
 // ErrUnknownReason is a hold.released whose reason policy cannot map to an outcome; no retry will change that.
 var ErrUnknownReason = errors.New("hold.released has an unknown reason")
 
+// ErrCounterDrift is a settle that finds the reservation or the day's counter not as the amounts say; a retry reads
+// the same rows, so it is permanent and must not stall the partition (ADR 0044).
+var ErrCounterDrift = errors.New("reservation and daily counter disagree")
+
 const (
 	statusReleased  = "released"
 	statusCommitted = "committed"
@@ -93,7 +97,7 @@ func settle(ctx context.Context, q *db.Queries, r locked, amount int64, final st
 		return err
 	}
 	if n != 1 {
-		return fmt.Errorf("reservation %s: settle %d of %d open matched no row", r.ID, amount, r.OpenMinor)
+		return fmt.Errorf("%w: reservation %s: settle %d of %d open matched no row", ErrCounterDrift, r.ID, amount, r.OpenMinor)
 	}
 	if final != statusReleased {
 		return nil
@@ -103,7 +107,7 @@ func settle(ctx context.Context, q *db.Queries, r locked, amount int64, final st
 		return err
 	}
 	if n != 1 {
-		return fmt.Errorf("reservation %s: limit_usage for %s is missing or below %d", r.ID, r.UsageDate.Format("2006-01-02"), amount)
+		return fmt.Errorf("%w: reservation %s: limit_usage for %s is missing or below %d", ErrCounterDrift, r.ID, r.UsageDate.Format("2006-01-02"), amount)
 	}
 	return nil
 }

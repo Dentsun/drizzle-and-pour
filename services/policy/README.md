@@ -27,6 +27,10 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 - Stale read model: card changes arrive by event and must apply within 1 second. A record that fails five times goes to `<topic>.dlq` and raises `drizzle_consumer_dead_letters_total`, so one bad record cannot stall the cards behind it.
 - Two routes free a reservation: the direct `Release` call and `hold.released`. Both are one conditional transition on `status = 'reserved'`, so a reservation ends once. An increment void is matched by the event's `increment_key` (`inc:<lifecycle_id>:<DE11>`); any other release is taken from the lifecycle's open reservations oldest first, and a release that leaves nothing held closes them all. `CAPTURED` commits instead of releasing (ADR 0044).
 
+## Local setup
+
+`deploy/compose/postgres/init/04-policy-role.sh` creates the `policy_app` role only when the Postgres volume is first created. A volume from before this service existed lacks the role and the migration's grants fail: run `make down` with volume removal, or create the role by hand.
+
 ## Layout
 
 - `cmd/policy/`: the binary's entry point: reads `DRIZZLE_POLICY_PG_USER`, `_PASSWORD` and `_DATABASE` (default role `policy_app`, database `policy`) and `DRIZZLE_KAFKA_BROKERS` (default `localhost:19092`).

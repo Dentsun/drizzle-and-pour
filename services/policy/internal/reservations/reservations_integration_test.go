@@ -4,6 +4,7 @@ package reservations_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -340,5 +341,18 @@ func TestHoldReleased_ConcurrentWithDirectRelease_OneEffect(t *testing.T) {
 	e.requireReservation("L", "000002", "released", 0)
 	if got := e.d.Used(sp); got != 2000 {
 		t.Fatalf("counter = %d, want 2000: the increment is given back once", got)
+	}
+}
+
+func TestPolicy_HoldReleased_CounterDrift_IsReportedAsSuch(t *testing.T) {
+	e := newEnv(t)
+	sp := e.d.SeedSpender()
+	e.d.Reserve(sp, "L", "000001", 2000)
+	if _, err := e.d.Owner.Exec(context.Background(), `delete from limit_usage where spender_id = $1`, sp); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.apply(released("L", 2000, 0, reversed)); !errors.Is(err, reservations.ErrCounterDrift) {
+		t.Fatalf("err = %v, want ErrCounterDrift", err)
 	}
 }

@@ -80,10 +80,10 @@ func (c *Consumer) Handle(ctx context.Context, r kafka.Record) error {
 }
 
 // classify marks the failures a retry cannot fix: an event the database refuses by a constraint (SQLSTATE class 23)
-// or one with a reason policy does not know. Everything else, such as a lost connection, is left to be retried.
+// one with a reason policy does not know, or a reservation that disagrees with the counter. Everything else, such as a lost connection, is left to be retried.
 func classify(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") || errors.Is(err, reservations.ErrUnknownReason) {
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") || errors.Is(err, reservations.ErrUnknownReason) || errors.Is(err, reservations.ErrCounterDrift) {
 		return kafka.Permanent(err)
 	}
 	return err

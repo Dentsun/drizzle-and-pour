@@ -10,6 +10,7 @@ create table inbox (
   processed_at timestamptz not null default now(),
   primary key (consumer, event_id)
 );
+comment on table inbox is 'One row per event a consumer has applied. Rows are never pruned yet; the daily prune job is not built (ADR 0044).';
 
 -- The read model of who may spend, built from card.* and agent.* events alone. source_id is the card's or the agent's ID.
 -- For an agent, ledger_account_id is its sub-account and the limits and lists are the agent's.
