@@ -711,7 +711,7 @@ func (x *Hold) GetUpdatedAt() *timestamppb.Timestamp {
 
 type CreateAccountRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// customer:<account_id> only; the code is the idempotency key.
+	// customer:<account_id> or customer:<account_id>:agent:<agent> only, no part empty or holding ':' or spaces; the code is the idempotency key.
 	Code          string `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

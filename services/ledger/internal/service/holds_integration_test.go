@@ -690,7 +690,7 @@ func TestIncrementVoid_RacingIncrementNeverLeavesItsMoneyHeld(t *testing.T) {
 
 // Several hundred mixed calls against three accounts and a small pool of lifecycles, so every operation
 // collides with others on the same hold and the same balance row. A deadlock or serialization failure surfaces
-// as codes.Internal (the service logs the cause), so only business refusals count as acceptable.
+// as codes.Aborted (the service logs the cause), so only business refusals count as acceptable.
 func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	accounts := []string{e.customer(t, "a", 6000), e.customer(t, "b", 6000), e.customer(t, "c", 6000)}

@@ -21,6 +21,9 @@ const (
 	pgCheckViolation  = "23514"
 	pgOutOfRange      = "22003"
 
+	pgDeadlock             = "40P01"
+	pgSerializationFailure = "40001"
+
 	constraintReversesFK = "transactions_reverses_fkey"
 )
 
@@ -66,7 +69,8 @@ func violates(err error, sqlstate, constraint string) bool {
 }
 
 // failed turns whatever a transaction body or the commit returned into a status error. Status errors pass
-// through; the commit-time balance trigger (the backstop behind posting.Validate) becomes UNBALANCED.
+// through; the commit-time balance trigger (the backstop behind posting.Validate) becomes UNBALANCED; a deadlock
+// or serialization failure becomes ABORTED, the one status a caller may retry with the same key.
 func failed(op string, err error) error {
 	if _, ok := status.FromError(err); ok {
 		return err
@@ -76,6 +80,10 @@ func failed(op string, err error) error {
 	}
 	if pgErr := pgError(err); pgErr != nil && pgErr.Code == pgOutOfRange {
 		return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING, "a balance would leave the int64 range")
+	}
+	if pgErr := pgError(err); pgErr != nil && (pgErr.Code == pgDeadlock || pgErr.Code == pgSerializationFailure) {
+		slog.Warn("ledger call aborted", "op", op, "err", err)
+		return status.Error(codes.Aborted, op+" aborted by the database; it rolled back, so retry with the same idempotency key")
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return status.FromContextError(err).Err()

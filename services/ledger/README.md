@@ -148,10 +148,11 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 
 | Property | Asserts | INV |
 | --- | --- | --- |
-| `TestProperty_BooksBalance` | `TrialBalance` balanced, `replay.Check` clean, and no call ends `Internal` (a deadlock) | 1, 2 |
+| `TestProperty_BooksBalance` | `TrialBalance` balanced, `replay.Check` clean, and no call ends `Internal` or `Aborted` (a deadlock) | 1, 2 |
 | `TestProperty_NoOverspend` | a customer that no `clearing`, `ach_return` or capture touches is never read with negative available funds, during the run (an observer polls) or after | 4 |
 | `TestProperty_IdempotentReplay` | the calls that succeeded, sent again concurrently with the same keys, succeed again with the same result and change no table, balance `version` or hold `updated_at`; a second `ExpireHolds` with the same `as_of` expires nothing | 5 |
 | `TestProperty_HoldStateMachine` | an observer paging `ListHolds` never sees a hold leave a final state or a final hold holding funds; captured amounts equal the capture events; `held` matches the active holds | 6 |
+| `TestProperty_AgentPostingsNeverMoveMoneyBetweenCustomers` | with `agent_allocate` and `agent_return` mixed with cross-customer attempts, every customer's main account plus agent sub-accounts keeps its total, every cross-customer call is refused, nobody goes below zero, the books balance and `replay.Check` is clean | 1, 2, 4 |
 | `TestProperty_ReplayMatchesStored` | `replay.Check` clean, and `TrialBalance(as_of = the newest transaction)` equals the stored balances | 2 |
 
 ## Failure modes
@@ -159,10 +160,10 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 - Outbox insert fails (or the commit does): the whole call, change and events, rolls back and returns `Internal`; nothing was published and the key is not burned, so the caller retries.
 - Unbalanced transaction: refused with `UNBALANCED` before any write; if it ever got that far, rejected at commit by a deferred trigger (INV-1).
 - Update or delete of an entry: impossible, the role has no such grant (INV-3).
-- A posting that does not fit its type, or an unknown type: `INVALID_POSTING`. `CreateAccount` with anything but `customer:<id>` also returns `INVALID_POSTING`, the closest Reason, so a typo cannot create a system account.
+- A posting that does not fit its type, or an unknown type: `INVALID_POSTING`. `CreateAccount` with anything but `customer:<id>` or `customer:<id>:agent:<agent>` (each part non-empty, with no `:` or whitespace) also returns `INVALID_POSTING`, the closest Reason, so a typo cannot create a system account and no customer id can pose as another customer's agent. An `agent_allocate` or `agent_return` that names two customers' accounts, or the wrong side (main to main, sub-account to sub-account), is `INVALID_POSTING` too.
 - Unknown account code: `ACCOUNT_NOT_FOUND`.
-- Customer overdraft: only `clearing` and `ach_return` can debit a customer without a funds check. An `adjustment` may debit a customer only within `posted - held`, in the same `UPDATE` that applies it; otherwise `INSUFFICIENT_FUNDS` and nothing is written.
-- Deadlocks: balance rows are updated in ascending account-ID order, one shared function for every posting.
+- Customer overdraft: only `clearing` and `ach_return` can debit a customer without a funds check. An `adjustment`, `agent_allocate` or `agent_return` may debit a customer-side account only within `posted - held`, in the same `UPDATE` that applies it; otherwise `INSUFFICIENT_FUNDS` and nothing is written.
+- Deadlocks: balance rows are updated in ascending account-ID order, one shared function for every posting. If Postgres still detects a deadlock (`40P01`) or a serialization failure (`40001`), the call returns gRPC `ABORTED` with no Reason: the transaction rolled back, nothing was written and the key is not burned, so the caller retries with the same key. `TestDeadlock_MapsToAborted` forces one from outside the service, by holding the higher-ID balance row, so the service blocks on it, and then asking for the lower one; `TestFailed_DeadlockAndSerializationFailureAreAborted` covers the mapping alone. A per-hold deadlock inside `ExpireHolds` is the one exception (see ExpireHolds).
 - More than 100 entries in one transaction, or a balance that would leave the int64 range: `INVALID_POSTING`.
 - Known gap (design doc section 9, ADR 0017): a balanced pair of entries added later to an already committed transaction passes the trigger, because the `entry_count` seal is deferred on purpose. An unbalancing late entry is refused.
 - Known gap: `-0.0` in `reference` replays as `0.0`: `jsonb` numbers have no negative zero. The values are equal, the bytes differ.
@@ -219,7 +220,7 @@ The caller sends the clearing record's ID as the key (`clr:<file_id>:<seq>`), th
 - **Claim order.** `PostTransaction` claims its key before touching a balance. A capture cannot: `overdrawn` depends on the customer's balance, `transactions` rows are insert-only, and the customer row sorts after `network_payable` and `interchange_revenue`. So a capture locks the hold, then the balance rows it will touch in ascending ID (`select ... for no key update`), reads the customer's balance, and only then inserts the transaction. Two captures of one key meet on the hold row, or on the first balance row, so neither holds a lock the other's key insert waits behind. A failing first request has claimed nothing, so its key stays free.
 - **Overflow.** `captured_minor` or a balance leaving the int64 range is `INVALID_POSTING`, and nothing is written.
 
-Shortcut: two requests can deadlock here when a `CaptureHold` shares a key string with another call that touches the same customer: a `PostTransaction` posting the same accounts, or a place, increment or release on another hold of that customer (the capture waits on the key while holding the customer's balance row, the other call waits on that balance row); Postgres aborts one with `Internal` (reasoned, not tested; `TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock` does test that a capture and a refund on one customer cannot deadlock, which fails if the capture locks balances in descending ID order). Callers use the `clr:` namespace for both purchases and refunds but each record is only ever one of them; upgrade: map `40P01` to `ABORTED` so callers can retry.
+Retryable case: two requests can deadlock here when a `CaptureHold` shares a key string with another call that touches the same customer: a `PostTransaction` posting the same accounts, or a place, increment or release on another hold of that customer (the capture waits on the key while holding the customer's balance row, the other call waits on that balance row); Postgres aborts one, which returns `ABORTED` (the deadlock itself is reasoned, not tested; `TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock` does test that a capture and a refund on one customer cannot deadlock, which fails if the capture locks balances in descending ID order). Callers use the `clr:` namespace for both purchases and refunds but each record is only ever one of them. A deadlock on one hold inside `ExpireHolds` is still folded into that call's aggregate `Internal` error, the one exception to the `ABORTED` mapping.
 
 ### ExpireHolds
 
@@ -237,10 +238,21 @@ Shortcuts (holds):
 
 The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the hold properties reuse it.
 
+## Agent sub-accounts
+
+An agent's budget is a ledger account, so the ledger caps it. A customer's main account is `customer:<account>`; each of its agents has a sub-account `customer:<account>:agent:<agent>`, created with `CreateAccount` like any customer account (a liability, credit-normal). To holds, clearing and the backing check a sub-account is just a customer account.
+
+| Type | Debit | Credit |
+| --- | --- | --- |
+| `agent_allocate` | the customer's main account | one of that customer's agent sub-accounts |
+| `agent_return` | one of that customer's agent sub-accounts | the customer's main account |
+
+Both are funds-checked like an `adjustment` (the debited account's `posted - held` must cover the amount, in the same `UPDATE`) and refused with `INVALID_POSTING` when the entries name accounts of more than one customer; the owner is the part of the code before `:agent:`. The debit lowers one liability and the credit raises another, so INV-1 and INV-2 hold and INV-4 holds because of the funds check. Tests: `TestPosting_AgentAllocate_FundsChecked`, `TestPosting_AgentPostings_RefuseCrossCustomer`, `TestAgentAllocateReturn_Duplicate` and `_Concurrent`, and the property in the table above.
+
 ## Built so far (M1 steps 1.1 to 1.5)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
-- `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance`, idempotent: a repeat returns the stored result.
+- `CreateAccount`, `PostTransaction` (all fourteen types, rule table in `internal/posting`) and `GetBalance`, idempotent: a repeat returns the stored result.
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
 - `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
 - Five events through the outbox, written in the same transaction as the change.
