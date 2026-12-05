@@ -7,6 +7,7 @@
 package ledgerv1
 
 import (
+	v1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	structpb "google.golang.org/protobuf/types/known/structpb"
@@ -22,91 +23,6 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
-
-// Reason says why a call was refused. It travels in LedgerError.
-type Reason int32
-
-const (
-	Reason_REASON_UNSPECIFIED            Reason = 0
-	Reason_REASON_INSUFFICIENT_FUNDS     Reason = 1
-	Reason_REASON_CARD_NOT_FOUND         Reason = 2
-	Reason_REASON_CARD_INACTIVE          Reason = 3
-	Reason_REASON_CARD_EXPIRED           Reason = 4
-	Reason_REASON_CURRENCY_NOT_SUPPORTED Reason = 5
-	Reason_REASON_MCC_BLOCKED            Reason = 6
-	Reason_REASON_LIMIT_EXCEEDED         Reason = 7
-	Reason_REASON_HOLD_NOT_FOUND         Reason = 8
-	Reason_REASON_HOLD_NOT_ACTIVE        Reason = 9
-	Reason_REASON_UNBALANCED             Reason = 10
-	Reason_REASON_ACCOUNT_NOT_FOUND      Reason = 11
-	// A tombstone exists for this lifecycle ID or increment key.
-	Reason_REASON_LIFECYCLE_REVERSED Reason = 12
-	// The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
-	Reason_REASON_INVALID_POSTING Reason = 13
-)
-
-// Enum value maps for Reason.
-var (
-	Reason_name = map[int32]string{
-		0:  "REASON_UNSPECIFIED",
-		1:  "REASON_INSUFFICIENT_FUNDS",
-		2:  "REASON_CARD_NOT_FOUND",
-		3:  "REASON_CARD_INACTIVE",
-		4:  "REASON_CARD_EXPIRED",
-		5:  "REASON_CURRENCY_NOT_SUPPORTED",
-		6:  "REASON_MCC_BLOCKED",
-		7:  "REASON_LIMIT_EXCEEDED",
-		8:  "REASON_HOLD_NOT_FOUND",
-		9:  "REASON_HOLD_NOT_ACTIVE",
-		10: "REASON_UNBALANCED",
-		11: "REASON_ACCOUNT_NOT_FOUND",
-		12: "REASON_LIFECYCLE_REVERSED",
-		13: "REASON_INVALID_POSTING",
-	}
-	Reason_value = map[string]int32{
-		"REASON_UNSPECIFIED":            0,
-		"REASON_INSUFFICIENT_FUNDS":     1,
-		"REASON_CARD_NOT_FOUND":         2,
-		"REASON_CARD_INACTIVE":          3,
-		"REASON_CARD_EXPIRED":           4,
-		"REASON_CURRENCY_NOT_SUPPORTED": 5,
-		"REASON_MCC_BLOCKED":            6,
-		"REASON_LIMIT_EXCEEDED":         7,
-		"REASON_HOLD_NOT_FOUND":         8,
-		"REASON_HOLD_NOT_ACTIVE":        9,
-		"REASON_UNBALANCED":             10,
-		"REASON_ACCOUNT_NOT_FOUND":      11,
-		"REASON_LIFECYCLE_REVERSED":     12,
-		"REASON_INVALID_POSTING":        13,
-	}
-)
-
-func (x Reason) Enum() *Reason {
-	p := new(Reason)
-	*p = x
-	return p
-}
-
-func (x Reason) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (Reason) Descriptor() protoreflect.EnumDescriptor {
-	return file_drizzle_ledger_v1_ledger_proto_enumTypes[0].Descriptor()
-}
-
-func (Reason) Type() protoreflect.EnumType {
-	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[0]
-}
-
-func (x Reason) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use Reason.Descriptor instead.
-func (Reason) EnumDescriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{0}
-}
 
 type Direction int32
 
@@ -141,11 +57,11 @@ func (x Direction) String() string {
 }
 
 func (Direction) Descriptor() protoreflect.EnumDescriptor {
-	return file_drizzle_ledger_v1_ledger_proto_enumTypes[1].Descriptor()
+	return file_drizzle_ledger_v1_ledger_proto_enumTypes[0].Descriptor()
 }
 
 func (Direction) Type() protoreflect.EnumType {
-	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[1]
+	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[0]
 }
 
 func (x Direction) Number() protoreflect.EnumNumber {
@@ -154,7 +70,7 @@ func (x Direction) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Direction.Descriptor instead.
 func (Direction) EnumDescriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{1}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{0}
 }
 
 type HoldStatus int32
@@ -196,11 +112,11 @@ func (x HoldStatus) String() string {
 }
 
 func (HoldStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_drizzle_ledger_v1_ledger_proto_enumTypes[2].Descriptor()
+	return file_drizzle_ledger_v1_ledger_proto_enumTypes[1].Descriptor()
 }
 
 func (HoldStatus) Type() protoreflect.EnumType {
-	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[2]
+	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[1]
 }
 
 func (x HoldStatus) Number() protoreflect.EnumNumber {
@@ -209,7 +125,7 @@ func (x HoldStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HoldStatus.Descriptor instead.
 func (HoldStatus) EnumDescriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{2}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{1}
 }
 
 type MatchKind int32
@@ -248,11 +164,11 @@ func (x MatchKind) String() string {
 }
 
 func (MatchKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_drizzle_ledger_v1_ledger_proto_enumTypes[3].Descriptor()
+	return file_drizzle_ledger_v1_ledger_proto_enumTypes[2].Descriptor()
 }
 
 func (MatchKind) Type() protoreflect.EnumType {
-	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[3]
+	return &file_drizzle_ledger_v1_ledger_proto_enumTypes[2]
 }
 
 func (x MatchKind) Number() protoreflect.EnumNumber {
@@ -261,73 +177,20 @@ func (x MatchKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MatchKind.Descriptor instead.
 func (MatchKind) EnumDescriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{3}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{2}
 }
 
-// Money is an amount in minor units (cents for USD) with its ISO 4217 code.
-type Money struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AmountMinor   int64                  `protobuf:"varint,1,opt,name=amount_minor,json=amountMinor,proto3" json:"amount_minor,omitempty"`
-	Currency      string                 `protobuf:"bytes,2,opt,name=currency,proto3" json:"currency,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Money) Reset() {
-	*x = Money{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Money) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Money) ProtoMessage() {}
-
-func (x *Money) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Money.ProtoReflect.Descriptor instead.
-func (*Money) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *Money) GetAmountMinor() int64 {
-	if x != nil {
-		return x.AmountMinor
-	}
-	return 0
-}
-
-func (x *Money) GetCurrency() string {
-	if x != nil {
-		return x.Currency
-	}
-	return ""
-}
-
-// LedgerError is the one detail attached to every refusal that has a Reason (see status.WithDetails).
+// LedgerError is the one detail attached to every refusal that has a drizzle.common.v1.Reason (see status.WithDetails).
 type LedgerError struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        Reason                 `protobuf:"varint,1,opt,name=reason,proto3,enum=drizzle.ledger.v1.Reason" json:"reason,omitempty"`
+	Reason        v1.Reason              `protobuf:"varint,1,opt,name=reason,proto3,enum=drizzle.common.v1.Reason" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LedgerError) Reset() {
 	*x = LedgerError{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[1]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -339,7 +202,7 @@ func (x *LedgerError) String() string {
 func (*LedgerError) ProtoMessage() {}
 
 func (x *LedgerError) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[1]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -352,14 +215,14 @@ func (x *LedgerError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LedgerError.ProtoReflect.Descriptor instead.
 func (*LedgerError) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{1}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *LedgerError) GetReason() Reason {
+func (x *LedgerError) GetReason() v1.Reason {
 	if x != nil {
 		return x.Reason
 	}
-	return Reason_REASON_UNSPECIFIED
+	return v1.Reason(0)
 }
 
 type Account struct {
@@ -375,7 +238,7 @@ type Account struct {
 
 func (x *Account) Reset() {
 	*x = Account{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[2]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -387,7 +250,7 @@ func (x *Account) String() string {
 func (*Account) ProtoMessage() {}
 
 func (x *Account) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[2]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -400,7 +263,7 @@ func (x *Account) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Account.ProtoReflect.Descriptor instead.
 func (*Account) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{2}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *Account) GetId() string {
@@ -442,7 +305,7 @@ type Entry struct {
 
 func (x *Entry) Reset() {
 	*x = Entry{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[3]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -454,7 +317,7 @@ func (x *Entry) String() string {
 func (*Entry) ProtoMessage() {}
 
 func (x *Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[3]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -467,7 +330,7 @@ func (x *Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Entry.ProtoReflect.Descriptor instead.
 func (*Entry) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{3}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Entry) GetAccountCode() string {
@@ -509,7 +372,7 @@ type Transaction struct {
 
 func (x *Transaction) Reset() {
 	*x = Transaction{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[4]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -521,7 +384,7 @@ func (x *Transaction) String() string {
 func (*Transaction) ProtoMessage() {}
 
 func (x *Transaction) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[4]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -534,7 +397,7 @@ func (x *Transaction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Transaction.ProtoReflect.Descriptor instead.
 func (*Transaction) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{4}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Transaction) GetId() string {
@@ -611,7 +474,7 @@ type Hold struct {
 
 func (x *Hold) Reset() {
 	*x = Hold{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[5]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +486,7 @@ func (x *Hold) String() string {
 func (*Hold) ProtoMessage() {}
 
 func (x *Hold) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[5]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +499,7 @@ func (x *Hold) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hold.ProtoReflect.Descriptor instead.
 func (*Hold) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{5}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Hold) GetId() string {
@@ -719,7 +582,7 @@ type CreateAccountRequest struct {
 
 func (x *CreateAccountRequest) Reset() {
 	*x = CreateAccountRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[6]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -731,7 +594,7 @@ func (x *CreateAccountRequest) String() string {
 func (*CreateAccountRequest) ProtoMessage() {}
 
 func (x *CreateAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[6]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -744,7 +607,7 @@ func (x *CreateAccountRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAccountRequest.ProtoReflect.Descriptor instead.
 func (*CreateAccountRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{6}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CreateAccountRequest) GetCode() string {
@@ -763,7 +626,7 @@ type CreateAccountResponse struct {
 
 func (x *CreateAccountResponse) Reset() {
 	*x = CreateAccountResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[7]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -775,7 +638,7 @@ func (x *CreateAccountResponse) String() string {
 func (*CreateAccountResponse) ProtoMessage() {}
 
 func (x *CreateAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[7]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -788,7 +651,7 @@ func (x *CreateAccountResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAccountResponse.ProtoReflect.Descriptor instead.
 func (*CreateAccountResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{7}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CreateAccountResponse) GetAccount() *Account {
@@ -818,7 +681,7 @@ type PostTransactionRequest struct {
 
 func (x *PostTransactionRequest) Reset() {
 	*x = PostTransactionRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[8]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -830,7 +693,7 @@ func (x *PostTransactionRequest) String() string {
 func (*PostTransactionRequest) ProtoMessage() {}
 
 func (x *PostTransactionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[8]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -843,7 +706,7 @@ func (x *PostTransactionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PostTransactionRequest.ProtoReflect.Descriptor instead.
 func (*PostTransactionRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{8}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PostTransactionRequest) GetIdempotencyKey() string {
@@ -897,7 +760,7 @@ type PostTransactionResponse struct {
 
 func (x *PostTransactionResponse) Reset() {
 	*x = PostTransactionResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[9]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -909,7 +772,7 @@ func (x *PostTransactionResponse) String() string {
 func (*PostTransactionResponse) ProtoMessage() {}
 
 func (x *PostTransactionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[9]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -922,7 +785,7 @@ func (x *PostTransactionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PostTransactionResponse.ProtoReflect.Descriptor instead.
 func (*PostTransactionResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{9}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *PostTransactionResponse) GetTransaction() *Transaction {
@@ -937,7 +800,7 @@ type PlaceHoldRequest struct {
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	AccountId      string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	LifecycleId    string                 `protobuf:"bytes,3,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
-	Amount         *Money                 `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
+	Amount         *v1.Money              `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
 	ExpiresAt      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -945,7 +808,7 @@ type PlaceHoldRequest struct {
 
 func (x *PlaceHoldRequest) Reset() {
 	*x = PlaceHoldRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[10]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -957,7 +820,7 @@ func (x *PlaceHoldRequest) String() string {
 func (*PlaceHoldRequest) ProtoMessage() {}
 
 func (x *PlaceHoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[10]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -970,7 +833,7 @@ func (x *PlaceHoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlaceHoldRequest.ProtoReflect.Descriptor instead.
 func (*PlaceHoldRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{10}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *PlaceHoldRequest) GetIdempotencyKey() string {
@@ -994,7 +857,7 @@ func (x *PlaceHoldRequest) GetLifecycleId() string {
 	return ""
 }
 
-func (x *PlaceHoldRequest) GetAmount() *Money {
+func (x *PlaceHoldRequest) GetAmount() *v1.Money {
 	if x != nil {
 		return x.Amount
 	}
@@ -1017,7 +880,7 @@ type PlaceHoldResponse struct {
 
 func (x *PlaceHoldResponse) Reset() {
 	*x = PlaceHoldResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[11]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1029,7 +892,7 @@ func (x *PlaceHoldResponse) String() string {
 func (*PlaceHoldResponse) ProtoMessage() {}
 
 func (x *PlaceHoldResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[11]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1042,7 +905,7 @@ func (x *PlaceHoldResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlaceHoldResponse.ProtoReflect.Descriptor instead.
 func (*PlaceHoldResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{11}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PlaceHoldResponse) GetHold() *Hold {
@@ -1055,16 +918,16 @@ func (x *PlaceHoldResponse) GetHold() *Hold {
 type IncrementHoldRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Also the key a later ReleaseHold names in increment_key to void this increment.
-	IdempotencyKey string `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	LifecycleId    string `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
-	Amount         *Money `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	IdempotencyKey string    `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	LifecycleId    string    `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
+	Amount         *v1.Money `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
 
 func (x *IncrementHoldRequest) Reset() {
 	*x = IncrementHoldRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[12]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +939,7 @@ func (x *IncrementHoldRequest) String() string {
 func (*IncrementHoldRequest) ProtoMessage() {}
 
 func (x *IncrementHoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[12]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +952,7 @@ func (x *IncrementHoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IncrementHoldRequest.ProtoReflect.Descriptor instead.
 func (*IncrementHoldRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{12}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *IncrementHoldRequest) GetIdempotencyKey() string {
@@ -1106,7 +969,7 @@ func (x *IncrementHoldRequest) GetLifecycleId() string {
 	return ""
 }
 
-func (x *IncrementHoldRequest) GetAmount() *Money {
+func (x *IncrementHoldRequest) GetAmount() *v1.Money {
 	if x != nil {
 		return x.Amount
 	}
@@ -1122,7 +985,7 @@ type IncrementHoldResponse struct {
 
 func (x *IncrementHoldResponse) Reset() {
 	*x = IncrementHoldResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[13]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1134,7 +997,7 @@ func (x *IncrementHoldResponse) String() string {
 func (*IncrementHoldResponse) ProtoMessage() {}
 
 func (x *IncrementHoldResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[13]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1147,7 +1010,7 @@ func (x *IncrementHoldResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IncrementHoldResponse.ProtoReflect.Descriptor instead.
 func (*IncrementHoldResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{13}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *IncrementHoldResponse) GetHold() *Hold {
@@ -1172,7 +1035,7 @@ type ReleaseHoldRequest struct {
 
 func (x *ReleaseHoldRequest) Reset() {
 	*x = ReleaseHoldRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[14]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1184,7 +1047,7 @@ func (x *ReleaseHoldRequest) String() string {
 func (*ReleaseHoldRequest) ProtoMessage() {}
 
 func (x *ReleaseHoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[14]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1197,7 +1060,7 @@ func (x *ReleaseHoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseHoldRequest.ProtoReflect.Descriptor instead.
 func (*ReleaseHoldRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{14}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ReleaseHoldRequest) GetIdempotencyKey() string {
@@ -1237,7 +1100,7 @@ type ReleaseHoldResponse struct {
 
 func (x *ReleaseHoldResponse) Reset() {
 	*x = ReleaseHoldResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[15]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1249,7 +1112,7 @@ func (x *ReleaseHoldResponse) String() string {
 func (*ReleaseHoldResponse) ProtoMessage() {}
 
 func (x *ReleaseHoldResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[15]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1262,7 +1125,7 @@ func (x *ReleaseHoldResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseHoldResponse.ProtoReflect.Descriptor instead.
 func (*ReleaseHoldResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{15}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ReleaseHoldResponse) GetHold() *Hold {
@@ -1277,10 +1140,10 @@ type CaptureHoldRequest struct {
 	// The clearing record ID.
 	IdempotencyKey string `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	// May match no hold: the clearing is force-posted.
-	LifecycleId      string `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
-	AccountId        string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	Amount           *Money `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
-	InterchangeMinor int64  `protobuf:"varint,5,opt,name=interchange_minor,json=interchangeMinor,proto3" json:"interchange_minor,omitempty"`
+	LifecycleId      string    `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
+	AccountId        string    `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	Amount           *v1.Money `protobuf:"bytes,4,opt,name=amount,proto3" json:"amount,omitempty"`
+	InterchangeMinor int64     `protobuf:"varint,5,opt,name=interchange_minor,json=interchangeMinor,proto3" json:"interchange_minor,omitempty"`
 	// False when more clearings will follow.
 	Final         bool   `protobuf:"varint,6,opt,name=final,proto3" json:"final,omitempty"`
 	BusinessDate  string `protobuf:"bytes,7,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -1290,7 +1153,7 @@ type CaptureHoldRequest struct {
 
 func (x *CaptureHoldRequest) Reset() {
 	*x = CaptureHoldRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[16]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1302,7 +1165,7 @@ func (x *CaptureHoldRequest) String() string {
 func (*CaptureHoldRequest) ProtoMessage() {}
 
 func (x *CaptureHoldRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[16]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1315,7 +1178,7 @@ func (x *CaptureHoldRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureHoldRequest.ProtoReflect.Descriptor instead.
 func (*CaptureHoldRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{16}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *CaptureHoldRequest) GetIdempotencyKey() string {
@@ -1339,7 +1202,7 @@ func (x *CaptureHoldRequest) GetAccountId() string {
 	return ""
 }
 
-func (x *CaptureHoldRequest) GetAmount() *Money {
+func (x *CaptureHoldRequest) GetAmount() *v1.Money {
 	if x != nil {
 		return x.Amount
 	}
@@ -1379,7 +1242,7 @@ type CaptureHoldResponse struct {
 
 func (x *CaptureHoldResponse) Reset() {
 	*x = CaptureHoldResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[17]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1391,7 +1254,7 @@ func (x *CaptureHoldResponse) String() string {
 func (*CaptureHoldResponse) ProtoMessage() {}
 
 func (x *CaptureHoldResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[17]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1404,7 +1267,7 @@ func (x *CaptureHoldResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureHoldResponse.ProtoReflect.Descriptor instead.
 func (*CaptureHoldResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{17}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CaptureHoldResponse) GetTransaction() *Transaction {
@@ -1445,7 +1308,7 @@ type ExpireHoldsRequest struct {
 
 func (x *ExpireHoldsRequest) Reset() {
 	*x = ExpireHoldsRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[18]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1457,7 +1320,7 @@ func (x *ExpireHoldsRequest) String() string {
 func (*ExpireHoldsRequest) ProtoMessage() {}
 
 func (x *ExpireHoldsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[18]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1470,7 +1333,7 @@ func (x *ExpireHoldsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpireHoldsRequest.ProtoReflect.Descriptor instead.
 func (*ExpireHoldsRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{18}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ExpireHoldsRequest) GetAsOf() *timestamppb.Timestamp {
@@ -1489,7 +1352,7 @@ type ExpireHoldsResponse struct {
 
 func (x *ExpireHoldsResponse) Reset() {
 	*x = ExpireHoldsResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[19]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1501,7 +1364,7 @@ func (x *ExpireHoldsResponse) String() string {
 func (*ExpireHoldsResponse) ProtoMessage() {}
 
 func (x *ExpireHoldsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[19]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1514,7 +1377,7 @@ func (x *ExpireHoldsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExpireHoldsResponse.ProtoReflect.Descriptor instead.
 func (*ExpireHoldsResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{19}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ExpireHoldsResponse) GetHolds() []*Hold {
@@ -1541,7 +1404,7 @@ type GetBalanceRequest struct {
 
 func (x *GetBalanceRequest) Reset() {
 	*x = GetBalanceRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[20]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1553,7 +1416,7 @@ func (x *GetBalanceRequest) String() string {
 func (*GetBalanceRequest) ProtoMessage() {}
 
 func (x *GetBalanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[20]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1566,7 +1429,7 @@ func (x *GetBalanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBalanceRequest.ProtoReflect.Descriptor instead.
 func (*GetBalanceRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{20}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetBalanceRequest) GetAccount() isGetBalanceRequest_Account {
@@ -1633,7 +1496,7 @@ type Balance struct {
 
 func (x *Balance) Reset() {
 	*x = Balance{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[21]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1645,7 +1508,7 @@ func (x *Balance) String() string {
 func (*Balance) ProtoMessage() {}
 
 func (x *Balance) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[21]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1658,7 +1521,7 @@ func (x *Balance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Balance.ProtoReflect.Descriptor instead.
 func (*Balance) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{21}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Balance) GetAccountId() string {
@@ -1712,7 +1575,7 @@ type GetBalanceResponse struct {
 
 func (x *GetBalanceResponse) Reset() {
 	*x = GetBalanceResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[22]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1724,7 +1587,7 @@ func (x *GetBalanceResponse) String() string {
 func (*GetBalanceResponse) ProtoMessage() {}
 
 func (x *GetBalanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[22]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1737,7 +1600,7 @@ func (x *GetBalanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBalanceResponse.ProtoReflect.Descriptor instead.
 func (*GetBalanceResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{22}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetBalanceResponse) GetBalance() *Balance {
@@ -1759,7 +1622,7 @@ type ListTransactionsRequest struct {
 
 func (x *ListTransactionsRequest) Reset() {
 	*x = ListTransactionsRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[23]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1771,7 +1634,7 @@ func (x *ListTransactionsRequest) String() string {
 func (*ListTransactionsRequest) ProtoMessage() {}
 
 func (x *ListTransactionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[23]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1784,7 +1647,7 @@ func (x *ListTransactionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTransactionsRequest.ProtoReflect.Descriptor instead.
 func (*ListTransactionsRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{23}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListTransactionsRequest) GetLimit() int32 {
@@ -1812,7 +1675,7 @@ type ListTransactionsResponse struct {
 
 func (x *ListTransactionsResponse) Reset() {
 	*x = ListTransactionsResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[24]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1824,7 +1687,7 @@ func (x *ListTransactionsResponse) String() string {
 func (*ListTransactionsResponse) ProtoMessage() {}
 
 func (x *ListTransactionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[24]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1837,7 +1700,7 @@ func (x *ListTransactionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTransactionsResponse.ProtoReflect.Descriptor instead.
 func (*ListTransactionsResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{24}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListTransactionsResponse) GetTransactions() []*Transaction {
@@ -1866,7 +1729,7 @@ type ListHoldsRequest struct {
 
 func (x *ListHoldsRequest) Reset() {
 	*x = ListHoldsRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[25]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1878,7 +1741,7 @@ func (x *ListHoldsRequest) String() string {
 func (*ListHoldsRequest) ProtoMessage() {}
 
 func (x *ListHoldsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[25]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1891,7 +1754,7 @@ func (x *ListHoldsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHoldsRequest.ProtoReflect.Descriptor instead.
 func (*ListHoldsRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{25}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ListHoldsRequest) GetLimit() int32 {
@@ -1918,7 +1781,7 @@ type ListHoldsResponse struct {
 
 func (x *ListHoldsResponse) Reset() {
 	*x = ListHoldsResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[26]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1930,7 +1793,7 @@ func (x *ListHoldsResponse) String() string {
 func (*ListHoldsResponse) ProtoMessage() {}
 
 func (x *ListHoldsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[26]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1943,7 +1806,7 @@ func (x *ListHoldsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHoldsResponse.ProtoReflect.Descriptor instead.
 func (*ListHoldsResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{26}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ListHoldsResponse) GetHolds() []*Hold {
@@ -1970,7 +1833,7 @@ type TrialBalanceRequest struct {
 
 func (x *TrialBalanceRequest) Reset() {
 	*x = TrialBalanceRequest{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[27]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1982,7 +1845,7 @@ func (x *TrialBalanceRequest) String() string {
 func (*TrialBalanceRequest) ProtoMessage() {}
 
 func (x *TrialBalanceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[27]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1995,7 +1858,7 @@ func (x *TrialBalanceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrialBalanceRequest.ProtoReflect.Descriptor instead.
 func (*TrialBalanceRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{27}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *TrialBalanceRequest) GetAsOf() *timestamppb.Timestamp {
@@ -2019,7 +1882,7 @@ type TrialBalanceResponse struct {
 
 func (x *TrialBalanceResponse) Reset() {
 	*x = TrialBalanceResponse{}
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[28]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2031,7 +1894,7 @@ func (x *TrialBalanceResponse) String() string {
 func (*TrialBalanceResponse) ProtoMessage() {}
 
 func (x *TrialBalanceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[28]
+	mi := &file_drizzle_ledger_v1_ledger_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2044,7 +1907,7 @@ func (x *TrialBalanceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrialBalanceResponse.ProtoReflect.Descriptor instead.
 func (*TrialBalanceResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{28}
+	return file_drizzle_ledger_v1_ledger_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *TrialBalanceResponse) GetDebitNormalMinor() int64 {
@@ -2079,12 +1942,9 @@ var File_drizzle_ledger_v1_ledger_proto protoreflect.FileDescriptor
 
 const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\n" +
-	"\x1edrizzle/ledger/v1/ledger.proto\x12\x11drizzle.ledger.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"F\n" +
-	"\x05Money\x12!\n" +
-	"\famount_minor\x18\x01 \x01(\x03R\vamountMinor\x12\x1a\n" +
-	"\bcurrency\x18\x02 \x01(\tR\bcurrency\"@\n" +
+	"\x1edrizzle/ledger/v1/ledger.proto\x12\x11drizzle.ledger.v1\x1a\x1edrizzle/common/v1/common.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"@\n" +
 	"\vLedgerError\x121\n" +
-	"\x06reason\x18\x01 \x01(\x0e2\x19.drizzle.ledger.v1.ReasonR\x06reason\"]\n" +
+	"\x06reason\x18\x01 \x01(\x0e2\x19.drizzle.common.v1.ReasonR\x06reason\"]\n" +
 	"\aAccount\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x12\n" +
@@ -2139,7 +1999,7 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12!\n" +
 	"\flifecycle_id\x18\x03 \x01(\tR\vlifecycleId\x120\n" +
-	"\x06amount\x18\x04 \x01(\v2\x18.drizzle.ledger.v1.MoneyR\x06amount\x129\n" +
+	"\x06amount\x18\x04 \x01(\v2\x18.drizzle.common.v1.MoneyR\x06amount\x129\n" +
 	"\n" +
 	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"@\n" +
 	"\x11PlaceHoldResponse\x12+\n" +
@@ -2147,7 +2007,7 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\x14IncrementHoldRequest\x12'\n" +
 	"\x0fidempotency_key\x18\x01 \x01(\tR\x0eidempotencyKey\x12!\n" +
 	"\flifecycle_id\x18\x02 \x01(\tR\vlifecycleId\x120\n" +
-	"\x06amount\x18\x03 \x01(\v2\x18.drizzle.ledger.v1.MoneyR\x06amount\"D\n" +
+	"\x06amount\x18\x03 \x01(\v2\x18.drizzle.common.v1.MoneyR\x06amount\"D\n" +
 	"\x15IncrementHoldResponse\x12+\n" +
 	"\x04hold\x18\x01 \x01(\v2\x17.drizzle.ledger.v1.HoldR\x04hold\"\xa8\x01\n" +
 	"\x12ReleaseHoldRequest\x12'\n" +
@@ -2162,7 +2022,7 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\flifecycle_id\x18\x02 \x01(\tR\vlifecycleId\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tR\taccountId\x120\n" +
-	"\x06amount\x18\x04 \x01(\v2\x18.drizzle.ledger.v1.MoneyR\x06amount\x12+\n" +
+	"\x06amount\x18\x04 \x01(\v2\x18.drizzle.common.v1.MoneyR\x06amount\x12+\n" +
 	"\x11interchange_minor\x18\x05 \x01(\x03R\x10interchangeMinor\x12\x14\n" +
 	"\x05final\x18\x06 \x01(\bR\x05final\x12#\n" +
 	"\rbusiness_date\x18\a \x01(\tR\fbusinessDate\"\xdf\x01\n" +
@@ -2213,23 +2073,7 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\x12debit_normal_minor\x18\x01 \x01(\x03R\x10debitNormalMinor\x12.\n" +
 	"\x13credit_normal_minor\x18\x02 \x01(\x03R\x11creditNormalMinor\x12\x1a\n" +
 	"\bbalanced\x18\x03 \x01(\bR\bbalanced\x126\n" +
-	"\baccounts\x18\x04 \x03(\v2\x1a.drizzle.ledger.v1.BalanceR\baccounts*\x8a\x03\n" +
-	"\x06Reason\x12\x16\n" +
-	"\x12REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +
-	"\x19REASON_INSUFFICIENT_FUNDS\x10\x01\x12\x19\n" +
-	"\x15REASON_CARD_NOT_FOUND\x10\x02\x12\x18\n" +
-	"\x14REASON_CARD_INACTIVE\x10\x03\x12\x17\n" +
-	"\x13REASON_CARD_EXPIRED\x10\x04\x12!\n" +
-	"\x1dREASON_CURRENCY_NOT_SUPPORTED\x10\x05\x12\x16\n" +
-	"\x12REASON_MCC_BLOCKED\x10\x06\x12\x19\n" +
-	"\x15REASON_LIMIT_EXCEEDED\x10\a\x12\x19\n" +
-	"\x15REASON_HOLD_NOT_FOUND\x10\b\x12\x1a\n" +
-	"\x16REASON_HOLD_NOT_ACTIVE\x10\t\x12\x15\n" +
-	"\x11REASON_UNBALANCED\x10\n" +
-	"\x12\x1c\n" +
-	"\x18REASON_ACCOUNT_NOT_FOUND\x10\v\x12\x1d\n" +
-	"\x19REASON_LIFECYCLE_REVERSED\x10\f\x12\x1a\n" +
-	"\x16REASON_INVALID_POSTING\x10\r*Q\n" +
+	"\baccounts\x18\x04 \x03(\v2\x1a.drizzle.ledger.v1.BalanceR\baccounts*Q\n" +
 	"\tDirection\x12\x19\n" +
 	"\x15DIRECTION_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fDIRECTION_DEBIT\x10\x01\x12\x14\n" +
@@ -2272,99 +2116,99 @@ func file_drizzle_ledger_v1_ledger_proto_rawDescGZIP() []byte {
 	return file_drizzle_ledger_v1_ledger_proto_rawDescData
 }
 
-var file_drizzle_ledger_v1_ledger_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_drizzle_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_drizzle_ledger_v1_ledger_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_drizzle_ledger_v1_ledger_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_drizzle_ledger_v1_ledger_proto_goTypes = []any{
-	(Reason)(0),                      // 0: drizzle.ledger.v1.Reason
-	(Direction)(0),                   // 1: drizzle.ledger.v1.Direction
-	(HoldStatus)(0),                  // 2: drizzle.ledger.v1.HoldStatus
-	(MatchKind)(0),                   // 3: drizzle.ledger.v1.MatchKind
-	(*Money)(nil),                    // 4: drizzle.ledger.v1.Money
-	(*LedgerError)(nil),              // 5: drizzle.ledger.v1.LedgerError
-	(*Account)(nil),                  // 6: drizzle.ledger.v1.Account
-	(*Entry)(nil),                    // 7: drizzle.ledger.v1.Entry
-	(*Transaction)(nil),              // 8: drizzle.ledger.v1.Transaction
-	(*Hold)(nil),                     // 9: drizzle.ledger.v1.Hold
-	(*CreateAccountRequest)(nil),     // 10: drizzle.ledger.v1.CreateAccountRequest
-	(*CreateAccountResponse)(nil),    // 11: drizzle.ledger.v1.CreateAccountResponse
-	(*PostTransactionRequest)(nil),   // 12: drizzle.ledger.v1.PostTransactionRequest
-	(*PostTransactionResponse)(nil),  // 13: drizzle.ledger.v1.PostTransactionResponse
-	(*PlaceHoldRequest)(nil),         // 14: drizzle.ledger.v1.PlaceHoldRequest
-	(*PlaceHoldResponse)(nil),        // 15: drizzle.ledger.v1.PlaceHoldResponse
-	(*IncrementHoldRequest)(nil),     // 16: drizzle.ledger.v1.IncrementHoldRequest
-	(*IncrementHoldResponse)(nil),    // 17: drizzle.ledger.v1.IncrementHoldResponse
-	(*ReleaseHoldRequest)(nil),       // 18: drizzle.ledger.v1.ReleaseHoldRequest
-	(*ReleaseHoldResponse)(nil),      // 19: drizzle.ledger.v1.ReleaseHoldResponse
-	(*CaptureHoldRequest)(nil),       // 20: drizzle.ledger.v1.CaptureHoldRequest
-	(*CaptureHoldResponse)(nil),      // 21: drizzle.ledger.v1.CaptureHoldResponse
-	(*ExpireHoldsRequest)(nil),       // 22: drizzle.ledger.v1.ExpireHoldsRequest
-	(*ExpireHoldsResponse)(nil),      // 23: drizzle.ledger.v1.ExpireHoldsResponse
-	(*GetBalanceRequest)(nil),        // 24: drizzle.ledger.v1.GetBalanceRequest
-	(*Balance)(nil),                  // 25: drizzle.ledger.v1.Balance
-	(*GetBalanceResponse)(nil),       // 26: drizzle.ledger.v1.GetBalanceResponse
-	(*ListTransactionsRequest)(nil),  // 27: drizzle.ledger.v1.ListTransactionsRequest
-	(*ListTransactionsResponse)(nil), // 28: drizzle.ledger.v1.ListTransactionsResponse
-	(*ListHoldsRequest)(nil),         // 29: drizzle.ledger.v1.ListHoldsRequest
-	(*ListHoldsResponse)(nil),        // 30: drizzle.ledger.v1.ListHoldsResponse
-	(*TrialBalanceRequest)(nil),      // 31: drizzle.ledger.v1.TrialBalanceRequest
-	(*TrialBalanceResponse)(nil),     // 32: drizzle.ledger.v1.TrialBalanceResponse
-	(*structpb.Struct)(nil),          // 33: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),    // 34: google.protobuf.Timestamp
+	(Direction)(0),                   // 0: drizzle.ledger.v1.Direction
+	(HoldStatus)(0),                  // 1: drizzle.ledger.v1.HoldStatus
+	(MatchKind)(0),                   // 2: drizzle.ledger.v1.MatchKind
+	(*LedgerError)(nil),              // 3: drizzle.ledger.v1.LedgerError
+	(*Account)(nil),                  // 4: drizzle.ledger.v1.Account
+	(*Entry)(nil),                    // 5: drizzle.ledger.v1.Entry
+	(*Transaction)(nil),              // 6: drizzle.ledger.v1.Transaction
+	(*Hold)(nil),                     // 7: drizzle.ledger.v1.Hold
+	(*CreateAccountRequest)(nil),     // 8: drizzle.ledger.v1.CreateAccountRequest
+	(*CreateAccountResponse)(nil),    // 9: drizzle.ledger.v1.CreateAccountResponse
+	(*PostTransactionRequest)(nil),   // 10: drizzle.ledger.v1.PostTransactionRequest
+	(*PostTransactionResponse)(nil),  // 11: drizzle.ledger.v1.PostTransactionResponse
+	(*PlaceHoldRequest)(nil),         // 12: drizzle.ledger.v1.PlaceHoldRequest
+	(*PlaceHoldResponse)(nil),        // 13: drizzle.ledger.v1.PlaceHoldResponse
+	(*IncrementHoldRequest)(nil),     // 14: drizzle.ledger.v1.IncrementHoldRequest
+	(*IncrementHoldResponse)(nil),    // 15: drizzle.ledger.v1.IncrementHoldResponse
+	(*ReleaseHoldRequest)(nil),       // 16: drizzle.ledger.v1.ReleaseHoldRequest
+	(*ReleaseHoldResponse)(nil),      // 17: drizzle.ledger.v1.ReleaseHoldResponse
+	(*CaptureHoldRequest)(nil),       // 18: drizzle.ledger.v1.CaptureHoldRequest
+	(*CaptureHoldResponse)(nil),      // 19: drizzle.ledger.v1.CaptureHoldResponse
+	(*ExpireHoldsRequest)(nil),       // 20: drizzle.ledger.v1.ExpireHoldsRequest
+	(*ExpireHoldsResponse)(nil),      // 21: drizzle.ledger.v1.ExpireHoldsResponse
+	(*GetBalanceRequest)(nil),        // 22: drizzle.ledger.v1.GetBalanceRequest
+	(*Balance)(nil),                  // 23: drizzle.ledger.v1.Balance
+	(*GetBalanceResponse)(nil),       // 24: drizzle.ledger.v1.GetBalanceResponse
+	(*ListTransactionsRequest)(nil),  // 25: drizzle.ledger.v1.ListTransactionsRequest
+	(*ListTransactionsResponse)(nil), // 26: drizzle.ledger.v1.ListTransactionsResponse
+	(*ListHoldsRequest)(nil),         // 27: drizzle.ledger.v1.ListHoldsRequest
+	(*ListHoldsResponse)(nil),        // 28: drizzle.ledger.v1.ListHoldsResponse
+	(*TrialBalanceRequest)(nil),      // 29: drizzle.ledger.v1.TrialBalanceRequest
+	(*TrialBalanceResponse)(nil),     // 30: drizzle.ledger.v1.TrialBalanceResponse
+	(v1.Reason)(0),                   // 31: drizzle.common.v1.Reason
+	(*structpb.Struct)(nil),          // 32: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),    // 33: google.protobuf.Timestamp
+	(*v1.Money)(nil),                 // 34: drizzle.common.v1.Money
 }
 var file_drizzle_ledger_v1_ledger_proto_depIdxs = []int32{
-	0,  // 0: drizzle.ledger.v1.LedgerError.reason:type_name -> drizzle.ledger.v1.Reason
-	1,  // 1: drizzle.ledger.v1.Entry.direction:type_name -> drizzle.ledger.v1.Direction
-	7,  // 2: drizzle.ledger.v1.Transaction.entries:type_name -> drizzle.ledger.v1.Entry
-	33, // 3: drizzle.ledger.v1.Transaction.reference:type_name -> google.protobuf.Struct
-	34, // 4: drizzle.ledger.v1.Transaction.created_at:type_name -> google.protobuf.Timestamp
-	2,  // 5: drizzle.ledger.v1.Hold.status:type_name -> drizzle.ledger.v1.HoldStatus
-	34, // 6: drizzle.ledger.v1.Hold.expires_at:type_name -> google.protobuf.Timestamp
-	34, // 7: drizzle.ledger.v1.Hold.created_at:type_name -> google.protobuf.Timestamp
-	34, // 8: drizzle.ledger.v1.Hold.updated_at:type_name -> google.protobuf.Timestamp
-	6,  // 9: drizzle.ledger.v1.CreateAccountResponse.account:type_name -> drizzle.ledger.v1.Account
-	7,  // 10: drizzle.ledger.v1.PostTransactionRequest.entries:type_name -> drizzle.ledger.v1.Entry
-	33, // 11: drizzle.ledger.v1.PostTransactionRequest.reference:type_name -> google.protobuf.Struct
-	8,  // 12: drizzle.ledger.v1.PostTransactionResponse.transaction:type_name -> drizzle.ledger.v1.Transaction
-	4,  // 13: drizzle.ledger.v1.PlaceHoldRequest.amount:type_name -> drizzle.ledger.v1.Money
-	34, // 14: drizzle.ledger.v1.PlaceHoldRequest.expires_at:type_name -> google.protobuf.Timestamp
-	9,  // 15: drizzle.ledger.v1.PlaceHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
-	4,  // 16: drizzle.ledger.v1.IncrementHoldRequest.amount:type_name -> drizzle.ledger.v1.Money
-	9,  // 17: drizzle.ledger.v1.IncrementHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
-	9,  // 18: drizzle.ledger.v1.ReleaseHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
-	4,  // 19: drizzle.ledger.v1.CaptureHoldRequest.amount:type_name -> drizzle.ledger.v1.Money
-	8,  // 20: drizzle.ledger.v1.CaptureHoldResponse.transaction:type_name -> drizzle.ledger.v1.Transaction
-	9,  // 21: drizzle.ledger.v1.CaptureHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
-	3,  // 22: drizzle.ledger.v1.CaptureHoldResponse.match_kind:type_name -> drizzle.ledger.v1.MatchKind
-	34, // 23: drizzle.ledger.v1.ExpireHoldsRequest.as_of:type_name -> google.protobuf.Timestamp
-	9,  // 24: drizzle.ledger.v1.ExpireHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
-	34, // 25: drizzle.ledger.v1.GetBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
-	25, // 26: drizzle.ledger.v1.GetBalanceResponse.balance:type_name -> drizzle.ledger.v1.Balance
-	8,  // 27: drizzle.ledger.v1.ListTransactionsResponse.transactions:type_name -> drizzle.ledger.v1.Transaction
-	9,  // 28: drizzle.ledger.v1.ListHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
-	34, // 29: drizzle.ledger.v1.TrialBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
-	25, // 30: drizzle.ledger.v1.TrialBalanceResponse.accounts:type_name -> drizzle.ledger.v1.Balance
-	10, // 31: drizzle.ledger.v1.LedgerService.CreateAccount:input_type -> drizzle.ledger.v1.CreateAccountRequest
-	12, // 32: drizzle.ledger.v1.LedgerService.PostTransaction:input_type -> drizzle.ledger.v1.PostTransactionRequest
-	14, // 33: drizzle.ledger.v1.LedgerService.PlaceHold:input_type -> drizzle.ledger.v1.PlaceHoldRequest
-	16, // 34: drizzle.ledger.v1.LedgerService.IncrementHold:input_type -> drizzle.ledger.v1.IncrementHoldRequest
-	18, // 35: drizzle.ledger.v1.LedgerService.ReleaseHold:input_type -> drizzle.ledger.v1.ReleaseHoldRequest
-	20, // 36: drizzle.ledger.v1.LedgerService.CaptureHold:input_type -> drizzle.ledger.v1.CaptureHoldRequest
-	22, // 37: drizzle.ledger.v1.LedgerService.ExpireHolds:input_type -> drizzle.ledger.v1.ExpireHoldsRequest
-	24, // 38: drizzle.ledger.v1.LedgerService.GetBalance:input_type -> drizzle.ledger.v1.GetBalanceRequest
-	27, // 39: drizzle.ledger.v1.LedgerService.ListTransactions:input_type -> drizzle.ledger.v1.ListTransactionsRequest
-	29, // 40: drizzle.ledger.v1.LedgerService.ListHolds:input_type -> drizzle.ledger.v1.ListHoldsRequest
-	31, // 41: drizzle.ledger.v1.LedgerService.TrialBalance:input_type -> drizzle.ledger.v1.TrialBalanceRequest
-	11, // 42: drizzle.ledger.v1.LedgerService.CreateAccount:output_type -> drizzle.ledger.v1.CreateAccountResponse
-	13, // 43: drizzle.ledger.v1.LedgerService.PostTransaction:output_type -> drizzle.ledger.v1.PostTransactionResponse
-	15, // 44: drizzle.ledger.v1.LedgerService.PlaceHold:output_type -> drizzle.ledger.v1.PlaceHoldResponse
-	17, // 45: drizzle.ledger.v1.LedgerService.IncrementHold:output_type -> drizzle.ledger.v1.IncrementHoldResponse
-	19, // 46: drizzle.ledger.v1.LedgerService.ReleaseHold:output_type -> drizzle.ledger.v1.ReleaseHoldResponse
-	21, // 47: drizzle.ledger.v1.LedgerService.CaptureHold:output_type -> drizzle.ledger.v1.CaptureHoldResponse
-	23, // 48: drizzle.ledger.v1.LedgerService.ExpireHolds:output_type -> drizzle.ledger.v1.ExpireHoldsResponse
-	26, // 49: drizzle.ledger.v1.LedgerService.GetBalance:output_type -> drizzle.ledger.v1.GetBalanceResponse
-	28, // 50: drizzle.ledger.v1.LedgerService.ListTransactions:output_type -> drizzle.ledger.v1.ListTransactionsResponse
-	30, // 51: drizzle.ledger.v1.LedgerService.ListHolds:output_type -> drizzle.ledger.v1.ListHoldsResponse
-	32, // 52: drizzle.ledger.v1.LedgerService.TrialBalance:output_type -> drizzle.ledger.v1.TrialBalanceResponse
+	31, // 0: drizzle.ledger.v1.LedgerError.reason:type_name -> drizzle.common.v1.Reason
+	0,  // 1: drizzle.ledger.v1.Entry.direction:type_name -> drizzle.ledger.v1.Direction
+	5,  // 2: drizzle.ledger.v1.Transaction.entries:type_name -> drizzle.ledger.v1.Entry
+	32, // 3: drizzle.ledger.v1.Transaction.reference:type_name -> google.protobuf.Struct
+	33, // 4: drizzle.ledger.v1.Transaction.created_at:type_name -> google.protobuf.Timestamp
+	1,  // 5: drizzle.ledger.v1.Hold.status:type_name -> drizzle.ledger.v1.HoldStatus
+	33, // 6: drizzle.ledger.v1.Hold.expires_at:type_name -> google.protobuf.Timestamp
+	33, // 7: drizzle.ledger.v1.Hold.created_at:type_name -> google.protobuf.Timestamp
+	33, // 8: drizzle.ledger.v1.Hold.updated_at:type_name -> google.protobuf.Timestamp
+	4,  // 9: drizzle.ledger.v1.CreateAccountResponse.account:type_name -> drizzle.ledger.v1.Account
+	5,  // 10: drizzle.ledger.v1.PostTransactionRequest.entries:type_name -> drizzle.ledger.v1.Entry
+	32, // 11: drizzle.ledger.v1.PostTransactionRequest.reference:type_name -> google.protobuf.Struct
+	6,  // 12: drizzle.ledger.v1.PostTransactionResponse.transaction:type_name -> drizzle.ledger.v1.Transaction
+	34, // 13: drizzle.ledger.v1.PlaceHoldRequest.amount:type_name -> drizzle.common.v1.Money
+	33, // 14: drizzle.ledger.v1.PlaceHoldRequest.expires_at:type_name -> google.protobuf.Timestamp
+	7,  // 15: drizzle.ledger.v1.PlaceHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
+	34, // 16: drizzle.ledger.v1.IncrementHoldRequest.amount:type_name -> drizzle.common.v1.Money
+	7,  // 17: drizzle.ledger.v1.IncrementHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
+	7,  // 18: drizzle.ledger.v1.ReleaseHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
+	34, // 19: drizzle.ledger.v1.CaptureHoldRequest.amount:type_name -> drizzle.common.v1.Money
+	6,  // 20: drizzle.ledger.v1.CaptureHoldResponse.transaction:type_name -> drizzle.ledger.v1.Transaction
+	7,  // 21: drizzle.ledger.v1.CaptureHoldResponse.hold:type_name -> drizzle.ledger.v1.Hold
+	2,  // 22: drizzle.ledger.v1.CaptureHoldResponse.match_kind:type_name -> drizzle.ledger.v1.MatchKind
+	33, // 23: drizzle.ledger.v1.ExpireHoldsRequest.as_of:type_name -> google.protobuf.Timestamp
+	7,  // 24: drizzle.ledger.v1.ExpireHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
+	33, // 25: drizzle.ledger.v1.GetBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
+	23, // 26: drizzle.ledger.v1.GetBalanceResponse.balance:type_name -> drizzle.ledger.v1.Balance
+	6,  // 27: drizzle.ledger.v1.ListTransactionsResponse.transactions:type_name -> drizzle.ledger.v1.Transaction
+	7,  // 28: drizzle.ledger.v1.ListHoldsResponse.holds:type_name -> drizzle.ledger.v1.Hold
+	33, // 29: drizzle.ledger.v1.TrialBalanceRequest.as_of:type_name -> google.protobuf.Timestamp
+	23, // 30: drizzle.ledger.v1.TrialBalanceResponse.accounts:type_name -> drizzle.ledger.v1.Balance
+	8,  // 31: drizzle.ledger.v1.LedgerService.CreateAccount:input_type -> drizzle.ledger.v1.CreateAccountRequest
+	10, // 32: drizzle.ledger.v1.LedgerService.PostTransaction:input_type -> drizzle.ledger.v1.PostTransactionRequest
+	12, // 33: drizzle.ledger.v1.LedgerService.PlaceHold:input_type -> drizzle.ledger.v1.PlaceHoldRequest
+	14, // 34: drizzle.ledger.v1.LedgerService.IncrementHold:input_type -> drizzle.ledger.v1.IncrementHoldRequest
+	16, // 35: drizzle.ledger.v1.LedgerService.ReleaseHold:input_type -> drizzle.ledger.v1.ReleaseHoldRequest
+	18, // 36: drizzle.ledger.v1.LedgerService.CaptureHold:input_type -> drizzle.ledger.v1.CaptureHoldRequest
+	20, // 37: drizzle.ledger.v1.LedgerService.ExpireHolds:input_type -> drizzle.ledger.v1.ExpireHoldsRequest
+	22, // 38: drizzle.ledger.v1.LedgerService.GetBalance:input_type -> drizzle.ledger.v1.GetBalanceRequest
+	25, // 39: drizzle.ledger.v1.LedgerService.ListTransactions:input_type -> drizzle.ledger.v1.ListTransactionsRequest
+	27, // 40: drizzle.ledger.v1.LedgerService.ListHolds:input_type -> drizzle.ledger.v1.ListHoldsRequest
+	29, // 41: drizzle.ledger.v1.LedgerService.TrialBalance:input_type -> drizzle.ledger.v1.TrialBalanceRequest
+	9,  // 42: drizzle.ledger.v1.LedgerService.CreateAccount:output_type -> drizzle.ledger.v1.CreateAccountResponse
+	11, // 43: drizzle.ledger.v1.LedgerService.PostTransaction:output_type -> drizzle.ledger.v1.PostTransactionResponse
+	13, // 44: drizzle.ledger.v1.LedgerService.PlaceHold:output_type -> drizzle.ledger.v1.PlaceHoldResponse
+	15, // 45: drizzle.ledger.v1.LedgerService.IncrementHold:output_type -> drizzle.ledger.v1.IncrementHoldResponse
+	17, // 46: drizzle.ledger.v1.LedgerService.ReleaseHold:output_type -> drizzle.ledger.v1.ReleaseHoldResponse
+	19, // 47: drizzle.ledger.v1.LedgerService.CaptureHold:output_type -> drizzle.ledger.v1.CaptureHoldResponse
+	21, // 48: drizzle.ledger.v1.LedgerService.ExpireHolds:output_type -> drizzle.ledger.v1.ExpireHoldsResponse
+	24, // 49: drizzle.ledger.v1.LedgerService.GetBalance:output_type -> drizzle.ledger.v1.GetBalanceResponse
+	26, // 50: drizzle.ledger.v1.LedgerService.ListTransactions:output_type -> drizzle.ledger.v1.ListTransactionsResponse
+	28, // 51: drizzle.ledger.v1.LedgerService.ListHolds:output_type -> drizzle.ledger.v1.ListHoldsResponse
+	30, // 52: drizzle.ledger.v1.LedgerService.TrialBalance:output_type -> drizzle.ledger.v1.TrialBalanceResponse
 	42, // [42:53] is the sub-list for method output_type
 	31, // [31:42] is the sub-list for method input_type
 	31, // [31:31] is the sub-list for extension type_name
@@ -2377,7 +2221,7 @@ func file_drizzle_ledger_v1_ledger_proto_init() {
 	if File_drizzle_ledger_v1_ledger_proto != nil {
 		return
 	}
-	file_drizzle_ledger_v1_ledger_proto_msgTypes[20].OneofWrappers = []any{
+	file_drizzle_ledger_v1_ledger_proto_msgTypes[19].OneofWrappers = []any{
 		(*GetBalanceRequest_AccountId)(nil),
 		(*GetBalanceRequest_AccountCode)(nil),
 	}
@@ -2386,8 +2230,8 @@ func file_drizzle_ledger_v1_ledger_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_ledger_v1_ledger_proto_rawDesc), len(file_drizzle_ledger_v1_ledger_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   29,
+			NumEnums:      3,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

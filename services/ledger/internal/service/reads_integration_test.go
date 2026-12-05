@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/replay"
 )
@@ -131,7 +132,7 @@ func TestGetBalance_AsOfRebuildsPostedFromEntries(t *testing.T) {
 	_, err := e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{
 		Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "customer:nobody"}, AsOf: cut,
 	})
-	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND)
+	requireRefusal(t, err, codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND)
 }
 
 // drain pages through a list RPC and returns the IDs in the order served.

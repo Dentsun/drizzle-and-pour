@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
@@ -20,7 +21,7 @@ import (
 // existing account and creates no second balance row.
 func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
 	if !posting.IsAccountCode(req.GetCode()) {
-		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+		return nil, refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 			"only customer:<id> and customer:<id>:agent:<agent> accounts can be created (each part non-empty, without ':' or spaces); system accounts are seeded by the migration")
 	}
 	if err := checkText("code", req.GetCode()); err != nil {
@@ -69,7 +70,7 @@ func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest
 		row, err = q.GetBalanceByID(ctx, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+		return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
 	}
 	if err != nil {
 		return nil, failed("get balance", err)

@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
@@ -81,7 +82,7 @@ func (l *Ledger) balanceAsOf(ctx context.Context, id uuid.UUID, code string, as 
 			acct, err = q.GetAccountByID(ctx, id)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			return refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+			return refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
 		}
 		if err != nil {
 			return err

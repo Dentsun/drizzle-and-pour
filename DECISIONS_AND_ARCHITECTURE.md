@@ -270,3 +270,4 @@ Found during the 2026-12-04 review; none is a code bug.
 | 2026-12-04 | M2 decisions confirmed; ADRs 0027 to 0034 written; ADRs 0021 to 0023 accepted; section 4b statuses updated. |
 | 2026-12-04 | Sprint decisions (pickforme, confirmed): ADRs 0035 and 0036; 0037 planned for task 2.1b; M2 plan amended. |
 | 2026-12-05 | Task 2.1b: ADR 0037 accepted; hold_events.voids_key and a partial unique index make the ledger void each increment once. |
+| 2026-12-05 | Task 2.2: `Reason` and `Money` moved to `drizzle.common.v1` (ADR 0028); `REASON_MERCHANT_NOT_ALLOWED` (14) and `REASON_SPENDER_EXPIRED` (15) added. |

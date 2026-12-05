@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package drizzle.common.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1;commonv1";
+
+// Money is an amount in minor units (cents for USD) with its ISO 4217 code.
+message Money {
+  int64 amount_minor = 1;
+  string currency = 2;
+}
+
+// Reason says why a call or an authorization was refused. Each service carries it in its own error or reply
+// message. The numbers are wire values: never renumber or reuse one.
+enum Reason {
+  REASON_UNSPECIFIED = 0;
+  REASON_INSUFFICIENT_FUNDS = 1;
+  REASON_CARD_NOT_FOUND = 2;
+  REASON_CARD_INACTIVE = 3;
+  REASON_CARD_EXPIRED = 4;
+  REASON_CURRENCY_NOT_SUPPORTED = 5;
+  REASON_MCC_BLOCKED = 6;
+  REASON_LIMIT_EXCEEDED = 7;
+  REASON_HOLD_NOT_FOUND = 8;
+  REASON_HOLD_NOT_ACTIVE = 9;
+  REASON_UNBALANCED = 10;
+  REASON_ACCOUNT_NOT_FOUND = 11;
+  // A tombstone exists for this lifecycle ID or increment key.
+  REASON_LIFECYCLE_REVERSED = 12;
+  // The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
+  REASON_INVALID_POSTING = 13;
+  // The merchant is not on an agent spender's allowed list.
+  REASON_MERCHANT_NOT_ALLOWED = 14;
+  // An agent spender is past its expiry time.
+  REASON_SPENDER_EXPIRED = 15;
+}

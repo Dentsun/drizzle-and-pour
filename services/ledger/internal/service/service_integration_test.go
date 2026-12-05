@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
@@ -81,7 +82,7 @@ func TestPostTransaction_UnbalancedIsRefusedAsUnbalanced(t *testing.T) {
 		"no entries":           nil,
 	} {
 		_, err := e.post(ctxT(t), "k-"+name, "capital", nil, entries...)
-		if status.Code(err) != codes.InvalidArgument || service.ReasonOf(err) != ledgerv1.Reason_REASON_UNBALANCED {
+		if status.Code(err) != codes.InvalidArgument || service.ReasonOf(err) != commonv1.Reason_REASON_UNBALANCED {
 			t.Errorf("%s: got %v, want UNBALANCED", name, err)
 		}
 	}
@@ -106,7 +107,7 @@ func TestPostTransaction_MisfitIsInvalidPosting(t *testing.T) {
 	}
 	for name, tt := range tests {
 		_, err := e.post(ctxT(t), "k-"+name, tt.typ, nil, tt.entries...)
-		requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	}
 	if n := e.count(t, "transactions"); n != 0 {
 		t.Fatalf("%d transactions written by refused posts", n)
@@ -116,7 +117,7 @@ func TestPostTransaction_MisfitIsInvalidPosting(t *testing.T) {
 func TestPostTransaction_UnknownAccount(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.post(ctxT(t), "k", "deposit_usdc", nil, debit("deposit_usdc", 100), credit("customer:ghost", 100))
-	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND)
+	requireRefusal(t, err, codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND)
 }
 
 func TestPostTransaction_MalformedRequest(t *testing.T) {
@@ -161,7 +162,7 @@ func TestCreateAccount_OnlyCustomerPrefix(t *testing.T) {
 
 	for _, code := range []string{"treasury_usdc", "suspense", "vault:7", "customer:", "customer", "Customer:bob", ""} {
 		_, err := e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: code})
-		requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	}
 	if got := e.count(t, "accounts"); got != before+1 {
 		t.Fatalf("%d accounts, want %d: a refused code created an account", got, before+1)
@@ -190,7 +191,7 @@ func TestAdjustment_RequiresReasonAndAuthorizer(t *testing.T) {
 			s = nil
 		}
 		_, err := e.post(ctxT(t), "adj-"+name, "adjustment", s, entries...)
-		requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	}
 	if n := e.count(t, "transactions"); n != 0 {
 		t.Fatalf("%d transactions written by refused adjustments", n)
@@ -223,7 +224,7 @@ func TestAdjustment_CustomerDebitWithinAvailableOnly(t *testing.T) {
 	txBefore, entriesBefore := e.count(t, "transactions"), e.count(t, "entries")
 
 	err := adjust(e, t, "adj-1", debit("customer:alice", 7001), credit("suspense", 7001))
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	if got := e.posted(t, "customer:alice"); got != 10000 {
 		t.Fatalf("alice = %d after a refused adjustment, want 10000", got)
 	}
@@ -302,15 +303,15 @@ func TestAdjustment_ReversesLinksTheCorrection(t *testing.T) {
 	if err := fix("adj-1", orig.Id); err != nil {
 		t.Fatal(err)
 	}
-	requireRefusal(t, fix("adj-2", orig.Id), codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
-	requireRefusal(t, fix("adj-3", "0190aaaa-0000-7000-8000-000000000000"), codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
-	requireRefusal(t, fix("adj-4", "not-a-uuid"), codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, fix("adj-2", orig.Id), codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, fix("adj-3", "0190aaaa-0000-7000-8000-000000000000"), codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, fix("adj-4", "not-a-uuid"), codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 
 	_, err := e.client.PostTransaction(ctxT(t), &ledgerv1.PostTransactionRequest{
 		IdempotencyKey: "cap-1", Type: "capital", BusinessDate: "2026-12-04", Reverses: orig.Id,
 		Entries: []*ledgerv1.Entry{debit("treasury_usdc", 100), credit("equity_capital", 100)},
 	})
-	requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 }
 
 func TestGetBalance_AccountLookup(t *testing.T) {
@@ -332,7 +333,7 @@ func TestGetBalance_AccountLookup(t *testing.T) {
 	}
 
 	_, err = e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "customer:nobody"}})
-	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND)
+	requireRefusal(t, err, codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND)
 	if _, err = e.client.GetBalance(ctxT(t), &ledgerv1.GetBalanceRequest{}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("no account set: got %v", err)
 	}
@@ -344,7 +345,7 @@ func TestPostTransaction_BalanceOverflowIsRefused(t *testing.T) {
 	txBefore, entriesBefore := e.count(t, "transactions"), e.count(t, "entries")
 
 	_, err := e.post(ctxT(t), "cap-1", "capital", nil, debit("treasury_usdc", 1), credit("equity_capital", 1))
-	requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	if e.count(t, "transactions") != txBefore || e.count(t, "entries") != entriesBefore {
 		t.Fatal("the refused post wrote rows")
 	}

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
@@ -38,22 +39,22 @@ const (
 var tombstoneAccountID = uuid.MustParse("00000000-0000-7000-8000-000000000006")
 
 var (
-	errKeyReused = refusal(codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING,
+	errKeyReused = refusal(codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING,
 		"the idempotency key is already used by another hold")
-	errHoldExists = refusal(codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING,
+	errHoldExists = refusal(codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING,
 		"a hold already exists for this lifecycle under another idempotency key")
-	errNotIncrement = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+	errNotIncrement = refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 		"increment_key names an event that is not an increment")
-	errInsufficient = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS,
+	errInsufficient = refusal(codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS,
 		"available funds are below the amount")
-	errNotActive = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE, "the hold is not active")
-	errReversed  = refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED,
+	errNotActive = refusal(codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE, "the hold is not active")
+	errReversed  = refusal(codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED,
 		"a reversal for this lifecycle or increment already exists")
-	errNoHold = refusal(codes.NotFound, ledgerv1.Reason_REASON_HOLD_NOT_FOUND, "no hold for this lifecycle")
+	errNoHold = refusal(codes.NotFound, commonv1.Reason_REASON_HOLD_NOT_FOUND, "no hold for this lifecycle")
 )
 
 func invalid(msg string) error {
-	return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING, msg)
+	return refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING, msg)
 }
 
 func holdProto(h db.Hold) *ledgerv1.Hold {
@@ -76,12 +77,12 @@ func holdProto(h db.Hold) *ledgerv1.Hold {
 }
 
 // holdAmount validates a Money field: positive, in the one supported currency.
-func holdAmount(m *ledgerv1.Money) (int64, error) {
+func holdAmount(m *commonv1.Money) (int64, error) {
 	switch {
 	case m.GetAmountMinor() <= 0:
 		return 0, invalid("amount must be positive")
 	case m.GetCurrency() != posting.Currency:
-		return 0, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "the ledger holds only USD")
+		return 0, refusal(codes.InvalidArgument, commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "the ledger holds only USD")
 	}
 	return m.GetAmountMinor(), nil
 }
@@ -157,7 +158,7 @@ func validateKeys(key, lifecycleID string) error {
 func placeHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.PlaceHoldRequest, accountID uuid.UUID, amount int64) (db.Hold, error) {
 	account, err := q.GetAccountByID(ctx, accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.Hold{}, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+		return db.Hold{}, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
 	}
 	if err != nil {
 		return db.Hold{}, err
