@@ -33,6 +33,8 @@ func NewConsumer(brokers []string, group string, topics ...string) (*Consumer, e
 		kgo.ConsumeTopics(topics...),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),
+		// franz-go never creates a topic unless told to; the dead-letter topic does not exist until its first record.
+		kgo.AllowAutoTopicCreation(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("kafka: new consumer: %w", err)
