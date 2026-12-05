@@ -122,6 +122,9 @@ func (h *Handler) Handle(req *moov.Message) (reply *moov.Message) {
 		reply, outcome = h.reverse(ctx, req)
 	case "0800":
 		reply, outcome = h.network(req)
+	default:
+		// The server hands over requests only, so this is a programming error; there is no reply type to answer with.
+		slog.WarnContext(ctx, "card-auth: unsupported message type, sending no reply", "mti", mti)
 	}
 	return reply
 }
@@ -183,6 +186,16 @@ func replyFromRow(req *moov.Message, row db.AuthMessage) *moov.Message {
 		}
 	}
 	return reply
+}
+
+// replay answers a message whose dedupe key is already settled. The key is only DE32|DE11|DE7, so a STAN reused by
+// another transaction must not get that transaction's stored reply.
+func (h *Handler) replay(ctx context.Context, msg *moov.Message, r *request, row db.AuthMessage) (*moov.Message, string) {
+	if row.LifecycleID != r.lifecycle || row.Kind != r.kind || (r.kind != kindReversal && row.AmountMinor != r.amount) {
+		slog.WarnContext(ctx, "card-auth: dedupe key reused by a different transaction", "dedupe_key", r.key)
+		return formatError(msg)
+	}
+	return replyFromRow(msg, row), outcomeReplayed
 }
 
 func outcomeOf(row db.AuthMessage) string {

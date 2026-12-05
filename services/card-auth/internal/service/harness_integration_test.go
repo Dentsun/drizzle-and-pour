@@ -134,6 +134,7 @@ type tap struct {
 	mcc       string
 	procCode  string
 	currency  string
+	pan       string
 	drop      []int
 }
 
@@ -147,7 +148,7 @@ func (p tap) msg() *moov.Message {
 	m := moov.NewMessage(iso8583.Spec())
 	m.MTI("0100")
 	fields := map[int]string{
-		2: testPAN, 3: or(p.procCode, "000000"), 4: fmt.Sprint(p.amount), 7: txTime, 11: or(p.stan, "000001"), 14: "2912",
+		2: or(p.pan, testPAN), 3: or(p.procCode, "000000"), 4: fmt.Sprint(p.amount), 7: txTime, 11: or(p.stan, "000001"), 14: "2912",
 		18: or(p.mcc, "5814"), 32: acquirer, 41: "TERM0001", 42: "MERCHANT0000001", 43: "CORNER COFFEE",
 		49: or(p.currency, "840"), 62: p.lifecycle,
 	}

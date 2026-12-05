@@ -6,9 +6,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/db"
 )
+
+// oneBaseAuthIndex is the unique index that allows a lifecycle one base authorization.
+const oneBaseAuthIndex = "auth_messages_one_base_auth_idx"
 
 const (
 	// waitGrace is how long past the deadline an in-flight claim still counts as alive: its owner may be marking the
@@ -18,11 +22,13 @@ const (
 )
 
 // claim is the outcome of claiming a message. When owner is false, row is the settled state of an earlier attempt.
-// restarted is set when this attempt took over a stale claim and so starts a new deadline.
+// restarted is set when this attempt took over a stale claim and so starts a new deadline. refused is set when the
+// lifecycle already has a base authorization under another STAN: nothing was claimed and nothing may be called.
 type claim struct {
 	row       db.AuthMessage
 	owner     bool
 	restarted bool
+	refused   bool
 }
 
 // claim inserts the dedupe row in its own transaction, committed before any call goes out. A message that is already
@@ -39,6 +45,16 @@ func (h *Handler) claim(ctx context.Context, r *request) (claim, error) {
 	})
 	if err == nil {
 		return claim{owner: true}, nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == oneBaseAuthIndex {
+		// The same message racing its own claim is a duplicate, not a second authorization.
+		if _, err := q.GetMessage(ctx, r.key); errors.Is(err, pgx.ErrNoRows) {
+			return claim{refused: true}, nil
+		} else if err != nil {
+			return claim{}, err
+		}
+		return h.awaitSettled(ctx, q, r.key)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return claim{}, err

@@ -28,7 +28,8 @@ message CardAuthorized {
 }
 
 // CardDeclined: a 0100 was answered with a decline code. account_id and ledger_account_id are empty when the
-// decline came before the card was resolved (response codes 12 for processing code or currency, 13, 14, 96).
+// decline came before the card was resolved (12 for a processing code other than 000000, 13, 14, and 96 when policy
+// rejects the request).
 message CardDeclined {
   string lifecycle_id = 1;
   string account_id = 2;
@@ -53,7 +54,8 @@ message CardReversed {
   string merchant_id = 7;
   string merchant_name = 8;
   string response_code = 9;
-  // What this reversal took off the held total; 0 when the hold was already lower.
+  // What this reversal took off the held total, as card-auth computed it from its own rows (for a full reversal, the
+  // total it held, not what the ledger released); 0 when the hold was already lower.
   int64 released_minor = 10;
   // DE95's new total; 0 for a full reversal.
   int64 new_total_minor = 11;

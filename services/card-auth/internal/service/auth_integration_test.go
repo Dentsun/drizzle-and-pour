@@ -678,6 +678,9 @@ func TestAuth_Duplicate_And_Concurrent_SameRequest(t *testing.T) {
 	if got := len(e.ledger.PlaceHolds()); got != 1 {
 		t.Errorf("%d PlaceHold calls for ten copies of one message, want 1", got)
 	}
+	if got := len(e.policy.AuthorizeRequests()); got != 1 {
+		t.Errorf("%d Authorize calls for ten copies of one message, want 1", got)
+	}
 	if got := len(e.outbox("card.authorized")); got != 1 || e.ledger.Funds() != 1_000_000-450 || e.rowCount() != 1 {
 		t.Errorf("%d events, funds %d, %d rows: the message took effect more than once", got, e.ledger.Funds(), e.rowCount())
 	}

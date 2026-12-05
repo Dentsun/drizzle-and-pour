@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,8 +71,20 @@ func (h *Handler) VoidPending(ctx context.Context) int {
 }
 
 // voidOne takes one void_pending row, releases the hold and then the reservation, and marks the row voided, all on
-// one transaction so the row stays locked meanwhile. It reports whether the row was voided.
-func (h *Handler) voidOne(ctx context.Context) bool {
+// one transaction so the row stays locked meanwhile. It reports whether the row was voided. A panic is recovered, so a
+// row that crashes it cannot crash-loop every replica: it rolls back and goes to the back of the queue.
+func (h *Handler) voidOne(ctx context.Context) (voided bool) {
+	var key string
+	defer func() {
+		if rec := recover(); rec != nil {
+			// The panic value could be anything, so only its type is logged; the stack shows where.
+			slog.ErrorContext(ctx, "card-auth: void panic", "panic_type", fmt.Sprintf("%T", rec), "stack", string(debug.Stack()))
+			voided = false
+			if key != "" {
+				_ = db.New(h.pool).BumpVoidPending(context.WithoutCancel(ctx), db.BumpVoidPendingParams{DedupeKey: key, Now: h.clock.Now()})
+			}
+		}
+	}()
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		return false
@@ -84,6 +98,7 @@ func (h *Handler) voidOne(ctx context.Context) bool {
 		}
 		return false
 	}
+	key = row.DedupeKey
 	if err := h.release(ctx, row); err != nil {
 		slog.WarnContext(ctx, "card-auth: void failed, will retry", "stan", row.Stan, "err", err)
 		if err := q.BumpVoidPending(ctx, db.BumpVoidPendingParams{DedupeKey: row.DedupeKey, Now: h.clock.Now()}); err == nil {

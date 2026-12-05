@@ -29,7 +29,7 @@ func (h *Handler) reverse(ctx context.Context, msg *moov.Message) (*moov.Message
 		return nil, outcomeNoReply
 	}
 	if !c.owner {
-		return replyFromRow(msg, c.row), outcomeReplayed
+		return h.replay(ctx, msg, r, c.row)
 	}
 	ctx, cancel := h.ownerCtx(ctx, c)
 	defer cancel()

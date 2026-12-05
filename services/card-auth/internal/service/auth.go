@@ -46,8 +46,12 @@ func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Messa
 		slog.ErrorContext(ctx, "card-auth: claim failed", "stan", r.stan, "err", err)
 		return nil, outcomeNoReply
 	}
+	if c.refused {
+		slog.WarnContext(ctx, "card-auth: lifecycle already has a base authorization, declining", "stan", r.stan, "lifecycle_id", r.lifecycle)
+		return newReply(msg, codeDoNotHonor), outcomeDeclined
+	}
 	if !c.owner {
-		return replyFromRow(msg, c.row), outcomeReplayed
+		return h.replay(ctx, msg, r, c.row)
 	}
 	ctx, cancel := h.ownerCtx(ctx, c)
 	defer cancel()
@@ -98,9 +102,22 @@ func (h *Handler) decide(ctx context.Context, r *request) (decision, error) {
 		return d, nil
 	}
 
+	// An increment grows the hold of its lifecycle, which is keyed by lifecycle alone: it must be the same card's.
+	if r.kind == kindIncrement {
+		own, err := h.ownsLifecycle(ctx, r, d.ledgerAccountID)
+		if err != nil {
+			return decision{}, fmt.Errorf("lifecycle owner: %w", err)
+		}
+		if !own {
+			d.code = codeDoNotHonor
+			return h.refused(ctx, r, d)
+		}
+	}
+
 	hold, err := h.placeHold(ctx, r, d.ledgerAccountID)
 	switch {
-	case err == nil && hold.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE:
+	// A hold of another account means the ledger replayed a hold that was never this card's.
+	case err == nil && hold.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE && hold.GetAccountId() == d.ledgerAccountID:
 		d.code, d.approvalCode, d.holdID = codeApproved, newApprovalCode(), hold.GetId()
 		return d, nil
 	case err == nil:
@@ -114,11 +131,24 @@ func (h *Handler) decide(ctx context.Context, r *request) (decision, error) {
 			slog.ErrorContext(ctx, "card-auth: ledger refused the hold for a reason with no code", "reason", reason.String(), "stan", r.stan)
 		}
 	}
-	// The reservation policy made is given back before the decline goes out; if that fails the void loop repeats it.
+	return h.refused(ctx, r, d)
+}
+
+// refused gives back the reservation policy made, before the decline goes out; if that fails the void loop repeats it.
+func (h *Handler) refused(ctx context.Context, r *request, d decision) (decision, error) {
 	if err := h.releaseReservation(ctx, r); err != nil {
 		return decision{}, fmt.Errorf("policy release: %w", err)
 	}
 	return d, nil
+}
+
+// ownsLifecycle reports whether the lifecycle's approved base authorization is on ledgerAccountID.
+func (h *Handler) ownsLifecycle(ctx context.Context, r *request, ledgerAccountID string) (bool, error) {
+	base, err := db.New(h.pool).ApprovedAccount(ctx, r.lifecycle)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && deref(base.LedgerAccountID) == ledgerAccountID, err
 }
 
 func (h *Handler) placeHold(ctx context.Context, r *request, ledgerAccountID string) (*ledgerv1.Hold, error) {
@@ -165,8 +195,8 @@ func ledgerReason(err error) commonv1.Reason {
 	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
-// complete stores the decision and its event in one transaction. A row that is no longer in flight (a void mark or a
-// takeover got there first) is not touched and no event is written: the reply comes from the row as it stands.
+// complete stores the decision and its event in one transaction. A row that is no longer in flight (a void mark, or
+// another attempt's completion after a takeover, got there first) is not touched and no event is written: the reply comes from the row as it stands.
 func (h *Handler) complete(ctx context.Context, r *request, d decision) (db.AuthMessage, error) {
 	start := h.clock.Now()
 	defer h.observe(ctx, "persist", start)

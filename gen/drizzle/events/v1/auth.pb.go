@@ -157,7 +157,8 @@ func (x *CardAuthorized) GetHoldId() string {
 }
 
 // CardDeclined: a 0100 was answered with a decline code. account_id and ledger_account_id are empty when the
-// decline came before the card was resolved (response codes 12 for processing code or currency, 13, 14, 96).
+// decline came before the card was resolved (12 for a processing code other than 000000, 13, 14, and 96 when policy
+// rejects the request).
 type CardDeclined struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	LifecycleId     string                 `protobuf:"bytes,1,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
@@ -286,7 +287,8 @@ type CardReversed struct {
 	MerchantId      string                 `protobuf:"bytes,7,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
 	MerchantName    string                 `protobuf:"bytes,8,opt,name=merchant_name,json=merchantName,proto3" json:"merchant_name,omitempty"`
 	ResponseCode    string                 `protobuf:"bytes,9,opt,name=response_code,json=responseCode,proto3" json:"response_code,omitempty"`
-	// What this reversal took off the held total; 0 when the hold was already lower.
+	// What this reversal took off the held total, as card-auth computed it from its own rows (for a full reversal, the
+	// total it held, not what the ledger released); 0 when the hold was already lower.
 	ReleasedMinor int64 `protobuf:"varint,10,opt,name=released_minor,json=releasedMinor,proto3" json:"released_minor,omitempty"`
 	// DE95's new total; 0 for a full reversal.
 	NewTotalMinor int64 `protobuf:"varint,11,opt,name=new_total_minor,json=newTotalMinor,proto3" json:"new_total_minor,omitempty"`

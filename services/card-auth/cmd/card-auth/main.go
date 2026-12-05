@@ -106,7 +106,7 @@ func run(ctx context.Context) error {
 	if err := handler.Shutdown(drain); err != nil {
 		slog.Warn("card-auth: drain cut short, the void loop will clear what is left", "err", err)
 	}
-	// A handler returns before the server has written its reply; give those writes a moment before the connections close.
+	// shortcut: platform/iso8583 has no write-complete hook, so a fixed pause lets the last replies out; replace it with a hook if the platform adds one.
 	time.Sleep(replyFlush)
 	srv.Close()
 	stopLoop()
