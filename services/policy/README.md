@@ -8,13 +8,13 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 ## Interfaces
 
-- **Serves:** gRPC: `Authorize`, `Release`, `GetDecision`, `ResolveCard` (card HMAC to accounts, used by `pour` for force posts). Planned for the next task: today the binary only consumes events and has no port.
+- **Serves:** gRPC `drizzle.policy.v1.PolicyService` on `DRIZZLE_POLICY_ADDR` (default `127.0.0.1:9111`): `Authorize(pan_hmac, amount, mcc, expiry, lifecycle_id, stan, merchant_id)`, `Release(lifecycle_id, stan)`, `GetDecision(decision_id)` and `ResolveCard(pan_hmac)` (card HMAC to accounts, used by `pour` for force posts). A decline is a normal reply with `approved = false`; a refused call is a gRPC status with a `PolicyError` reason (`InvalidArgument` for a bad request, `NotFound` for an unknown decision or card, `Aborted` when the database rolled back a deadlock and the same request may be sent again).
 - **Calls:** Nothing.
 - **Events:** Consumes `card.created`, `card.updated`, `agent.created` and `agent.updated` (to build the `spenders` read model) and `hold.released` (to free a reservation), as consumer group `policy`. It skips `hold.placed` and `hold.changed` and does not read `account.*`: a card or agent event carries the account and ledger account it needs (ADR 0044).
 
 ## Data
 
-`spenders`, `limit_usage`, `reservations`, `decisions` (rule results per decision) and `inbox`, in the `policy` database as the `policy_app` role (insert and a few column updates, no deletes).
+`spenders`, `limit_usage`, `reservations`, `decisions` (one per authorization message, with the result of every rule evaluated) and `inbox`, in the `policy` database as the `policy_app` role (insert and a few column updates, no deletes).
 
 - `spenders`: one row per card or agent (`kind`, `source_id`). The limits and lists come in the event; `policy` applies no defaults. A card event is applied in order (one partition per card); an agent event older than the stored `version` is ignored. A closed agent keeps its card hash so a late clearing still resolves.
 - `reservations`: one row per lifecycle ID and DE11, with `amount_minor` (reserved) and `open_minor` (still reserved) and `usage_date` (the UTC day it was counted in). A release lowers `open_minor` and that day's `limit_usage`; a commit lowers `open_minor` only.
@@ -22,8 +22,10 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 ## Failure modes
 
-- Rule order, first failure wins: card known (14), active (62), not expired (54), USD (12), category allowed (57), per-transaction limit (61), daily limit (61).
-- Concurrent taps: the daily limit is reserved in one conditional update, so two requests can't both pass. Each authorization and incremental reserves its own amount (lifecycle ID + DE11).
+- Rule order, first failure wins: card known (14), spender active (62; frozen, closing, closed and pending all decline), card not expired (54), spender not expired (54), USD (12), category allowed (57), merchant allowed (57, only for a spender with a list), per-transaction limit (61), daily limit (61). A card is valid through the end of its expiry month in UTC, and the request's expiry must equal the card's. A spender is expired at its `expires_at` instant. The merchant id is compared trimmed and case-sensitive.
+- Concurrent taps: the daily limit is reserved in one conditional upsert on `limit_usage`, so two requests can't both pass. Each authorization and incremental reserves its own amount (lifecycle ID + DE11).
+- Repeats: `Authorize` takes an advisory lock on (lifecycle ID, stan) and then reads the stored decision, so a duplicate or a concurrent copy returns the same decision, reserves nothing and is not re-evaluated, even if the card was frozen or the reservation released since. A repeat with another amount or card gets the stored decision too: v1 does not compare payloads. `Release` takes the same lock before the same conditional transition the `hold.released` event uses, so a repeat or an unknown reservation changes nothing.
+- Known gap: a `Release` that arrives before the `Authorize` transaction has taken its (lifecycle ID, stan) lock finds nothing, and the late `Authorize` then reserves. A `Release` that arrives while that transaction is open waits for it and releases the reservation. The orphan lowers the card's headroom for its UTC day only, but the row stays open, and is counted by `drizzle_policy_stuck_reservations` (reservations still open after `DRIZZLE_POLICY_STUCK_AFTER`, default 744h: past the longest hold life of 30 days, so an open row that old is an orphan) until something releases it. A tombstone would need a schema change (ADR 0045).
 - Stale read model: card changes arrive by event and must apply within 1 second. A record that fails five times goes to `<topic>.dlq` and raises `drizzle_consumer_dead_letters_total`, so one bad record cannot stall the cards behind it.
 - Two routes free a reservation: the direct `Release` call and `hold.released`. Both are one conditional transition on `status = 'reserved'`, so a reservation ends once. An increment void is matched by the event's `increment_key` (`inc:<lifecycle_id>:<DE11>`); any other release is taken from the lifecycle's open reservations oldest first, and a release that leaves nothing held closes them all. `CAPTURED` commits instead of releasing (ADR 0044).
 
@@ -33,6 +35,6 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 ## Layout
 
-- `cmd/policy/`: the binary's entry point: reads `DRIZZLE_POLICY_PG_USER`, `_PASSWORD` and `_DATABASE` (default role `policy_app`, database `policy`) and `DRIZZLE_KAFKA_BROKERS` (default `localhost:19092`).
-- `internal/`: code private to this component. Nothing outside this folder can import it. `consumer` applies events, `reservations` ends reservations, `policytest` is the test database harness.
+- `cmd/policy/`: the binary's entry point: serves gRPC and consumes events in one process (the first to stop stops the other); reads `DRIZZLE_POLICY_PG_USER`, `_PASSWORD` and `_DATABASE` (default role `policy_app`, database `policy`) and `DRIZZLE_KAFKA_BROKERS` (default `localhost:19092`), `DRIZZLE_POLICY_ADDR` and `DRIZZLE_POLICY_STUCK_AFTER`.
+- `internal/`: code private to this component. Nothing outside this folder can import it. `consumer` applies events, `reservations` ends reservations, `service` is the gRPC server (`rules.go` holds the pure rule order), `policytest` is the test database harness.
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.
