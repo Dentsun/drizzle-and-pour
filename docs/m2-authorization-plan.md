@@ -2,7 +2,7 @@
 
 > **For agentic workers:** the project's task loop in `CLAUDE.md` runs this plan: an implementer (sonnet) per task using test-driven development, then `make lint`, `make test` and `make test-int`, then a spec review and a quality review (opus), at most three review-fix cycles. One task is one pull request.
 
-State: **proposed, awaiting approval.** Decisions: ADRs 0021 to 0034 (the M2 ones are 0027 to 0034). Overview: `DECISIONS_AND_ARCHITECTURE.md`.
+State: **approved 2026-12-04**; 2.0 and 2.1 merged. Amended 2026-12-04 (pickforme, confirmed): task 2.1b adds the one-void-per-increment guard (ADR 0037), task 2.2a lands the acquirer contract first (ADR 0035), 2.5 gains `usage_date`. Decisions: ADRs 0021 to 0037 (the M2 ones are 0027 to 0037). Overview: `DECISIONS_AND_ARCHITECTURE.md`.
 
 **Goal:** a simulated tap reaches `card-auth` as ISO 8583, is checked by `policy`, holds funds in the ledger and is answered within the latency target; one trace spans the services; the agent hooks for Allowance and shop3 exist.
 
@@ -16,7 +16,7 @@ State: **proposed, awaiting approval.** Decisions: ADRs 0021 to 0034 (the M2 one
 - Money is `int64` cents with a currency code; no floats.
 - Every mutating RPC or endpoint takes an idempotency key and ships a duplicate-request and a concurrent-request test (`platform/idempotencytest`).
 - A bug gets a failing test first. Never weaken, skip or delete an invariant test (INV-1 to INV-9).
-- A dependency enters `go.mod` in the PR that first imports it, with a `docs/deps.md` row (reported to the owner, not edited by agents). Adding `golang-jwt/jwt/v5` and `golang.org/x/crypto` needs the owner's approval first; Chi, `oapi-codegen` and `iso8583-connection` are already approved by ADR 0007.
+- A dependency enters `go.mod` in the PR that first imports it, with a `docs/deps.md` row (reported to the owner, not edited by agents). `golang-jwt/jwt/v5` and `golang.org/x/crypto` are approved (Denton delegated dependency choices, 2026-12-04); Chi, `oapi-codegen` and `iso8583-connection` are already approved by ADR 0007.
 - Committed files never cite spec section numbers or the spec's decision, requirement or scenario IDs ([ADR 0003](adr/0003-design-spec-stays-private.md)); `INV-` IDs are fine.
 - Code comments sparse. No placeholder binaries ([ADR 0006](adr/0006-no-placeholder-binaries.md)): a service's `cmd/` appears with the task that builds it.
 - New databases and roles follow the ledger's pattern: `deploy/compose/postgres/init/01-databases.sql` plus a role script like `02-ledger-role.sh`. The databases `policy`, `card_auth` and `accounts` exist; `network_sim` is new ([ADR 0033](adr/0033-network-sim-owns-a-database-and-holds-synthetic-card-numbers.md)).
@@ -37,10 +37,12 @@ State: **proposed, awaiting approval.** Decisions: ADRs 0021 to 0034 (the M2 one
 One pull request per task. Merge order is the stack order; each PR's base is the branch before it.
 
 ```text
-dev <- docs/m2-decisions <- feat/m2-1-ledger-agent <- feat/m2-2-common-proto <- feat/m2-3-accounts-core
+dev <- docs/m2-decisions <- feat/m2-1-ledger-agent            (both merged)
+dev <- feat/m2-1b-one-void-per-increment <- feat/m2-2-common-proto <- feat/m2-3-accounts-core
     <- feat/m2-4-accounts-cards-agents <- feat/m2-5-inbox-policy-model <- feat/m2-6-policy-authorize
     <- feat/m2-7-iso8583 <- feat/m2-8-card-auth <- feat/m2-9-network-sim <- feat/m2-10-trace-load
     <- feat/m2-11-acquirer-contracts
+dev <- docs/m2-2a-acquirer-contract    (independent, contract only)
 ```
 
 ### 2.0 Decisions batch (already written; needs the owner's commit approval)
@@ -55,6 +57,21 @@ dev <- docs/m2-decisions <- feat/m2-1-ledger-agent <- feat/m2-2-common-proto <- 
 - Tests: `TestPosting_AgentAllocate_FundsChecked`; `TestPosting_AgentPostings_RefuseCrossCustomer`; `TestAgentAllocateReturn_Duplicate` and `_Concurrent` through `idempotencytest`; a `rapid` property that agent postings never change another customer's balance; `TestDeadlock_MapsToAborted` (failing first: an outside transaction holds a balance row so the service deadlocks against it; the service's own lock order means two ledger calls cannot be made to deadlock each other on demand).
 - Check: allocate $20 to an agent sub-account and read both balances; a cross-customer allocation is refused.
 - Explain: "an agent's budget is just a ledger account, so the ledger caps it".
+
+### 2.1b Ledger: one void per increment (ADR 0037, written in this task)
+
+- Problem: releasing the same increment twice under two different release keys frees money from the base authorization (place 2000, increment 300, void under key A then key B: held ends 1700).
+- Modify: the ledger's `ReleaseHold` increment path and a migration so that a void of an increment is unique per (hold, increment key), whatever release key it arrives with; the second void returns the first void's result and changes nothing.
+- Tests (failing first): `TestReleaseHold_IncrementVoidedTwiceDifferentKeys_ReleasesOnce`; `TestReleaseHold_IncrementVoid_Concurrent` (twenty voids of one increment under twenty keys: held drops by the increment once); a `rapid` property that voids never release more than the increments they name. INV-4 and INV-6 tests untouched.
+- Check: place, increment, void twice under two keys, `GetBalance` shows the base amount still held.
+- Explain: "the ledger, not the caller, guarantees an increment is voided once".
+
+### 2.2a Acquirer API contract ([ADR 0035](adr/0035-acquirer-api-contract-first.md))
+
+- Create: `sims/network-sim/api/acquirer.openapi.yaml` only (no handlers, no `cmd/`): `POST /v1/acquirer/payment_tokens`, `/authorizations`, `/reversals`, `/captures`, `/refunds`; merchant API key auth on the merchant calls; `Idempotency-Key` on every POST; money as `amount_minor` (`int64`) plus an uppercase ISO 4217 currency; response codes as two-digit strings; each operation's description names the milestone that serves it (authorization: tokens, authorizations, reversals; clearing: captures, refunds). Token bounds: merchant, checkout session, `max_amount_minor`, currency, expiry (five minutes).
+- Tests: the file is valid OpenAPI 3 (generated with the approved `oapi-codegen` into a temporary directory; nothing generated is committed).
+- Check: read the contract; Shop3's S1.4 copies it.
+- Explain: "the merchant-facing contract exists before the code, so two repos can build against it".
 
 ### 2.2 `drizzle.common.v1` ([ADR 0028](adr/0028-shared-proto-package-drizzle-common-v1.md))
 
@@ -80,7 +97,7 @@ dev <- docs/m2-decisions <- feat/m2-1-ledger-agent <- feat/m2-2-common-proto <- 
 
 ### 2.5 `platform/inbox` and the `policy` read model ([ADR 0029](adr/0029-authorization-limit-and-funds-checks.md))
 
-- Create: `platform/inbox` (`Handle(ctx, tx, eventID, fn)` records the event ID and runs `fn` once; the table lives in each consumer's database); `services/policy` with migrations (`spenders`, `limit_usage`, `reservations`, `decisions`, `inbox`), consumers for `card.created`, `card.updated`, `agent.*` and `hold.released`; default limits $500 per transaction and $2,000 per day set on `card.created`.
+- Create: `platform/inbox` (`Handle(ctx, tx, eventID, fn)` records the event ID and runs `fn` once; the table lives in each consumer's database); `services/policy` with migrations (`spenders`, `limit_usage`, `reservations` with `usage_date` (ADR 0032), `decisions`, `inbox`), consumers for `card.created`, `card.updated`, `agent.*` and `hold.released`; default limits $500 per transaction and $2,000 per day set on `card.created`.
 - Tests: `TestInbox_RedeliveryRunsOnce` and `_ConcurrentRedeliveryRunsOnce`; `TestPolicy_CardCreated_CreatesSpenderWithDefaultLimits`; `TestPolicy_CardCreatedTwice_OneSpender`; `TestPolicy_HoldReleased_Reversed_ReleasesReservation`; `TestPolicy_HoldReleased_Captured_CommitsReservation`.
 - Check: publish a `card.created` twice and `psql` one spender row.
 - Explain: "an inbox row plus the effect in one transaction makes at-least-once delivery safe".
@@ -121,7 +138,9 @@ dev <- docs/m2-decisions <- feat/m2-1-ledger-agent <- feat/m2-2-common-proto <- 
 - Check: open the trace in Grafana; read the JSON for p50, p99 and error count.
 - Explain: "a trace is the receipt for one tap across services".
 
-### 2.11 Acquirer API and OpenAPI contracts ([ADR 0032](adr/0032-agent-hooks-and-test-funding-in-m2.md))
+### 2.11 Acquirer API and OpenAPI contracts ([ADR 0032](adr/0032-agent-hooks-and-test-funding-in-m2.md), [ADR 0035](adr/0035-acquirer-api-contract-first.md))
+
+- Implements the handlers against the contract from 2.2a; a needed contract change is made here and copied to Shop3.
 
 - Create: `sims/network-sim/api/acquirer.openapi.yaml` and handlers for `POST /v1/acquirer/payment_tokens`, `/authorizations` and `/reversals` (captures and refunds arrive with M3); token checks before any `0100` (unused, unexpired, same merchant and session, amount within the maximum; a failed check is HTTP 422 with no card message); merchants authenticate with an API key; every POST takes an `Idempotency-Key`. Create the agent and API-client section of `services/accounts-api/api/openapi.yaml`.
 - Tests: `TestToken_ReuseRefused_NoCardMessage`; `TestToken_WrongMerchantRefused`; `TestToken_OverMaximumRefused`; `TestAcquirer_Authorize_Duplicate` and `_Concurrent`; `TestAgentRules_Scenario` (merchant not on its list 57, over its limit 61, frozen 62, after its expiry 54, in that order, no hold after any).
