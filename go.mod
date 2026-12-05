@@ -69,6 +69,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/miekg/pkcs11 v1.1.2
 	github.com/moov-io/iso8583 v0.26.1
+	github.com/moov-io/iso8583-connection v0.9.0
 	github.com/oapi-codegen/runtime v1.8.0
 	github.com/pressly/goose/v3 v3.27.0
 	github.com/twmb/franz-go v1.21.7

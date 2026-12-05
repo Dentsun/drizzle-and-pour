@@ -111,7 +111,7 @@ dev <- docs/m2-2a-acquirer-contract    (independent, contract only)
 - Check: authorize $5 twice, `psql` shows one reservation and the day's counter at $5; release twice, the counter returns to zero once.
 - Explain: "the limit is one conditional update, so concurrent taps cannot both pass".
 
-### 2.7 ISO 8583 helpers ([ADR 0030](adr/0030-iso-8583-profile-conventions.md))
+### 2.7 ISO 8583 helpers ([ADR 0030](adr/0030-iso-8583-profile-conventions.md), [ADR 0046](adr/0046-iso-8583-connection-library-and-the-shared-profile-package.md))
 
 - Modify: `platform/iso8583` (specs for `0100`, `0110`, `0400`, `0410`, `0800`, `0810`; pack helpers; two-byte length-header framing; DE62 lifecycle ID; DE95 new total). Wrap `moov-io/iso8583-connection` for one long-lived connection with many in-flight messages.
 - Tests: `TestPackUnpack_RoundTrip` for each message type with the spec's field values; `TestFraming_SplitAcrossReads`; `TestDE62_LifecycleIDRoundTrip`; `TestMerchantID_TrimmedCompare`.
