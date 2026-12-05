@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
@@ -136,7 +137,7 @@ func (e *env) assertTrialBalance(t *testing.T) (debitNormal int64) {
 	return d
 }
 
-func requireRefusal(t *testing.T, err error, code codes.Code, reason ledgerv1.Reason) {
+func requireRefusal(t *testing.T, err error, code codes.Code, reason commonv1.Reason) {
 	t.Helper()
 	if status.Code(err) != code || service.ReasonOf(err) != reason {
 		t.Fatalf("got %v (reason %s), want %s with reason %s", err, service.ReasonOf(err), code, reason)

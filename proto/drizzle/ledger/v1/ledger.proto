@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package drizzle.ledger.v1;
 
+import "drizzle/common/v1/common.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -9,7 +10,7 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1;l
 
 // LedgerService is the one place money state lives: double-entry postings, holds and balances.
 // Every mutating call carries an idempotency key. A refused call returns a gRPC status whose
-// details hold one LedgerError, so callers branch on the Reason, not on message text.
+// details hold one LedgerError, so callers branch on the drizzle.common.v1.Reason, not on message text.
 service LedgerService {
   // CreateAccount creates a customer account and its balance row. Only "customer:<id>" and agent sub-account
   // "customer:<id>:agent:<agent>" codes are accepted (no empty, ':' or blank parts); the code is the idempotency key.
@@ -36,35 +37,9 @@ service LedgerService {
   rpc TrialBalance(TrialBalanceRequest) returns (TrialBalanceResponse);
 }
 
-// Money is an amount in minor units (cents for USD) with its ISO 4217 code.
-message Money {
-  int64 amount_minor = 1;
-  string currency = 2;
-}
-
-// Reason says why a call was refused. It travels in LedgerError.
-enum Reason {
-  REASON_UNSPECIFIED = 0;
-  REASON_INSUFFICIENT_FUNDS = 1;
-  REASON_CARD_NOT_FOUND = 2;
-  REASON_CARD_INACTIVE = 3;
-  REASON_CARD_EXPIRED = 4;
-  REASON_CURRENCY_NOT_SUPPORTED = 5;
-  REASON_MCC_BLOCKED = 6;
-  REASON_LIMIT_EXCEEDED = 7;
-  REASON_HOLD_NOT_FOUND = 8;
-  REASON_HOLD_NOT_ACTIVE = 9;
-  REASON_UNBALANCED = 10;
-  REASON_ACCOUNT_NOT_FOUND = 11;
-  // A tombstone exists for this lifecycle ID or increment key.
-  REASON_LIFECYCLE_REVERSED = 12;
-  // The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
-  REASON_INVALID_POSTING = 13;
-}
-
-// LedgerError is the one detail attached to every refusal that has a Reason (see status.WithDetails).
+// LedgerError is the one detail attached to every refusal that has a drizzle.common.v1.Reason (see status.WithDetails).
 message LedgerError {
-  Reason reason = 1;
+  drizzle.common.v1.Reason reason = 1;
 }
 
 enum Direction {
@@ -160,7 +135,7 @@ message PlaceHoldRequest {
   string idempotency_key = 1;
   string account_id = 2;
   string lifecycle_id = 3;
-  Money amount = 4;
+  drizzle.common.v1.Money amount = 4;
   google.protobuf.Timestamp expires_at = 5;
 }
 
@@ -172,7 +147,7 @@ message IncrementHoldRequest {
   // Also the key a later ReleaseHold names in increment_key to void this increment.
   string idempotency_key = 1;
   string lifecycle_id = 2;
-  Money amount = 3;
+  drizzle.common.v1.Money amount = 3;
 }
 
 message IncrementHoldResponse {
@@ -199,7 +174,7 @@ message CaptureHoldRequest {
   // May match no hold: the clearing is force-posted.
   string lifecycle_id = 2;
   string account_id = 3;
-  Money amount = 4;
+  drizzle.common.v1.Money amount = 4;
   int64 interchange_minor = 5;
   // False when more clearings will follow.
   bool final = 6;

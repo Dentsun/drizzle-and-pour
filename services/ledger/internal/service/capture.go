@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/money"
@@ -34,7 +35,7 @@ var matchKinds = map[string]ledgerv1.MatchKind{
 	"force_post": ledgerv1.MatchKind_MATCH_KIND_FORCE_POST,
 }
 
-var errAccountMismatch = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+var errAccountMismatch = refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 	"account_id is not the account the hold was placed on")
 
 type captureRequest struct {
@@ -116,7 +117,7 @@ func (l *Ledger) CaptureHold(ctx context.Context, req *ledgerv1.CaptureHoldReque
 func captureHold(ctx context.Context, q *db.Queries, ev *events, c captureRequest) (captureResult, error) {
 	account, err := q.GetAccountByID(ctx, c.accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return captureResult{}, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+		return captureResult{}, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
 	}
 	if err != nil {
 		return captureResult{}, err

@@ -8,7 +8,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Interfaces
 
-- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand).
+- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand). `Reason` and `Money` are shared types from `proto/drizzle/common/v1/common.proto` (package `drizzle.common.v1`, ADR 0028), so other services use them without importing the ledger's package.
 - **Calls:** Nothing.
 - **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` through the outbox (see Events below).
 

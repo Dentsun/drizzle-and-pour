@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/replay"
@@ -36,7 +37,7 @@ func seed(t *testing.T, d *ledgertest.DB) {
 	entry := func(code string, dir ledgerv1.Direction, minor int64) *ledgerv1.Entry {
 		return &ledgerv1.Entry{AccountCode: code, Direction: dir, AmountMinor: minor}
 	}
-	usd := func(minor int64) *ledgerv1.Money { return &ledgerv1.Money{AmountMinor: minor, Currency: "USD"} }
+	usd := func(minor int64) *commonv1.Money { return &commonv1.Money{AmountMinor: minor, Currency: "USD"} }
 	expiry := timestamppb.New(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 
 	ids := map[string]string{}

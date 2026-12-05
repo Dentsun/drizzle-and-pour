@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"pgregory.net/rapid"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/replay"
@@ -726,7 +727,7 @@ func TestProperty_VoidsReleaseOnlyTheIncrementsTheyName(t *testing.T) {
 						_, err = e.client.IncrementHold(cctx, &ledgerv1.IncrementHoldRequest{IdempotencyKey: incKey(o.i), LifecycleId: lifecycle, Amount: usd(amt[o.i])})
 					}
 					results[n].ok = err == nil
-					if err != nil && (o.void || service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED) {
+					if err != nil && (o.void || service.ReasonOf(err) != commonv1.Reason_REASON_LIFECYCLE_REVERSED) {
 						results[n].bad = fmt.Errorf("%+v: %w", o, err)
 					}
 				}()
