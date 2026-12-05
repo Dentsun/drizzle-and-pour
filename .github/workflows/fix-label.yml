@@ -1,0 +1,32 @@
+name: Fix needs a test
+
+# Separate from ci.yml so adding or removing an unrelated label does not rerun the whole pipeline.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fix-label-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fix-label:
+    if: contains(github.event.pull_request.labels.*.name, 'fix')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: A fix changes a test
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          # No grep -q: under pipefail it can end the pipe early and fail the step.
+          if ! git diff --name-only --diff-filter=AMR "origin/${BASE}...HEAD" | grep -E '_test\.go$' >/dev/null; then
+            echo "::error::A PR labelled fix must add or change at least one _test.go file (write the failing test first)."
+            exit 1
+          fi

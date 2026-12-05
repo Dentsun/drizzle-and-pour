@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	platotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
@@ -129,21 +131,35 @@ func TestStack(t *testing.T) {
 		t.Logf("workflow %s ran: %s", run.GetID(), got)
 	})
 
-	t.Run("trace reaches Tempo through the collector", func(t *testing.T) {
-		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpoint(otlpAddr), otlptracehttp.WithInsecure())
+	t.Run("trace and metric reach Tempo and Prometheus through the collector", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+otlpAddr)
+		shutdown, err := platotel.Setup(ctx, "stack-test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp))
-		_, span := tp.Tracer("stack-test").Start(ctx, "stack-test-span")
+		_, span := otel.Tracer("stack-test").Start(ctx, "stack-test-span")
 		traceID := span.SpanContext().TraceID().String()
 		span.End()
-		if err := tp.Shutdown(ctx); err != nil {
+		// The run label keeps a series left by an earlier run from satisfying the query.
+		run := strconv.FormatInt(time.Now().UnixNano(), 10)
+		counter, err := otel.Meter("stack-test").Int64Counter("stack_test_events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter.Add(ctx, 1, metric.WithAttributes(attribute.String("run", run)))
+		if err := shutdown(ctx); err != nil {
 			t.Fatal(err)
 		}
 
 		eventually(t, "trace "+traceID+" in Tempo", 60*time.Second, func() bool {
 			return getJSON(ctx, t, tempoURL+"/api/traces/"+traceID, "", "", nil) == http.StatusOK
+		})
+		// The Collector's Prometheus exporter appends _total to monotonic counters.
+		q := url.QueryEscape(fmt.Sprintf(`{__name__=~"stack_test_events(_total)?",run=%q}`, run))
+		eventually(t, "counter in Prometheus", 60*time.Second, func() bool {
+			var r struct{ Data struct{ Result []any } }
+			getJSON(ctx, t, promURL+"/api/v1/query?query="+q, "", "", &r)
+			return len(r.Data.Result) == 1
 		})
 	})
 
