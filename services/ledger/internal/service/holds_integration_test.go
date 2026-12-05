@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
@@ -589,6 +590,18 @@ func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
 			held:   2000,
 			events: 2, // the void's own reverse row and the tombstone under the increment's key
 		},
+		"second void of an increment already voided under another key": {
+			setup: func(e *env, t *testing.T, alice string) {
+				e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+				e.mustIncrement(t, "inc:L1:1", "L1", 500)
+				e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+			},
+			call: func(e *env, t *testing.T) (*ledgerv1.Hold, error) {
+				return e.release(ctxT(t), "void:L1:2", "L1", 0, "inc:L1:1")
+			},
+			held:   2000,
+			events: 2,
+		},
 	} {
 		for _, mode := range []string{"duplicate", "concurrent"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
@@ -820,17 +833,94 @@ func TestReleaseHold_VoidKeyReuseReplaysAfterTombstoneVoid(t *testing.T) {
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
-// Documents a known gap (the shortcut in releaseHold): the caller derives the void key from the increment key, so
-// a second void of the same increment under a different key is not recognised and frees base-authorization money.
-func TestIncrementVoid_SecondVoidUnderOtherKeyIsNotDetected(t *testing.T) {
+// ADR 0037: an increment is voided once per hold, whatever release key the void arrives with.
+func TestReleaseHold_IncrementVoidedTwiceDifferentKeys_ReleasesOnce(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustIncrement(t, "inc:L1:1", "L1", 300)
+
+	active := ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
+	requireHold(t, e.mustRelease(t, "void:A", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	requireHold(t, e.mustRelease(t, "void:B", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	e.requireHeld(t, "customer:alice", 2000)
+
+	requireHold(t, e.mustRelease(t, "void:A", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	requireHold(t, e.mustRelease(t, "void:B", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	requireHold(t, e.mustRelease(t, "void:B", "L1", 0, ""), active, 2000, 2000) // the key replays, it is not a full release
+
+	requireHold(t, e.mustIncrement(t, "inc:L1:2", "L1", 300), active, 2300, 2300)
+	requireHold(t, e.mustRelease(t, "void:C", "L1", 0, "inc:L1:1"), active, 2300, 2300)
+	requireHold(t, e.mustRelease(t, "void:D", "L1", 0, "inc:L1:2"), active, 2000, 2000)
+
+	released := e.outboxRows(t, evHoldReleased)
+	if len(released) != 2 {
+		t.Fatalf("%d hold.released events, want 2", len(released))
+	}
+	for _, r := range released {
+		if got := unpack(t, r, &eventsv1.HoldReleased{}).ReleasedMinor; got != 300 {
+			t.Fatalf("a hold.released event frees %d, want 300", got)
+		}
+	}
+	if n := e.countWhere(t, "select count(*) from hold_events where voids_key is not null"); n != 2 {
+		t.Fatalf("%d rows carry voids_key, want 2", n)
+	}
+	if n := e.countWhere(t, "select coalesce(sum(amount_minor), 0)::bigint from hold_events where kind = 'reverse'"); n != 600 {
+		t.Fatalf("reverse rows add up to %d, want 600", n)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+func TestReleaseHold_IncrementVoidedTwiceOnAnEndedHold(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 8000)
 	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
 	e.mustIncrement(t, "inc:L1:1", "L1", 300)
 	e.mustRelease(t, "void:A", "L1", 0, "inc:L1:1")
-	e.mustRelease(t, "void:B", "L1", 0, "inc:L1:1")
-	e.requireHeld(t, "customer:alice", 1700)
+	e.mustRelease(t, "rev:L1:1", "L1", 0, "")
+	before := len(e.outboxRows(t, evHoldReleased))
+
+	requireHold(t, e.mustRelease(t, "void:B", "L1", 0, "inc:L1:1"), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 2000, 0)
+	e.requireHeld(t, "customer:alice", 0)
+	if after := len(e.outboxRows(t, evHoldReleased)); after != before {
+		t.Fatalf("a second void on an ended hold wrote %d hold.released events", after-before)
+	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// Every call voids the same increment under its own key: one releases the 300, the others change nothing.
+func TestReleaseHold_IncrementVoid_Concurrent(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	e.mustIncrement(t, "inc:L1:1", "L1", 300)
+	ctx := ctxT(t)
+	var next atomic.Int32
+	idempotencytest.Concurrent(t, 20, func() (string, error) {
+		h, err := e.release(ctx, fmt.Sprintf("void:L1:k%d", next.Add(1)), "L1", 0, "inc:L1:1")
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.requireHeld(t, "customer:alice", 2000)
+	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+	if n := e.countWhere(t, "select count(*) from hold_events where kind = 'reverse'"); n != 20 {
+		t.Fatalf("%d reverse rows, want 20", n)
+	}
+	if n := e.countWhere(t, "select coalesce(sum(amount_minor), 0)::bigint from hold_events where kind = 'reverse'"); n != 300 {
+		t.Fatalf("reverse rows add up to %d, want 300", n)
+	}
+	if n := e.countWhere(t, "select count(*) from hold_events where voids_key is not null"); n != 1 {
+		t.Fatalf("%d rows carry voids_key, want 1", n)
+	}
+	if n := len(e.outboxRows(t, evHoldReleased)); n != 1 {
+		t.Fatalf("%d hold.released events, want 1", n)
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 func TestHoldCalls_RefuseOversizedAndNULText(t *testing.T) {

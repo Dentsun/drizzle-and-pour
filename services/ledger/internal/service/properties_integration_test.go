@@ -22,6 +22,7 @@ import (
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/replay"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
 
 // The properties run 100 random sequences each; RAPID_SEQUENCES=1000 is the nightly run. Each sequence is waves of
@@ -659,4 +660,148 @@ func TestProperty_ReplayMatchesStored(t *testing.T) {
 		}
 	})
 	c.require(t, kPlace, kRelease, kCapture, kExpire, kFund, kClear, kAdjust)
+}
+
+const nIncrements = 4
+
+// voidOp is one call of the voids property: an increment, or a void of increment i under release key variant r.
+type voidOp struct {
+	void bool
+	i, r int
+}
+
+// P6: a void releases exactly the increment it names, once: however many release keys void the same increment, in
+// whatever order and concurrency, the hold keeps its base amount plus the increments that landed and were not voided.
+func TestProperty_VoidsReleaseOnlyTheIncrementsTheyName(t *testing.T) {
+	e := propEnv(t)
+	var c tally
+	genVoidOp := rapid.Custom(func(t *rapid.T) voidOp {
+		return voidOp{
+			void: rapid.Bool().Draw(t, "void"),
+			i:    rapid.IntRange(0, nIncrements-1).Draw(t, "i"),
+			r:    rapid.IntRange(0, 3).Draw(t, "r"),
+		}
+	})
+	rapid.Check(t, func(rt *rapid.T) {
+		w := newWorld(rt, e, &c)
+		ctx := context.Background()
+		if _, err := w.post(ctx, w.prefix+"-topup", "deposit_usdc", nil, debit("deposit_usdc", 1_000_000), credit(w.codes[0], 1_000_000)); err != nil {
+			rt.Fatalf("top up: %v", err)
+		}
+		base := rapid.Int64Range(1, 500).Draw(rt, "base")
+		lifecycle := w.prefix + "-L0"
+		if _, err := e.client.PlaceHold(ctx, &ledgerv1.PlaceHoldRequest{
+			IdempotencyKey: w.prefix + "-place", AccountId: w.ids[0], LifecycleId: lifecycle, Amount: usd(base),
+			ExpiresAt: timestamppb.New(propBase.Add(time.Hour)),
+		}); err != nil {
+			rt.Fatalf("place: %v", err)
+		}
+		var amt [nIncrements]int64
+		for i := range amt {
+			amt[i] = rapid.Int64Range(1, 300).Draw(rt, "amount")
+		}
+		incKey := func(i int) string { return fmt.Sprintf("%s-inc-%d", w.prefix, i) }
+
+		var landed, voided [nIncrements]bool
+		voidedBy := [nIncrements]map[int]bool{}
+		for waveNo, wave := range genVoidWaves(genVoidOp).Draw(rt, "waves") {
+			type result struct {
+				ok  bool
+				bad error // a refusal no correct ledger returns
+			}
+			results := make([]result, len(wave))
+			var wg sync.WaitGroup
+			for n, o := range wave {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+					defer cancel()
+					var err error
+					if o.void {
+						_, err = e.client.ReleaseHold(cctx, &ledgerv1.ReleaseHoldRequest{
+							IdempotencyKey: fmt.Sprintf("%s-void-%d-%d", w.prefix, o.i, o.r), LifecycleId: lifecycle, IncrementKey: incKey(o.i),
+						})
+					} else {
+						_, err = e.client.IncrementHold(cctx, &ledgerv1.IncrementHoldRequest{IdempotencyKey: incKey(o.i), LifecycleId: lifecycle, Amount: usd(amt[o.i])})
+					}
+					results[n].ok = err == nil
+					if err != nil && (o.void || service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED) {
+						results[n].bad = fmt.Errorf("%+v: %w", o, err)
+					}
+				}()
+			}
+			wg.Wait()
+			var fresh []voidOp // merged into voidedBy after the wave: a second void needs an earlier wave
+			for n, o := range wave {
+				if results[n].bad != nil {
+					rt.Fatalf("wave %d: unexpected refusal %v", waveNo, results[n].bad)
+				}
+				switch {
+				case !results[n].ok:
+				case !o.void:
+					landed[o.i] = true
+					c.add("increment")
+				default:
+					voided[o.i] = true
+					c.add("void")
+					for r := range voidedBy[o.i] {
+						if landed[o.i] && r != o.r { // a tombstone's second void released nothing before ADR 0037 either
+							c.add("second void")
+							break
+						}
+					}
+					fresh = append(fresh, o)
+				}
+			}
+			for _, o := range fresh {
+				if voidedBy[o.i] == nil {
+					voidedBy[o.i] = map[int]bool{}
+				}
+				voidedBy[o.i][o.r] = true
+			}
+			var held int64
+			if err := e.db.Owner.QueryRow(ctx, `select held_minor from holds where lifecycle_id = $1`, lifecycle).Scan(&held); err != nil {
+				rt.Fatalf("%v", err)
+			}
+			if held < base {
+				rt.Fatalf("after wave %d the hold holds %d, below its base %d", waveNo, held, base)
+			}
+		}
+
+		want, wantVoided := base, int64(0)
+		for i := range amt {
+			switch {
+			case landed[i] && voided[i]:
+				wantVoided += amt[i]
+			case landed[i]:
+				want += amt[i]
+			}
+		}
+		var held, authorized, reversed int64
+		if err := e.db.Owner.QueryRow(ctx, `select held_minor, authorized_minor from holds where lifecycle_id = $1`, lifecycle).Scan(&held, &authorized); err != nil {
+			rt.Fatalf("%v", err)
+		}
+		if err := e.db.Owner.QueryRow(ctx, `
+			select coalesce(sum(he.amount_minor), 0)::bigint from hold_events he join holds h on h.id = he.hold_id
+			 where h.lifecycle_id = $1 and he.kind = 'reverse'`, lifecycle).Scan(&reversed); err != nil {
+			rt.Fatalf("%v", err)
+		}
+		if held != want || authorized != want {
+			rt.Fatalf("hold held %d, authorized %d, want both %d (landed %v, voided %v)", held, authorized, want, landed, voided)
+		}
+		if b := w.balanceOf(rt, 0); b.HeldMinor != want {
+			rt.Fatalf("account held %d, want %d", b.HeldMinor, want)
+		}
+		if reversed != wantVoided {
+			rt.Fatalf("reverse events add up to %d, want %d", reversed, wantVoided)
+		}
+		requireReplayClean(rt, e)
+		e.db.AssertHeldMatchesActiveHolds(rt)
+	})
+	c.require(t, "increment", "void", "second void")
+}
+
+func genVoidWaves(op *rapid.Generator[voidOp]) *rapid.Generator[[][]voidOp] {
+	return rapid.SliceOfN(rapid.SliceOfN(op, 1, 8), 1, 6)
 }
