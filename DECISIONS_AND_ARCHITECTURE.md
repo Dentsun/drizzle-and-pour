@@ -163,6 +163,7 @@ Status: **Accepted** (an ADR exists), **Decided** (settled by the owner, ADR sti
 | 0035 | The acquirer API contract (`network-sim`'s merchant-facing OpenAPI file, all five operations) lands first as a contract-only pull request; Shop3 keeps a copy; the same contract test runs on both sides | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Shop3 drafts it; Shop3 builds its mock without it | Drizzle owns what it serves; Shop3's mock starts from the real file |
 | 0036 | Whole-lifecycle tombstones stay on the seeded `suspense` account | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | `account_id` on `ReleaseHoldRequest`; nullable `holds.account_id` | Works, tested, invisible to balances; the account is not always known at reversal time |
 | 0037 | One void per increment, enforced in the ledger (written in M2 task 2.1b) | Planned (picked on Denton's delegation, confirmed 2026-12-04) | Rely on `card-auth` deriving the void key | A guarantee in the ledger, not a convention in its one caller; M2 adds real retry paths |
+| 0038 | Acquirer API conventions: OpenAPI 3.0.3, one error shape, declines as HTTP 200, timeout reply `91`, `YYMM` expiry; the contract is checked by a `kin-openapi` test and by `oapi-codegen` in `make lint` | Accepted (picked on Denton's delegation, 2026-12-05) | `oapi-codegen` alone; `libopenapi`; HTTP 402 for declines; a server URL in the file | A misspelt field or a stale example fails the build; no port is fixed early |
 
 ### 4b. Product and design decisions from the spec
 
