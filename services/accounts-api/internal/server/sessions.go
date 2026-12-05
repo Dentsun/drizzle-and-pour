@@ -1,0 +1,48 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
+)
+
+// CreateSession logs a customer in. An unknown email and a wrong password get the same 401, after the same hashing work.
+func (s *Server) CreateSession(w http.ResponseWriter, r *http.Request) {
+	var body api.Credentials
+	if err := decode(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	ctx := r.Context()
+	customer, err := db.New(s.pool).GetCustomerByEmail(ctx, strings.ToLower(strings.TrimSpace(body.Email)))
+	var customerID uuid.UUID
+	matched := false
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = s.hasher.VerifyUnknown(ctx, body.Password)
+	case err == nil:
+		customerID = customer.ID
+		matched, err = s.hasher.Verify(ctx, body.Password, customer.PasswordHash)
+	}
+	if err != nil {
+		internalFailure("login", err).write(w)
+		return
+	}
+	if !matched {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "email or password is wrong")
+		return
+	}
+	signed, err := s.tokens.Issue(customerID)
+	if err != nil {
+		internalFailure("issue token", err).write(w)
+		return
+	}
+	writeValue(w, http.StatusOK, api.Session{AccessToken: signed, TokenType: "Bearer", ExpiresIn: int(auth.TokenTTL.Seconds())})
+}

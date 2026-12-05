@@ -1,0 +1,142 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
+)
+
+const (
+	defaultPageLimit = 50
+	maxPageLimit     = 200
+	// maxActiveHolds bounds the holds shown on the first page; an account has few at once (ADR 0041).
+	maxActiveHolds = 200
+)
+
+// ownAccount loads the account only if it is the token's customer's. A foreign, unknown and missing account are
+// the same 404, byte for byte.
+func (s *Server) ownAccount(w http.ResponseWriter, r *http.Request, id uuid.UUID) (db.GetAccountForCustomerRow, bool) {
+	account, err := db.New(s.pool).GetAccountForCustomer(r.Context(), db.GetAccountForCustomerParams{ID: id, CustomerID: customerFrom(r.Context())})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found", "no such account")
+		return account, false
+	}
+	if err != nil {
+		internalFailure("read account", err).write(w)
+		return account, false
+	}
+	return account, true
+}
+
+// GetAccount returns the account with its balance from the ledger.
+func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.AccountId) {
+	account, ok := s.ownAccount(w, r, id)
+	if !ok {
+		return
+	}
+	resp, err := s.ledger.GetBalance(r.Context(), &ledgerv1.GetBalanceRequest{
+		Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: account.LedgerAccountID.String()},
+	})
+	if err != nil {
+		ledgerFailure("ledger get balance", err).write(w)
+		return
+	}
+	b := resp.GetBalance()
+	writeValue(w, http.StatusOK, api.Account{
+		Id: account.ID, CustomerId: account.CustomerID, Currency: b.GetCurrency(),
+		Mode: api.AccountMode(account.Mode), Status: api.AccountStatus(account.Status), FundingSource: api.AccountFundingSource(account.FundingSource),
+		PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor(),
+	})
+}
+
+// ListAccountTransactions returns the account's active holds (first page only) and its posted transactions, newest first.
+func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListAccountTransactionsParams) {
+	limit := defaultPageLimit
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	cursor := ""
+	if params.Cursor != nil {
+		cursor = *params.Cursor
+	}
+	if limit < 1 || limit > maxPageLimit {
+		writeError(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 200")
+		return
+	}
+	if _, err := uuid.Parse(cursor); cursor != "" && err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued")
+		return
+	}
+	account, ok := s.ownAccount(w, r, id)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	ledgerID := account.LedgerAccountID.String()
+	page := api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}}
+	if cursor == "" {
+		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
+			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
+		})
+		if err != nil {
+			ledgerFailure("ledger list holds", err).write(w)
+			return
+		}
+		for _, h := range holds.GetHolds() {
+			hid, err := uuid.Parse(h.GetId())
+			if err != nil {
+				internalFailure("hold id", err).write(w)
+				return
+			}
+			page.Holds = append(page.Holds, api.Hold{
+				Id: hid, LifecycleId: h.GetLifecycleId(), HeldMinor: h.GetHeldMinor(),
+				ExpiresAt: h.GetExpiresAt().AsTime(), CreatedAt: h.GetCreatedAt().AsTime(),
+			})
+		}
+	}
+	txs, err := s.ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{
+		AccountId: ledgerID, NewestFirst: true, Limit: int32(limit), PageToken: cursor, //nolint:gosec // limit is 1 to 200
+	})
+	if err != nil {
+		ledgerFailure("ledger list transactions", err).write(w)
+		return
+	}
+	code := ledgerCode(account.ID)
+	for _, tx := range txs.GetTransactions() {
+		tid, err := uuid.Parse(tx.GetId())
+		if err != nil {
+			internalFailure("transaction id", err).write(w)
+			return
+		}
+		page.Transactions = append(page.Transactions, api.Transaction{
+			Id: tid, Type: tx.GetType(), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
+		})
+	}
+	if next := txs.GetNextPageToken(); next != "" {
+		page.NextCursor = &next
+	}
+	writeValue(w, http.StatusOK, page)
+}
+
+// effectOn is a transaction's signed effect on one customer account (a liability): credits add, debits subtract.
+func effectOn(code string, tx *ledgerv1.Transaction) int64 {
+	var sum int64
+	for _, e := range tx.GetEntries() {
+		if e.GetAccountCode() != code {
+			continue
+		}
+		if e.GetDirection() == ledgerv1.Direction_DIRECTION_CREDIT {
+			sum += e.GetAmountMinor()
+		} else {
+			sum -= e.GetAmountMinor()
+		}
+	}
+	return sum
+}

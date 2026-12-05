@@ -15,6 +15,8 @@ services:
       POSTGRES_DB: postgres
       # Read by init/02-ledger-role.sh when the data volume is first created.
       DRIZZLE_LEDGER_PG_PASSWORD: ${DRIZZLE_LEDGER_PG_PASSWORD:-ledger_app}
+      # Read by init/03-accounts-role.sh.
+      DRIZZLE_ACCOUNTS_PG_PASSWORD: ${DRIZZLE_ACCOUNTS_PG_PASSWORD:-accounts_app}
     ports:
       - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
     volumes:

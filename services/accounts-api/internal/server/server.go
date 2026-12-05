@@ -1,0 +1,131 @@
+// Package server implements accounts-api's REST handlers on the generated chi routes (ADR 0039).
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
+)
+
+// maxBodyBytes bounds every request body.
+const maxBodyBytes = 1 << 20
+
+// Ledger is the part of the ledger's gRPC client accounts-api calls.
+type Ledger interface {
+	CreateAccount(ctx context.Context, in *ledgerv1.CreateAccountRequest, opts ...grpc.CallOption) (*ledgerv1.CreateAccountResponse, error)
+	GetBalance(ctx context.Context, in *ledgerv1.GetBalanceRequest, opts ...grpc.CallOption) (*ledgerv1.GetBalanceResponse, error)
+	ListTransactions(ctx context.Context, in *ledgerv1.ListTransactionsRequest, opts ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error)
+	ListHolds(ctx context.Context, in *ledgerv1.ListHoldsRequest, opts ...grpc.CallOption) (*ledgerv1.ListHoldsResponse, error)
+}
+
+// Server implements api.ServerInterface. Connect its pool as accounts_app, never as the table owner.
+type Server struct {
+	pool   *pgxpool.Pool
+	ledger Ledger
+	tokens *auth.Tokens
+	hasher *auth.Hasher
+	// fingerprintKey keys the HMAC that fingerprints a sign-up body, which holds the password.
+	fingerprintKey []byte
+}
+
+var _ api.ServerInterface = (*Server)(nil)
+
+// New returns a Server. jwtKey must already be checked for length (config does).
+func New(pool *pgxpool.Pool, ledger Ledger, jwtKey []byte, clk clock.Clock) (*Server, error) {
+	hasher, err := auth.NewHasher()
+	if err != nil {
+		return nil, err
+	}
+	// A separate key, so the signing key never keys anything else.
+	mac := hmac.New(sha256.New, jwtKey)
+	mac.Write([]byte("accounts-api idempotency fingerprint"))
+	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, fingerprintKey: mac.Sum(nil)}, nil
+}
+
+// Handler returns the router: /healthz and /readyz are open; every /v1 route runs the auth guard before the generated
+// wrapper binds parameters, so an unauthenticated call never sees a validation error.
+func (s *Server) Handler(ready func(context.Context) error) http.Handler {
+	r := chi.NewRouter()
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such route")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, "invalid_request", "method not allowed")
+	})
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := ready(r.Context()); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	r.Group(func(v1 chi.Router) {
+		v1.Use(limitBody, s.guard)
+		api.HandlerWithOptions(s, api.ChiServerOptions{BaseRouter: v1, ErrorHandlerFunc: badParameter})
+	})
+	return r
+}
+
+func limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func badParameter(w http.ResponseWriter, _ *http.Request, err error) {
+	writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+}
+
+// decode reads a JSON body into v, refusing unknown fields and trailing data.
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errors.New("the body is not valid JSON of the expected shape")
+	}
+	if dec.More() {
+		return errors.New("the body has data after the JSON value")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func writeValue(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
+		return
+	}
+	writeJSON(w, status, body)
+}
+
+func writeError(w http.ResponseWriter, status int, reason, message string) {
+	writeValue(w, status, api.Error{Reason: reason, Message: message})
+}
+
+type customerKey struct{}
+
+func customerFrom(ctx context.Context) uuid.UUID {
+	id, _ := ctx.Value(customerKey{}).(uuid.UUID)
+	return id
+}
