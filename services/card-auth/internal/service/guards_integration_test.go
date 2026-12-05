@@ -209,3 +209,34 @@ func TestHandle_UnsupportedMTI_NoReply(t *testing.T) {
 		t.Errorf("reply %s to a message that is not a request, want none", mti(reply))
 	}
 }
+
+func TestAuth_Concurrent_TwoStansOneLifecycle(t *testing.T) {
+	e := newEnv(t, 1_000_000, roomyOptions())
+	e.policy.SetDelay(10 * time.Millisecond) // keeps the claims overlapping
+	const n = 8
+	taps := make([]tap, n)
+	for i := range taps {
+		taps[i] = tap{lifecycle: lc(1), stan: stanOf(i + 1), amount: 450}
+	}
+
+	codes := e.sendAllTaps(e.client(), taps)
+
+	approved, refused := 0, 0
+	for _, c := range codes {
+		switch c {
+		case "00":
+			approved++
+		case "05":
+			refused++
+		}
+	}
+	if approved != 1 || refused != n-1 {
+		t.Errorf("codes %v: want exactly one 00 and %d 05", codes, n-1)
+	}
+	if got := len(e.ledger.PlaceHolds()); got != 1 {
+		t.Errorf("%d PlaceHold calls, want 1", got)
+	}
+	if e.rowCount() != 1 || e.ledger.Funds() != 1_000_000-450 {
+		t.Errorf("%d rows, funds %d: only the winner may leave a row and a hold", e.rowCount(), e.ledger.Funds())
+	}
+}

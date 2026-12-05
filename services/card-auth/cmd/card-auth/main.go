@@ -117,8 +117,9 @@ func run(ctx context.Context) error {
 // dial connects to a gRPC target and waits for the connection to be READY before it returns.
 func dial(ctx context.Context, target string) (*grpc.ClientConn, error) {
 	// Plaintext gRPC: policy and the ledger are on the same host or network in v1.
+	// WithIdleTimeout(0) keeps the channel connected, so the first tap after a pause does not reconnect inside the deadline.
 	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()), grpc.WithIdleTimeout(0))
 	if err != nil {
 		return nil, err
 	}
