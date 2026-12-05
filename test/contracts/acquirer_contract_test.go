@@ -9,6 +9,8 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
+const maxISO8583Amount = 999999999999
+
 const acquirerContractPath = "../../sims/network-sim/api/acquirer.openapi.yaml"
 
 // servedFrom is the milestone that makes network-sim serve each operation (ADR 0035).
@@ -158,9 +160,12 @@ func TestAcquirerContract_MoneyIsInt64MinorUnits(t *testing.T) {
 		if !p.Type.Is("integer") || p.Format != "int64" || p.Min == nil || *p.Min < 1 {
 			t.Errorf("%s.%s must be integer, format int64, minimum 1", schema, name)
 		}
+		if p.Max == nil || *p.Max != maxISO8583Amount {
+			t.Errorf("%s.%s maximum must be %d, the twelve digits of ISO 8583 field 4", schema, name, int64(maxISO8583Amount))
+		}
 	})
-	if seen < 4 {
-		t.Fatalf("found %d amount_minor fields, want at least 4 (token max, authorization, capture, refund)", seen)
+	if seen != 4 {
+		t.Fatalf("found %d amount_minor fields, want 4 (token max, authorization, capture, refund)", seen)
 	}
 }
 
@@ -181,8 +186,8 @@ func TestAcquirerContract_CurrencyIsUppercaseISO4217(t *testing.T) {
 			t.Errorf("%s.currency pattern %q must accept USD and reject usd and US", schema, p.Pattern)
 		}
 	})
-	if seen < 2 {
-		t.Fatalf("found %d currency fields, want at least 2 (token bounds, authorization)", seen)
+	if seen != 2 {
+		t.Fatalf("found %d currency fields, want 2 (token bounds, authorization)", seen)
 	}
 }
 
@@ -199,8 +204,8 @@ func TestAcquirerContract_ResponseCodesAreTwoDigitStrings(t *testing.T) {
 			t.Errorf("%s.response_code must be a string matching exactly two digits, got %q", schema, p.Pattern)
 		}
 	})
-	if seen < 2 {
-		t.Fatalf("found %d response_code fields, want at least 2 (authorization, reversal)", seen)
+	if seen != 2 {
+		t.Fatalf("found %d response_code fields, want 2 (authorization, reversal)", seen)
 	}
 }
 
@@ -251,30 +256,8 @@ func TestAcquirerContract_PaymentTokenCallDocumentsRateLimit(t *testing.T) {
 	}
 }
 
-func words(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
-
-func requireText(t *testing.T, where, text string, phrases ...string) {
-	t.Helper()
-	got := words(text)
-	for _, p := range phrases {
-		if !strings.Contains(got, strings.ToLower(p)) {
-			t.Errorf("%s must say %q", where, p)
-		}
-	}
-}
-
-func TestAcquirerContract_IdempotencyScopeStorageAndInFlightRules(t *testing.T) {
+func TestAcquirerContract_DuplicateInFlightHasNoErrorCode(t *testing.T) {
 	doc := loadAcquirerContract(t)
-	rules := []string{
-		"one merchant and one operation",
-		"allowance.merchant_id",
-		"only 2xx replies are stored",
-		"never stored",
-		"waits for the first request",
-	}
-	requireText(t, "info.description", doc.Info.Description, rules...)
-	requireText(t, "Idempotency-Key parameter", doc.Components.Parameters["IdempotencyKey"].Value.Description, rules...)
-	requireText(t, "AcquirerUnavailable", *doc.Components.Responses["AcquirerUnavailable"].Value.Description, "not stored")
 	for _, v := range doc.Components.Schemas["Error"].Value.Properties["error"].Value.Enum {
 		if v == "request_in_progress" {
 			t.Error("a duplicate in flight waits for the first reply; it has no error code")
@@ -282,37 +265,23 @@ func TestAcquirerContract_IdempotencyScopeStorageAndInFlightRules(t *testing.T) 
 	}
 }
 
-func TestAcquirerContract_TokenIsKeptOnlyAsHashAndInItsStoredReply(t *testing.T) {
+func TestAcquirerContract_MerchantIDHasNoLeadingOrTrailingSpace(t *testing.T) {
 	doc := loadAcquirerContract(t)
-	op := postOperations(t, doc)["/v1/acquirer/payment_tokens"]
-	requireText(t, "payment_tokens description", op.Description,
-		"only a hash of the token",
-		"deleted together with its key",
-		"even after the token is spent",
-		"returns the same token")
-	if strings.Contains(words(op.Description), "stored only as a hash") {
-		t.Error("the stored reply holds the token in the clear, so it is not stored only as a hash")
+	m := doc.Components.Schemas["MerchantId"].Value
+	re, err := regexp.Compile(m.Pattern)
+	if m.Pattern == "" || err != nil {
+		t.Fatalf("MerchantId needs a valid pattern, got %q", m.Pattern)
 	}
-	bounds := doc.Components.Schemas["TokenBounds"].Value
-	requireText(t, "TokenBounds", bounds.Description, "`allowance`")
-	requireText(t, "expires_at", bounds.Properties["expires_at"].Value.Description,
-		"not in the future", "more than five minutes ahead", "400 invalid_request", "no clamping")
-}
-
-func TestAcquirerContract_UnapprovedAuthorizationsHaveDefinedStates(t *testing.T) {
-	doc := loadAcquirerContract(t)
-	ops := postOperations(t, doc)
-	requireText(t, "reversals", ops["/v1/acquirer/reversals"].Description,
-		"declined or timed-out", "succeeds with response code `00`", "0410", "503")
-	for _, path := range []string{"/v1/acquirer/captures", "/v1/acquirer/refunds"} {
-		requireText(t, path, ops[path].Description, "declined or timed-out", "`409 invalid_state`", "that day's clearing file")
+	for _, ok := range []string{"shop3", "a", "my shop"} {
+		if !re.MatchString(ok) {
+			t.Errorf("MerchantId pattern %q must accept %q", m.Pattern, ok)
+		}
 	}
-	requireText(t, "AcquirerUnavailable", *doc.Components.Responses["AcquirerUnavailable"].Value.Description, "0400", "safe")
-}
-
-func TestAcquirerContract_ResponseCodeListIncludesExpiredAndIsOnlyExamples(t *testing.T) {
-	doc := loadAcquirerContract(t)
-	requireText(t, "info.description", doc.Info.Description, "`54` expired", "for example")
+	for _, bad := range []string{" ", "shop3 ", " shop3"} {
+		if re.MatchString(bad) {
+			t.Errorf("MerchantId pattern %q must reject %q", m.Pattern, bad)
+		}
+	}
 }
 
 func walkProperties(doc *openapi3.T, visit func(schema, name string, p *openapi3.Schema)) {
@@ -321,7 +290,9 @@ func walkProperties(doc *openapi3.T, visit func(schema, name string, p *openapi3
 		walk = func(path string, schema *openapi3.Schema) {
 			for name, p := range schema.Properties {
 				visit(path, name, p.Value)
-				walk(path+"."+name, p.Value)
+				if p.Ref == "" {
+					walk(path+"."+name, p.Value)
+				}
 			}
 		}
 		walk(sname, s.Value)

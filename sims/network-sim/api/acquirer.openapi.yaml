@@ -10,7 +10,8 @@ info:
 
     Conventions that hold for every call:
 
-    - Money is `amount_minor`, an integer count of minor units (cents for USD), never a float.
+    - Money is `amount_minor`, an integer count of minor units (cents for USD), never a float. It
+      is at most 999999999999, because ISO 8583 field 4 holds twelve digits.
     - A currency is an uppercase ISO 4217 code such as `USD`.
     - A response code is a string of two digits, the ISO 8583 field 39 value. For example `00`
       approved, `51` insufficient funds, `54` expired, `57` not permitted, `61` over limit, `62`
@@ -22,13 +23,19 @@ info:
       The same key on another operation, or from another merchant, is an unrelated key. The key is
       looked up only after authentication, body validation and the merchant match, so a 400, 401
       or 403 never touches it.
-    - Only 2xx replies are stored, a decline and the `91` timeout reply included. Every 4xx and
-      5xx reply changed nothing and is never stored, so a repeat with the same key is evaluated
-      again. Repeating a stored request with the same key and the same body returns the stored
-      reply with the stored status and sends no second card message. The same key with a
-      different body is `409 idempotency_conflict`, which applies only against a stored reply.
-    - A request whose key is already being processed waits for the first request and gets the
-      same reply, with no second card message. The wait is bounded by the issuer timeout.
+    - Only 2xx replies are stored, a decline and the `91` timeout reply included. No 4xx or 5xx
+      reply is stored, so a repeat with the same key is evaluated again. None leaves an effect a
+      repeat could double: the only one that may have sent a card message is a reversal's 503, and
+      a reversal is safe to repeat. Repeating a stored request with the same key and the same body
+      returns the stored reply with the stored status and sends no second card message. Two bodies
+      are the same when they parse to the same field values; whitespace and key order do not
+      count. The same key with a different body is `409 idempotency_conflict`, which applies only
+      against a stored reply.
+    - A request whose key is already being processed waits for the first request and gets
+      whatever reply the first gets, a 503 included, which stays unstored. The waiting request has
+      no separate time limit and no extra reply. The first request ends at the issuer timeout at
+      the latest, because the `91` reply does not wait for the timeout reversal's `0410`. There is
+      no "request in progress" error code.
     - Every POST accepts a W3C `traceparent` header. `network-sim` carries it into the card
       message's span so one trace covers the payer, the merchant, the network and the issuer.
     - Merchant calls carry `Authorization: Bearer <merchant API key>`. The merchant the key belongs
@@ -134,6 +141,11 @@ paths:
         an outage is an HTTP error. If the issuer's `0110` does not arrive in time, `network-sim`
         sends a timeout reversal and replies `approved: false` with response code `91`; that reply
         is stored, so repeating the call with the same key returns it again.
+
+        Once the `0100` has been sent, the call ends in a stored reply, which is the issuer's
+        answer or `91`. It never ends in 503, and the same key never gets `token_rejected` for the
+        token its own first attempt spent. A repeat with the same key never places a second hold.
+        The `91` reply does not wait for the timeout reversal's `0410`.
 
         A second authorization of a spent token under a different key is `token_rejected`.
       parameters:
@@ -359,10 +371,12 @@ components:
         Chosen by the caller, unique per intended effect. A key belongs to one merchant and one
         operation: the merchant of the API key, or `allowance.merchant_id` on `payment_tokens`. It
         is looked up only after authentication, body validation and the merchant match. Only 2xx
-        replies are stored; every 4xx and 5xx reply is never stored, so a repeat is evaluated
-        again. The same key with the same body returns the stored reply; with a different body it
-        is 409 `idempotency_conflict`. A request whose key is already being processed waits for
-        the first request and gets the same reply.
+        replies are stored; no 4xx or 5xx reply is stored, so a repeat is evaluated again. The same
+        key with the same body returns the stored reply; two bodies are the same when they parse
+        to the same field values, and whitespace and key order do not count. With a different body
+        it is 409 `idempotency_conflict`. A request whose key is already being processed waits for
+        the first request and gets whatever reply the first gets, a 503 included, with no separate
+        time limit.
       schema:
         type: string
         minLength: 1
@@ -471,7 +485,8 @@ components:
       description: |
         `network-sim` could not finish the call (`error: acquirer_unavailable`). No reply was
         recorded and the reply is not stored, so the same call can be repeated with the same
-        Idempotency-Key. For the other operations no card message was sent. For a reversal the
+        Idempotency-Key. For a payment token or an authorization no card message was sent: an
+        authorization whose `0100` has been sent never ends in this reply. For a reversal the
         `0400` may have been sent but its `0410` did not arrive; repeating is safe because a
         reversal is safe to repeat.
       content:
@@ -535,6 +550,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 999999999999
           description: The most an authorization of this token may ask for.
         currency:
           $ref: '#/components/schemas/Currency'
@@ -544,7 +560,8 @@ components:
           description: |
             When the token stops working. An `expires_at` that is not in the future, or is more
             than five minutes ahead, is `400 invalid_request`; there is no clamping, and the
-            reply's `expires_at` equals this one.
+            reply's `expires_at` equals this one. A caller should ask for less than five minutes,
+            to leave room for a clock difference between the caller and `network-sim`.
 
     PaymentTokenRequest:
       type: object
@@ -586,6 +603,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 999999999999
         currency:
           $ref: '#/components/schemas/Currency'
 
@@ -631,6 +649,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 999999999999
         final:
           type: boolean
           description: True when no further capture of this authorization will follow.
@@ -657,6 +676,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 999999999999
 
     Refund:
       type: object
@@ -672,7 +692,10 @@ components:
       type: string
       minLength: 1
       maxLength: 15
-      description: Up to 15 characters, compared with trailing spaces trimmed (ISO 8583 field 42).
+      pattern: '^\S(.*\S)?$'
+      description: >-
+        Up to 15 characters with no leading or trailing space. It is padded with spaces to 15 in
+        ISO 8583 field 42.
       example: shop3
 
     CheckoutSessionId:
