@@ -82,14 +82,14 @@ sequenceDiagram
   participant P as policy
   participant L as ledger
   N->>C: 0100 authorization request
-  C->>C: dedupe on acquirer + trace + time
+  C->>C: claim the dedupe row (DE32 + DE11 + DE7)
   C->>P: Authorize (card, limits, category)
   P-->>C: approved, ledger account
   C->>L: PlaceHold (atomic funds check + hold)
   L-->>C: hold placed
   C->>C: store reply + outbox event
   C-->>N: 0110 approved (DE39 = 00)
-  Note over C,L: Under 100 ms end to end. No reply within 80 ms means code 91 and the hold is voided.
+  Note over C,L: Under 100 ms end to end. No decision within 80 ms means code 91: the row is marked void_pending first, then a loop releases the hold and the reservation.
 ```
 
 ### Pour: one day close

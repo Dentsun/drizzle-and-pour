@@ -16,3 +16,4 @@ connector:
 connectors:
 	$(MAKE) connector CONNECTOR_NAME=outbox-ledger CONNECTOR_FILE=deploy/compose/debezium/outbox.json
 	$(MAKE) connector CONNECTOR_NAME=outbox-accounts CONNECTOR_FILE=deploy/compose/debezium/outbox-accounts.json
+	$(MAKE) connector CONNECTOR_NAME=outbox-card-auth CONNECTOR_FILE=deploy/compose/debezium/outbox-card-auth.json
