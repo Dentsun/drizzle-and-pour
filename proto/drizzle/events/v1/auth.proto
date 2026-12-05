@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads card-auth publishes. Each travels as the payload of an Envelope (envelope.proto), on topic
+// drizzle.auth.v1. The Kafka key is account_id, or lifecycle_id for a decline made before the card was resolved.
+// Money is int64 minor units; currency is ISO 4217 ("USD"), or the raw DE49 value when it is not 840.
+// The card number and its hash never appear.
+
+// CardAuthorized: a 0100 was approved and its hold placed (or its increment added).
+message CardAuthorized {
+  string lifecycle_id = 1;
+  string account_id = 2;
+  string ledger_account_id = 3;
+  // DE11 of the message this event answers.
+  string stan = 4;
+  // The amount of this message: the whole authorization, or the increment.
+  int64 amount_minor = 5;
+  string currency = 6;
+  string mcc = 7;
+  string merchant_id = 8;
+  string merchant_name = 9;
+  string response_code = 10;
+  string approval_code = 11;
+  string hold_id = 12;
+}
+
+// CardDeclined: a 0100 was answered with a decline code. account_id and ledger_account_id are empty when the
+// decline came before the card was resolved (12 for a processing code other than 000000, 13, 14, and 96 when policy
+// rejects the request).
+message CardDeclined {
+  string lifecycle_id = 1;
+  string account_id = 2;
+  string ledger_account_id = 3;
+  string stan = 4;
+  int64 amount_minor = 5;
+  string currency = 6;
+  string mcc = 7;
+  string merchant_id = 8;
+  string merchant_name = 9;
+  string response_code = 10;
+}
+
+// CardReversed: a 0400 was applied to a lifecycle that had an approved authorization.
+message CardReversed {
+  string lifecycle_id = 1;
+  string account_id = 2;
+  string ledger_account_id = 3;
+  string stan = 4;
+  string currency = 5;
+  string mcc = 6;
+  string merchant_id = 7;
+  string merchant_name = 8;
+  string response_code = 9;
+  // What this reversal took off the held total, as card-auth computed it from its own rows (for a full reversal, the
+  // total it held, not what the ledger released); 0 when the hold was already lower.
+  int64 released_minor = 10;
+  // DE95's new total; 0 for a full reversal.
+  int64 new_total_minor = 11;
+}
