@@ -3,6 +3,7 @@
 package service_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -185,6 +186,56 @@ func TestPolicy_AgentUpdated_V2AgainstV3_ConcurrentEndsAtV3(t *testing.T) {
 		if version != 3 || perTxn != 3000 {
 			t.Fatalf("round %d: version %d with per-transaction limit %d, want version 3 with v3's 3000", round, version, perTxn)
 		}
+	}
+}
+
+func TestRelease_OverlappingAnAuthorizeInFlight_ReleasesTheCommittedReservation(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	ctx := ctxT(t)
+	// An Authorize that holds the (lifecycle, stan) claim and has reserved, but has not committed yet.
+	tx, err := e.d.Owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`select pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))`, []any{"L1", "000001"}},
+		{`insert into limit_usage (spender_id, usage_date, used_minor) values ($1, $2, 500)`, []any{s.ID, policytest.Day}},
+		{`insert into reservations (spender_id, lifecycle_id, stan, amount_minor, open_minor, usage_date) values ($1, 'L1', '000001', 500, 500, $2)`, []any{s.ID, policytest.Day}},
+	} {
+		if _, err := tx.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type result struct {
+		resp *policyv1.ReleaseResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := e.release("L1", "000001")
+		done <- result{resp, err}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("Release returned (%v, %v) while the Authorize was uncommitted; it must wait for the claim", r.resp, r.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	r := <-done
+	if r.err != nil || r.resp.ReleasedMinor != 500 {
+		t.Fatalf("release = %v, %v; want the 500 the Authorize committed", r.resp, r.err)
+	}
+	if status, open := e.d.Reservation("L1", "000001"); status != "released" || open != 0 || e.d.Used(s.ID) != 0 {
+		t.Fatalf("reservation %s with %d open, counter %d; want released, 0, 0", status, open, e.d.Used(s.ID))
 	}
 }
 

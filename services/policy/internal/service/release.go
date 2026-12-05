@@ -10,7 +10,8 @@ import (
 
 // Release ends the reservation of one (lifecycle_id, stan) and gives its open amount back to the day it was counted in.
 // It is the same conditional transition the hold.released event applies, so a repeat, an unknown reservation or the
-// event arriving first all leave nothing to do. A counter that disagrees with the reservation is an Internal error
+// event arriving first all leave nothing to do. It takes the same (lifecycle_id, stan) claim as Authorize, so a Release
+// that arrives while that Authorize is still open waits for its commit and then releases it. A counter that disagrees with the reservation is an Internal error
 // (reservations.ErrCounterDrift), never swallowed.
 func (p *Policy) Release(ctx context.Context, req *policyv1.ReleaseRequest) (*policyv1.ReleaseResponse, error) {
 	if err := validateKey(req.GetLifecycleId(), req.GetStan()); err != nil {
@@ -18,6 +19,9 @@ func (p *Policy) Release(ctx context.Context, req *policyv1.ReleaseRequest) (*po
 	}
 	var released int64
 	err := p.inTx(ctx, "release", func(q *db.Queries) error {
+		if err := q.LockDecisionKey(ctx, db.LockDecisionKeyParams{LifecycleID: req.GetLifecycleId(), Stan: req.GetStan()}); err != nil {
+			return err
+		}
 		var err error
 		released, err = reservations.Release(ctx, q, req.GetLifecycleId(), req.GetStan())
 		return err

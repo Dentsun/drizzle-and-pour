@@ -14,7 +14,7 @@ func TestLoad_Defaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.PG.User != "policy_app" || cfg.PG.Database != "policy" || len(cfg.Brokers) != 1 || cfg.Brokers[0] != "localhost:19092" ||
-		cfg.Addr != "127.0.0.1:9111" || cfg.StuckAfter != 5*time.Minute {
+		cfg.Addr != "127.0.0.1:9111" || cfg.StuckAfter != 744*time.Hour {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 }

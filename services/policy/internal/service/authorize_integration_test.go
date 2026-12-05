@@ -50,7 +50,7 @@ func TestAuthorize_DeclineOrder(t *testing.T) {
 		rule   string
 		index  int // position of the failing rule: results hold index+1 entries
 	}{
-		{"unknown card, EUR and blocked category", policytest.SpenderOpts{}, true,
+		{"unknown card and EUR", policytest.SpenderOpts{}, true,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.Currency = "EUR" }, 0, commonv1.Reason_REASON_CARD_NOT_FOUND, "card_known", 0},
 		{"frozen and expired", policytest.SpenderOpts{Status: "frozen", Expiry: "2511"}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Expiry = "2511" }, 0, commonv1.Reason_REASON_CARD_INACTIVE, "spender_active", 1},
@@ -162,7 +162,7 @@ func TestAuthorize_Concurrent(t *testing.T) {
 	}
 }
 
-func TestAuthorize_DuplicateOfADecline(t *testing.T) {
+func TestAuthorize_Duplicate_Declined(t *testing.T) {
 	e := newEnv(t)
 	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
 	req := tap(s, "L1", "000001", 500)
@@ -178,7 +178,7 @@ func TestAuthorize_DuplicateOfADecline(t *testing.T) {
 	}
 }
 
-func TestAuthorize_ConcurrentDeclines(t *testing.T) {
+func TestAuthorize_Concurrent_Declined(t *testing.T) {
 	e := newEnv(t)
 	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
 	req := tap(s, "L1", "000001", 500)

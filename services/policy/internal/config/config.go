@@ -18,7 +18,7 @@ type Config struct {
 	// Addr is the gRPC listen address (DRIZZLE_POLICY_ADDR, default 127.0.0.1:9111).
 	Addr string
 	// StuckAfter is how long a reservation may stay open before the stuck-reservation gauge counts it
-	// (DRIZZLE_POLICY_STUCK_AFTER, a Go duration, default 5m).
+	// (DRIZZLE_POLICY_STUCK_AFTER, a Go duration, default 744h: 31 days, past the longest hold life of 30 days).
 	StuckAfter time.Duration
 	// Brokers are the Kafka bootstrap servers (DRIZZLE_KAFKA_BROKERS, comma separated, default localhost:19092).
 	Brokers []string
@@ -33,7 +33,7 @@ func Load() (Config, error) {
 	cfg.User = env("DRIZZLE_POLICY_PG_USER", "policy_app")
 	cfg.Password = env("DRIZZLE_POLICY_PG_PASSWORD", "policy_app")
 	cfg.Database = env("DRIZZLE_POLICY_PG_DATABASE", "policy")
-	stuckAfter, err := time.ParseDuration(env("DRIZZLE_POLICY_STUCK_AFTER", "5m"))
+	stuckAfter, err := time.ParseDuration(env("DRIZZLE_POLICY_STUCK_AFTER", "744h"))
 	if err != nil || stuckAfter <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_POLICY_STUCK_AFTER must be a positive duration such as 5m, got %q", os.Getenv("DRIZZLE_POLICY_STUCK_AFTER"))
 	}

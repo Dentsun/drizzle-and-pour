@@ -30,9 +30,10 @@ const (
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
 // PolicyService applies the card rules (everything except the funds check) and keeps the daily-limit counter.
-// A decline is a normal reply with approved false. A refused call returns a gRPC status whose details hold one
-// PolicyError, so callers branch on the drizzle.common.v1.Reason, not on message text. Aborted means the database
-// rolled the call back and the same request may be sent again.
+// A decline is a normal reply with approved false. A refused call returns a gRPC status: callers branch on its code
+// and, where the status carries a PolicyError detail (InvalidArgument, and NotFound from ResolveCard with
+// CARD_NOT_FOUND), on its reason, never on message text. Aborted, Internal and a GetDecision NotFound carry no
+// PolicyError. Aborted means the database rolled the call back and the same request may be sent again.
 type PolicyServiceClient interface {
 	// Authorize runs the rules in order, first failure wins, and on approval reserves the amount against the spender's
 	// UTC-day limit. It is idempotent on (lifecycle_id, stan): a repeat returns the stored decision, reserves nothing
@@ -100,9 +101,10 @@ func (c *policyServiceClient) ResolveCard(ctx context.Context, in *ResolveCardRe
 // for forward compatibility.
 //
 // PolicyService applies the card rules (everything except the funds check) and keeps the daily-limit counter.
-// A decline is a normal reply with approved false. A refused call returns a gRPC status whose details hold one
-// PolicyError, so callers branch on the drizzle.common.v1.Reason, not on message text. Aborted means the database
-// rolled the call back and the same request may be sent again.
+// A decline is a normal reply with approved false. A refused call returns a gRPC status: callers branch on its code
+// and, where the status carries a PolicyError detail (InvalidArgument, and NotFound from ResolveCard with
+// CARD_NOT_FOUND), on its reason, never on message text. Aborted, Internal and a GetDecision NotFound carry no
+// PolicyError. Aborted means the database rolled the call back and the same request may be sent again.
 type PolicyServiceServer interface {
 	// Authorize runs the rules in order, first failure wins, and on approval reserves the amount against the spender's
 	// UTC-day limit. It is idempotent on (lifecycle_id, stan): a repeat returns the stored decision, reserves nothing
