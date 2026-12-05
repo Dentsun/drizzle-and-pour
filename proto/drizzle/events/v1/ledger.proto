@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads the ledger publishes. Each travels as the payload of an Envelope (envelope.proto).
+// Money is int64 minor units (USD cents); IDs are strings.
+
+// HoldPlaced: a hold was created on a customer account. Topic drizzle.hold.v1, key account_id.
+message HoldPlaced {
+  string hold_id = 1;
+  string lifecycle_id = 2;
+  string account_id = 3;
+  int64 amount_minor = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+// HoldChanged: an increment landed on an active hold. Topic drizzle.hold.v1, key account_id.
+message HoldChanged {
+  string lifecycle_id = 1;
+  string account_id = 2;
+  int64 increment_minor = 3;
+  // The hold's held total after the increment.
+  int64 new_amount_minor = 4;
+  // The increment's idempotency key; a later void names it.
+  string increment_key = 5;
+}
+
+// HoldReleased: held money went back to available without a posting of its own.
+// Topic drizzle.hold.v1, key account_id.
+message HoldReleased {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // ReleaseHold: a full release, a partial release or an increment void.
+    REASON_REVERSED = 1;
+    // ExpireHolds.
+    REASON_EXPIRED = 2;
+    // CaptureHold released the held part its clearing replaced; the clearing posts the money.
+    REASON_CAPTURED = 3;
+  }
+  string lifecycle_id = 1;
+  string account_id = 2;
+  int64 released_minor = 3;
+  int64 remaining_held_minor = 4;
+  Reason reason = 5;
+}
+
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_DEBIT = 1;
+  DIRECTION_CREDIT = 2;
+}
+
+// TransactionPosted: a transaction was created. Topic drizzle.ledger.v1, key the first customer account
+// in the entries, or the first entry's account when none is a customer. The reference is not copied.
+message TransactionPosted {
+  message Entry {
+    string account_id = 1;
+    Direction direction = 2;
+    int64 amount_minor = 3;
+  }
+  string transaction_id = 1;
+  string type = 2;
+  repeated Entry entries = 3;
+  google.protobuf.Timestamp posted_at = 4;
+}
+
+// AccountOverdrawn: a posting that debits a customer account left posted minus held below zero.
+// Topic drizzle.ledger.v1, key account_id.
+message AccountOverdrawn {
+  string account_id = 1;
+  string transaction_id = 2;
+  int64 posted_minor = 3;
+  int64 held_minor = 4;
+  // posted_minor - held_minor, negative.
+  int64 available_minor = 5;
+}

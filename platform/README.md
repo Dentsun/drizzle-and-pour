@@ -9,13 +9,14 @@ Shared Go packages used by every service. A package belongs here only if two or 
 | `money` | `Amount{Minor int64, Currency string}` with `Add` and `Sub` that return `ErrCurrencyMismatch` or `ErrOverflow`; no floats | built |
 | `clock` | `Clock` returning UTC; `System()` for production, `NewFake` (with `Set` and `Advance`) for tests | built |
 | `pg` | `Config` from `DRIZZLE_PG_*` variables, `NewPool`, and `Healthy` (a ping that gives up after two seconds); transaction helpers come later | built |
+| `idempotencytest` | Test helper for the duplicate-request and concurrent-request rule: `Duplicate` and `Concurrent` require every call to succeed with the same result; the caller counts the effect | built |
 | `outbox` | Write an event row in the same transaction as the state change | planned |
-| `inbox` | Idempotent event consumption by `(consumer, event_id)` | planned |
+| `inbox` | Idempotent event consumption by `(consumer, event_id)`; built in the first M2 task, with its first consumer (ADR 0024) | planned |
 | `kafka` | Consumer loop with trace propagation and dead-letter handling | planned |
-| `grpcx` | gRPC server and client setup, health service, interceptors | planned |
-| `otel` | Tracing and metrics setup | planned |
-| `ids` | UUIDv7 | planned |
-| `config` | `DRIZZLE_` environment variables | planned |
+| `grpcx` | gRPC server with the health service, graceful shutdown and OpenTelemetry tracing (health checks are not traced); client setup comes later | built |
+| `otel` | `Setup` installs OTLP HTTP trace and metric exporters, the W3C propagator and a JSON `slog` default with `trace_id` and `span_id`; `Traceparent` and `ContextWithTraceparent` carry a span through the outbox row and the Kafka header (ADR 0024) | built |
+| `ids` | Dropped: call `uuid.NewV7()` from `github.com/google/uuid`, or let Postgres 18 generate `uuidv7()` (ADR 0024) | dropped |
+| `config` | Dropped: each service loads its own `DRIZZLE_` variables as `pg.LoadConfig` does; add a package if that gets repetitive (ADR 0024) | dropped |
 
 ## Rules
 
