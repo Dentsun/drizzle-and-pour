@@ -1,0 +1,320 @@
+// Package sim plays the merchant and the card network: it builds 0100 and 0400 messages, sends them to the issuer over
+// ISO 8583 and keeps what it sent, so a retransmission is the same message and a restart loses no sequence number.
+// It knows nothing of Drizzle's internals; the issuer is only an ISO 8583 peer (ADR 0048).
+package sim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	moov "github.com/moov-io/iso8583"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
+)
+
+var (
+	// ErrInvalid wraps every refusal of a bad request.
+	ErrInvalid = errors.New("invalid request")
+	// ErrNotFound is returned for a merchant or lifecycle the simulator does not know.
+	ErrNotFound = errors.New("not found")
+)
+
+const (
+	// reversalAttempts is how often a 0400 is sent when no 0410 comes back. A retry is the same message.
+	reversalAttempts = 3
+	// minReversalTimeout gives card-auth time to take over a stuck reversal: it answers a retry only once the
+	// first attempt is older than its deadline plus a grace.
+	minReversalTimeout = 300 * time.Millisecond
+	maxAmount          = 999_999_999_999
+)
+
+// Issuer is the way to the issuer. *iso8583.Client satisfies it.
+type Issuer interface {
+	Send(ctx context.Context, req *moov.Message) (*moov.Message, error)
+}
+
+// Options are the simulator's settings.
+type Options struct {
+	// AcquirerID is DE32.
+	AcquirerID string
+	// ReplyTimeout is how long a 0100 waits for its 0110.
+	ReplyTimeout time.Duration
+}
+
+// Faults are switches a test or a demo flips. They are process state: a restart clears them.
+type Faults struct {
+	// LoseReplies makes every 0100 behave as if its 0110 never arrived: the network counts a timeout and sends a
+	// timeout reversal. The 0100 is still sent.
+	LoseReplies bool `json:"lose_replies"`
+}
+
+// Sim is the simulator. It is safe for concurrent use.
+type Sim struct {
+	pool   *pgxpool.Pool
+	q      *db.Queries
+	clock  clock.Clock
+	issuer Issuer
+	opts   Options
+	lose   atomic.Bool
+}
+
+// New builds a Sim over pool (the network_sim_app role) and an issuer.
+func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim, error) {
+	if opts.AcquirerID == "" || opts.ReplyTimeout <= 0 {
+		return nil, errors.New("sim: AcquirerID and ReplyTimeout are required")
+	}
+	return &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}, nil
+}
+
+// Faults returns the current switches.
+func (s *Sim) Faults() Faults { return Faults{LoseReplies: s.lose.Load()} }
+
+// SetFaults replaces the switches.
+func (s *Sim) SetFaults(f Faults) { s.lose.Store(f.LoseReplies) }
+
+// AuthRequest asks for one authorization on a fresh lifecycle.
+type AuthRequest struct {
+	PAN         string `json:"pan"`
+	Expiry      string `json:"expiry"`
+	AmountMinor int64  `json:"amount_minor"`
+	// Currency is USD, EUR or GBP, or a three-digit ISO 4217 number. Empty means USD.
+	Currency   string `json:"currency"`
+	MerchantID string `json:"merchant_id"`
+	// AuthType is FIN or EST. Empty means FIN.
+	AuthType string `json:"auth_type"`
+}
+
+// ReverseRequest asks for a reversal of one lifecycle.
+type ReverseRequest struct {
+	LifecycleID string `json:"lifecycle_id"`
+	// NewTotalMinor makes a partial reversal: the total the lifecycle should hold afterwards. Nil reverses all.
+	NewTotalMinor *int64 `json:"new_total_minor"`
+}
+
+// Outcome is what the issuer answered, or that it did not.
+type Outcome struct {
+	LifecycleID string `json:"lifecycle_id"`
+	STAN        string `json:"stan"`
+	// ResponseCode is DE39 of the reply; empty when no reply came.
+	ResponseCode string `json:"response_code"`
+	ApprovalCode string `json:"approval_code,omitempty"`
+	// TimedOut means no reply came in time.
+	TimedOut bool `json:"timed_out,omitempty"`
+	// TimeoutReversalCode is the 0410 code of the reversal the network sent after a 0100 timed out.
+	TimeoutReversalCode string `json:"timeout_reversal_code,omitempty"`
+}
+
+var currencies = map[string]string{"USD": "840", "EUR": "978", "GBP": "826"}
+
+func (r AuthRequest) validate() (currency, authType string, err error) {
+	switch {
+	case !digits(r.PAN, 13, 19):
+		return "", "", fmt.Errorf("%w: pan must be 13 to 19 digits", ErrInvalid)
+	case !digits(r.Expiry, 4, 4):
+		return "", "", fmt.Errorf("%w: expiry must be YYMM", ErrInvalid)
+	case r.AmountMinor < 0 || r.AmountMinor > maxAmount:
+		return "", "", fmt.Errorf("%w: amount_minor must be 0 to %d", ErrInvalid, int64(maxAmount))
+	case strings.TrimSpace(r.MerchantID) == "":
+		return "", "", fmt.Errorf("%w: merchant_id is required", ErrInvalid)
+	}
+	currency = r.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	if n, ok := currencies[currency]; ok {
+		currency = n
+	} else if !digits(currency, 3, 3) {
+		return "", "", fmt.Errorf("%w: currency must be USD, EUR, GBP or three digits", ErrInvalid)
+	}
+	authType = r.AuthType
+	if authType == "" {
+		authType = "FIN"
+	}
+	if authType != "FIN" && authType != "EST" {
+		return "", "", fmt.Errorf("%w: auth_type must be FIN or EST", ErrInvalid)
+	}
+	return currency, authType, nil
+}
+
+func digits(s string, min, max int) bool {
+	return len(s) >= min && len(s) <= max && strings.Trim(s, "0123456789") == ""
+}
+
+// Authorize assigns a lifecycle ID and a STAN, stores the message, sends it and records the answer. A reply that does
+// not come within the timeout is a timeout: the network then sends a timeout reversal, as a real one does.
+func (s *Sim) Authorize(ctx context.Context, in AuthRequest) (Outcome, error) {
+	return s.authorize(ctx, in, false)
+}
+
+func (s *Sim) authorize(ctx context.Context, in AuthRequest, lose bool) (Outcome, error) {
+	a, m, err := s.newAuthorization(ctx, in)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return s.deliver(ctx, a, m, lose || s.lose.Load())
+}
+
+func (s *Sim) newAuthorization(ctx context.Context, in AuthRequest) (db.Authorization, db.Merchant, error) {
+	currency, authType, err := in.validate()
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	m, err := s.merchant(ctx, in.MerchantID)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	lifecycle, err := s.q.NextLifecycleID(ctx)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	stan, err := s.q.NextSTAN(ctx)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	now := s.clock.Now()
+	p := db.InsertAuthorizationParams{
+		LifecycleID: fmt.Sprintf("%015d", lifecycle), Pan: in.PAN, Expiry: in.Expiry, MerchantID: m.MerchantID,
+		AmountMinor: in.AmountMinor, Currency: currency, AuthType: authType, AcquirerID: s.opts.AcquirerID,
+		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), Now: now,
+	}
+	// The row is stored before the send, so a crash after it leaves a record of what may be in flight.
+	if err := s.q.InsertAuthorization(ctx, p); err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	a, err := s.q.GetAuthorization(ctx, p.LifecycleID)
+	return a, m, err
+}
+
+// deliver sends the stored 0100 once and records the reply. lose discards the reply as if it never arrived.
+func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lose bool) (Outcome, error) {
+	req, err := authMessage(a, m)
+	if err != nil {
+		return Outcome{}, err
+	}
+	out := Outcome{LifecycleID: a.LifecycleID, STAN: a.Stan}
+	var reply *moov.Message
+	if lose {
+		// The send still goes out and its answer is ignored, so the reversal below races the 0100 as it would after a
+		// real timeout. Either order must leave no hold.
+		go func() { _, _ = s.send(context.WithoutCancel(ctx), req, s.opts.ReplyTimeout) }()
+		err = iso8583.ErrTimeout
+	} else {
+		reply, err = s.send(ctx, req, s.opts.ReplyTimeout)
+	}
+	if errors.Is(err, iso8583.ErrTimeout) {
+		return s.afterTimeout(ctx, a, m, out)
+	}
+	if err != nil {
+		return Outcome{}, fmt.Errorf("send 0100: %w", err)
+	}
+	code, _ := reply.GetString(39)
+	approval, _ := reply.GetString(38)
+	out.ResponseCode, out.ApprovalCode = code, approval
+	var approvalPtr *string
+	if approval != "" {
+		approvalPtr = &approval
+	}
+	err = s.q.AnswerAuthorization(ctx, db.AnswerAuthorizationParams{
+		ResponseCode: code, ApprovalCode: approvalPtr, Now: s.clock.Now(), LifecycleID: a.LifecycleID,
+	})
+	return out, err
+}
+
+func (s *Sim) afterTimeout(ctx context.Context, a db.Authorization, m db.Merchant, out Outcome) (Outcome, error) {
+	out.TimedOut = true
+	if err := s.q.TimeOutAuthorization(ctx, db.TimeOutAuthorizationParams{Now: s.clock.Now(), LifecycleID: a.LifecycleID}); err != nil {
+		return Outcome{}, err
+	}
+	rev, err := s.reverse(ctx, a, m, nil, "timeout")
+	if err != nil {
+		return Outcome{}, err
+	}
+	out.TimeoutReversalCode = rev.ResponseCode
+	return out, nil
+}
+
+// Reverse sends a 0400 for a lifecycle under a new STAN. Calling it again sends another reversal, as a merchant retrying
+// would; it is not the same message resent.
+func (s *Sim) Reverse(ctx context.Context, in ReverseRequest) (Outcome, error) {
+	if !digits(in.LifecycleID, 15, 15) {
+		return Outcome{}, fmt.Errorf("%w: lifecycle_id must be 15 digits", ErrInvalid)
+	}
+	if in.NewTotalMinor != nil && (*in.NewTotalMinor < 0 || *in.NewTotalMinor > maxAmount) {
+		return Outcome{}, fmt.Errorf("%w: new_total_minor must be 0 to %d", ErrInvalid, int64(maxAmount))
+	}
+	a, err := s.q.GetAuthorization(ctx, in.LifecycleID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Outcome{}, fmt.Errorf("%w: lifecycle %s", ErrNotFound, in.LifecycleID)
+	}
+	if err != nil {
+		return Outcome{}, err
+	}
+	m, err := s.merchant(ctx, a.MerchantID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return s.reverse(ctx, a, m, in.NewTotalMinor, "merchant")
+}
+
+func (s *Sim) reverse(ctx context.Context, a db.Authorization, m db.Merchant, newTotal *int64, reason string) (Outcome, error) {
+	stan, err := s.q.NextSTAN(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	now := s.clock.Now()
+	r := db.Reversal{LifecycleID: a.LifecycleID, Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), NewTotalMinor: newTotal, Reason: reason}
+	if err := s.q.InsertReversal(ctx, db.InsertReversalParams{
+		LifecycleID: r.LifecycleID, Stan: r.Stan, TransmittedAt: r.TransmittedAt, NewTotalMinor: newTotal, Reason: reason, Now: now,
+	}); err != nil {
+		return Outcome{}, err
+	}
+	req, err := reversalMessage(a, m, r)
+	if err != nil {
+		return Outcome{}, err
+	}
+	out := Outcome{LifecycleID: a.LifecycleID, STAN: r.Stan}
+	timeout := max(s.opts.ReplyTimeout, minReversalTimeout)
+	var reply *moov.Message
+	for range reversalAttempts {
+		// Sequential retries of one message: the client keeps one waiter per message identity.
+		if reply, err = s.send(ctx, req, timeout); !errors.Is(err, iso8583.ErrTimeout) {
+			break
+		}
+	}
+	if errors.Is(err, iso8583.ErrTimeout) {
+		out.TimedOut = true
+		slog.Warn("reversal unanswered", "lifecycle_id", a.LifecycleID, "stan", r.Stan, "attempts", reversalAttempts)
+		return out, s.q.LeaveReversalUnanswered(ctx, db.LeaveReversalUnansweredParams{Now: s.clock.Now(), LifecycleID: r.LifecycleID, Stan: r.Stan})
+	}
+	if err != nil {
+		return Outcome{}, fmt.Errorf("send 0400: %w", err)
+	}
+	out.ResponseCode, _ = reply.GetString(39)
+	return out, s.q.AnswerReversal(ctx, db.AnswerReversalParams{ResponseCode: out.ResponseCode, Now: s.clock.Now(), LifecycleID: r.LifecycleID, Stan: r.Stan})
+}
+
+func (s *Sim) send(ctx context.Context, req *moov.Message, timeout time.Duration) (*moov.Message, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return s.issuer.Send(ctx, req)
+}
+
+func (s *Sim) merchant(ctx context.Context, id string) (db.Merchant, error) {
+	m, err := s.q.GetMerchant(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Merchant{}, fmt.Errorf("%w: merchant %q", ErrNotFound, id)
+	}
+	return m, err
+}
+
+// de7 is DE7, MMDDhhmmss in UTC.
+func de7(t time.Time) string { return t.UTC().Format("0102150405") }

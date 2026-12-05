@@ -21,6 +21,8 @@ services:
       DRIZZLE_POLICY_PG_PASSWORD: ${DRIZZLE_POLICY_PG_PASSWORD:-policy_app}
       # Read by init/05-card-auth-role.sh.
       DRIZZLE_CARD_AUTH_PG_PASSWORD: ${DRIZZLE_CARD_AUTH_PG_PASSWORD:-card_auth_app}
+      # Read by init/06-network-sim-role.sh.
+      DRIZZLE_NETWORK_SIM_PG_PASSWORD: ${DRIZZLE_NETWORK_SIM_PG_PASSWORD:-network_sim_app}
     ports:
       - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
     volumes:
