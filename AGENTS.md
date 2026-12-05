@@ -18,7 +18,7 @@ Each holds at all times and has a test and a runtime check.
 | INV-1 | Every ledger transaction balances: total debits equal total credits. |
 | INV-2 | Across all accounts, total debit balances equal total credit balances (the trial balance is zero). |
 | INV-3 | Ledger entries are append-only. A mistake is corrected by a new reversing transaction, never by an update or delete. |
-| INV-4 | The authorization path can never take available funds below zero. Only clearing can. |
+| INV-4 | The authorization path can never take available funds below zero. Only clearing and ACH returns can. |
 | INV-5 | The same idempotency key always yields the same result and at most one effect, in every service. |
 | INV-6 | A hold ends in exactly one final state: captured, reversed or expired. Captured amounts are posted exactly once. |
 | INV-7 | There is at most one on-chain transfer per transfer intent, and one settlement transfer per business day. |
