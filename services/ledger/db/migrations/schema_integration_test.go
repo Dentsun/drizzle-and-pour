@@ -20,6 +20,7 @@ func TestMain(m *testing.M) { os.Exit(ledgertest.Main(m)) }
 
 const (
 	checkViolation         = "23514"
+	uniqueViolation        = "23505"
 	insufficientPrivilege  = "42501"
 	seededSystemAccountNum = 8
 )
@@ -153,6 +154,41 @@ func TestAppendOnly_UpdateDeleteRefused(t *testing.T) {
 	// The role is not locked out of everything: balances stay writable.
 	if _, err := d.App.Exec(ctx, `update balances set version = version + 1`); err != nil {
 		t.Fatalf("ledger_app must be able to update balances: %v", err)
+	}
+}
+
+func TestDB_SecondVoidOfAnIncrementRejected(t *testing.T) {
+	ctx := context.Background()
+	d := ledgertest.New(t)
+
+	var holdID uuid.UUID
+	err := d.Owner.QueryRow(ctx, `
+		insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
+		select id, 'L1', 100, 100, 'active', now() from accounts where code = 'suspense' returning id`).Scan(&holdID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(key, kind string, voidsKey *string) error {
+		_, err := d.Owner.Exec(ctx,
+			`insert into hold_events (hold_id, idempotency_key, kind, amount_minor, voids_key) values ($1, $2, $3, 0, $4)`,
+			holdID, key, kind, voidsKey)
+		return err
+	}
+	inc := "inc:L1:1"
+
+	if err := insert("void:A", "reverse", &inc); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("void:B", "reverse", &inc); err == nil || pgCode(t, err) != uniqueViolation {
+		t.Fatalf("a second void of the same increment: want a unique violation, got %v", err)
+	}
+	if err := insert("inc:L1:2", "increment", &inc); err == nil || pgCode(t, err) != checkViolation {
+		t.Fatalf("voids_key on an increment row: want a check violation, got %v", err)
+	}
+	for _, key := range []string{"void:C", "void:D"} {
+		if err := insert(key, "reverse", nil); err != nil {
+			t.Fatalf("a reverse row with no voids_key must be allowed: %v", err)
+		}
 	}
 }
 

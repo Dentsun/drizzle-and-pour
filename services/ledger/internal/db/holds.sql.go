@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const captureActiveHold = `-- name: CaptureActiveHold :one
@@ -179,6 +180,22 @@ func (q *Queries) IncreaseHold(ctx context.Context, arg IncreaseHoldParams) (Hol
 	return i, err
 }
 
+const incrementVoided = `-- name: IncrementVoided :one
+select exists (select 1 from hold_events where hold_id = $1 and voids_key = $2::text)
+`
+
+type IncrementVoidedParams struct {
+	HoldID   uuid.UUID
+	VoidsKey string
+}
+
+func (q *Queries) IncrementVoided(ctx context.Context, arg IncrementVoidedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, incrementVoided, arg.HoldID, arg.VoidsKey)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertHold = `-- name: InsertHold :one
 insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
 values ($1, $2, $3, $3, 'active', $4)
@@ -238,6 +255,34 @@ func (q *Queries) InsertHoldEvent(ctx context.Context, arg InsertHoldEventParams
 		arg.IdempotencyKey,
 		arg.Kind,
 		arg.AmountMinor,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertIncrementVoid = `-- name: InsertIncrementVoid :one
+insert into hold_events (hold_id, idempotency_key, kind, amount_minor, voids_key)
+values ($1, $2, 'reverse', $3, $4)
+on conflict (idempotency_key) do nothing
+returning id
+`
+
+type InsertIncrementVoidParams struct {
+	HoldID         uuid.UUID
+	IdempotencyKey string
+	AmountMinor    int64
+	VoidsKey       pgtype.Text
+}
+
+// The idempotency claim of a void. voids_key names the increment this row is the first void of (ADR 0037); a later void
+// of the same increment passes NULL. The arbiter is the key alone, so a clash on the voids_key index is an error.
+func (q *Queries) InsertIncrementVoid(ctx context.Context, arg InsertIncrementVoidParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, insertIncrementVoid,
+		arg.HoldID,
+		arg.IdempotencyKey,
+		arg.AmountMinor,
+		arg.VoidsKey,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

@@ -162,7 +162,7 @@ Status: **Accepted** (an ADR exists), **Decided** (settled by the owner, ADR sti
 | 0034 | `golang-jwt/jwt/v5` (HS256 only) and argon2id for `accounts-api`; adding the modules needs separate approval | Accepted | Standard library only; bcrypt; `lestrrat-go/jwx` | A library beats hand-rolled signing |
 | 0035 | The acquirer API contract (`network-sim`'s merchant-facing OpenAPI file, all five operations) lands first as a contract-only pull request; Shop3 keeps a copy; the same contract test runs on both sides | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Shop3 drafts it; Shop3 builds its mock without it | Drizzle owns what it serves; Shop3's mock starts from the real file |
 | 0036 | Whole-lifecycle tombstones stay on the seeded `suspense` account | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | `account_id` on `ReleaseHoldRequest`; nullable `holds.account_id` | Works, tested, invisible to balances; the account is not always known at reversal time |
-| 0037 | One void per increment, enforced in the ledger (written in M2 task 2.1b) | Planned (picked on Denton's delegation, confirmed 2026-12-04) | Rely on `card-auth` deriving the void key | A guarantee in the ledger, not a convention in its one caller; M2 adds real retry paths |
+| 0037 | One void per increment, enforced in the ledger (written in M2 task 2.1b) | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Rely on `card-auth` deriving the void key | A guarantee in the ledger, not a convention in its one caller; M2 adds real retry paths |
 
 ### 4b. Product and design decisions from the spec
 

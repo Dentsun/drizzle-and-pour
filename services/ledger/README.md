@@ -153,6 +153,7 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 | `TestProperty_IdempotentReplay` | the calls that succeeded, sent again concurrently with the same keys, succeed again with the same result and change no table, balance `version` or hold `updated_at`; a second `ExpireHolds` with the same `as_of` expires nothing | 5 |
 | `TestProperty_HoldStateMachine` | an observer paging `ListHolds` never sees a hold leave a final state or a final hold holding funds; captured amounts equal the capture events; `held` matches the active holds | 6 |
 | `TestProperty_AgentPostingsNeverMoveMoneyBetweenCustomers` | with `agent_allocate` and `agent_return` mixed with cross-customer attempts, every customer's main account plus agent sub-accounts keeps its total, every cross-customer call is refused, nobody goes below zero, the books balance and `replay.Check` is clean | 1, 2, 4 |
+| `TestProperty_VoidsReleaseOnlyTheIncrementsTheyName` | increments landed and voided under several release keys, concurrently and in waves: the hold and the account keep the base plus the increments not voided, the `reverse` events add up to the increments voided, `replay.Check` is clean | 4, 6 |
 | `TestProperty_ReplayMatchesStored` | `replay.Check` clean, and `TrialBalance(as_of = the newest transaction)` equals the stored balances | 2 |
 
 ## Failure modes
@@ -185,7 +186,7 @@ A partial release and a void of one increment lower `authorized_minor` and `held
 | `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold, then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
 | `IncrementHold` | `inc:<lifecycle_id>:<DE11>` | Same conditional update, then `authorized` and `held` rise by the amount. A `tombstone` event under the key means `LIFECYCLE_REVERSED`; on a hold that is not active (including a whole-lifecycle tombstone) the answer is `HOLD_NOT_ACTIVE`. |
 | `ReleaseHold`, no `increment_key` | any | Amount 0 or at least the remaining held: full release, status `reversed`. Otherwise partial: `authorized` and `held` fall, the hold stays active. An over-large amount is clamped. |
-| `ReleaseHold`, `increment_key` set | any | Releases only that increment's stored amount (the request's `amount_minor` is ignored), clamped to what remains held; the hold stays active. If the increment never landed, or was already voided, nothing is released, a `tombstone` event under the increment's key makes a late `IncrementHold` fail, and this holds even when the hold has ended. The void's own key is recorded as a `reverse` event of amount 0, so reusing it for a plain release replays the void. |
+| `ReleaseHold`, `increment_key` set | any | Releases only that increment's stored amount (the request's `amount_minor` is ignored), clamped to what remains held; the hold stays active. An increment is voided once per hold (ADR 0037): the first void's `reverse` row carries `voids_key` = the increment key, and a later void of it under another release key releases nothing, changes nothing and returns the hold as it is, also when the hold has ended. If the increment never landed, nothing is released, a `tombstone` event under the increment's key makes a late `IncrementHold` fail, and this holds even when the hold has ended. The void's own key is always recorded as a `reverse` event (amount 0 when nothing is released), so reusing it for a plain release replays the void. |
 | `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: nothing is written and the call succeeds with no `hold` in the response, so a base authorization still on its way is not blocked (ADR 0018). |
 
 How the calls stay correct:
@@ -232,7 +233,6 @@ Both lock the hold row first; the second one waits and then sees the first one's
 
 Shortcuts (holds):
 
-- A second void of the same increment under a different release key is not recognised: the caller derives the release key from the increment key, but if it did not, base-authorization money the network still treats as approved would be freed (place 2000, increment 300, void under key A then key B: held ends 1700). The clamp keeps holds and balances consistent. Upgrade: store a voided-increment marker on the hold (needs a schema decision).
 - A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
 - `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
 
@@ -249,12 +249,13 @@ An agent's budget is a ledger account, so the ledger caps it. A customer's main 
 
 Both are funds-checked like an `adjustment` (the debited account's `posted - held` must cover the amount, in the same `UPDATE`) and refused with `INVALID_POSTING` when the entries name accounts of more than one customer; the owner is the part of the code before `:agent:`. The debit lowers one liability and the credit raises another, so INV-1 and INV-2 hold and INV-4 holds because of the funds check. Tests: `TestPosting_AgentAllocate_FundsChecked`, `TestPosting_AgentPostings_RefuseCrossCustomer`, `TestAgentAllocateReturn_Duplicate` and `_Concurrent`, and the property in the table above.
 
-## Built so far (M1 steps 1.1 to 1.5)
+## Built so far (M1 steps 1.1 to 1.5, M2 task 2.1b)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
 - `CreateAccount`, `PostTransaction` (all fourteen types, rule table in `internal/posting`) and `GetBalance`, idempotent: a repeat returns the stored result.
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
 - `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
+- One void per increment: migration `db/migrations/00002_one_void_per_increment.sql` adds `hold_events.voids_key` and a unique index on `(hold_id, voids_key)`, so voiding an increment twice under two release keys releases its money once (ADR 0037).
 - Five events through the outbox, written in the same transaction as the change.
 - `TrialBalance`, `GetBalance(as_of)` and keyset-paged `ListTransactions` and `ListHolds`.
 - `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the five property tests.
