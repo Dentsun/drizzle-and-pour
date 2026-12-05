@@ -1,0 +1,64 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+var durationVars = []string{
+	"DRIZZLE_CARD_AUTH_DEADLINE", "DRIZZLE_CARD_AUTH_POLICY_BUDGET", "DRIZZLE_CARD_AUTH_LEDGER_BUDGET", "DRIZZLE_CARD_AUTH_VOID_INTERVAL",
+}
+
+func TestLoad_Defaults(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", MinPANKeyBytes))
+	for _, v := range append([]string{
+		"DRIZZLE_CARD_AUTH_ADDR", "DRIZZLE_CARD_AUTH_PG_USER", "DRIZZLE_CARD_AUTH_PG_PASSWORD", "DRIZZLE_CARD_AUTH_PG_DATABASE",
+		"DRIZZLE_POLICY_TARGET", "DRIZZLE_LEDGER_TARGET",
+	}, durationVars...) {
+		t.Setenv(v, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Addr != "127.0.0.1:8583" || cfg.PG.User != "card_auth_app" || cfg.PG.Password != "card_auth_app" || cfg.PG.Database != "card_auth" ||
+		cfg.PolicyTarget != "localhost:9111" || cfg.LedgerTarget != "localhost:9101" {
+		t.Fatalf("defaults: %+v", cfg)
+	}
+	if cfg.Deadline != 80*time.Millisecond || cfg.PolicyBudget != 20*time.Millisecond || cfg.LedgerBudget != 30*time.Millisecond || cfg.VoidInterval != 250*time.Millisecond {
+		t.Fatalf("duration defaults: %+v", cfg)
+	}
+}
+
+func TestLoad_BadDurationsRefused(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", MinPANKeyBytes))
+	for _, name := range durationVars {
+		for _, bad := range []string{"0", "0s", "-5ms", "fast", "20"} {
+			t.Setenv(name, bad)
+			if _, err := Load(); err == nil {
+				t.Errorf("%s=%q was accepted", name, bad)
+			}
+		}
+		t.Setenv(name, "")
+	}
+}
+
+// The key's bytes are used as they are, not decoded, so card-auth hashes like accounts-api (ADR 0042).
+func TestLoad_PANKeyRequiredAndLongEnough_UsedAsRawBytes(t *testing.T) {
+	for _, key := range []string{"", strings.Repeat("p", MinPANKeyBytes-1)} {
+		t.Setenv("DRIZZLE_PAN_HMAC_KEY", key)
+		if _, err := Load(); err == nil {
+			t.Fatalf("a %d-byte card number key was accepted", len(key))
+		}
+	}
+	raw := strings.Repeat("ab", MinPANKeyBytes/2) // looks like hex; stays text
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", raw)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cfg.PANKey) != raw {
+		t.Fatalf("PANKey = %q, want the variable's bytes as they are", cfg.PANKey)
+	}
+}
