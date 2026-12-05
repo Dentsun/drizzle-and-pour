@@ -1,0 +1,59 @@
+package pan_test
+
+import (
+	"bytes"
+	"encoding/hex"
+	"strings"
+	"testing"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/pan"
+)
+
+func TestGenerate_IsSixteenDigitsWithThePrefixAndALuhnCheckDigit(t *testing.T) {
+	for range 200 {
+		n, err := pan.Generate(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(n) != 16 || !strings.HasPrefix(n, pan.Prefix) || !pan.Valid(n) {
+			t.Fatalf("Generate() = %q, want 16 digits, prefix %s, Luhn-valid", n, pan.Prefix)
+		}
+	}
+}
+
+func TestValid(t *testing.T) {
+	for _, tc := range []struct {
+		pan  string
+		want bool
+	}{
+		{"9999420000000007", false}, // right shape, wrong check digit
+		{"4111111111111111", true},  // a Luhn-valid number
+		{"411111111111111", false},  // 15 digits
+		{"41111111111111111", false},
+		{"411111111111111a", false},
+		{"", false},
+	} {
+		if got := pan.Valid(tc.pan); got != tc.want {
+			t.Errorf("Valid(%q) = %v, want %v", tc.pan, got, tc.want)
+		}
+	}
+}
+
+func TestHash_IsHMACSHA256OverTheDigitsAsASCII(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	got := pan.Hash(key, "4111111111111111")
+	// A vector from an independent implementation (Python hmac), so card-auth can check the same bytes.
+	want, _ := hex.DecodeString("83293cc04eaeef77d4a416cb66315b2447bbefc8cbec33bad42a2e97c4f7cd1f")
+	if !bytes.Equal(got, want) {
+		t.Fatalf("Hash = %x, want %x", got, want)
+	}
+	if bytes.Equal(got, pan.Hash(key, "4111111111111129")) {
+		t.Fatal("Hash must depend on the number")
+	}
+}
+
+func TestLast4(t *testing.T) {
+	if got := pan.Last4("4111111111111234"); got != "1234" {
+		t.Fatalf("Last4 = %q", got)
+	}
+}

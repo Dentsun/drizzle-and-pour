@@ -3,9 +3,12 @@ package outbox_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/outbox"
 )
 
@@ -34,5 +37,27 @@ func TestInsertRejectsInvalidEventBeforeTouchingTheTransaction(t *testing.T) {
 				t.Fatal("want an error")
 			}
 		})
+	}
+}
+
+func TestEnveloped_WrapsThePayloadInAnEnvelopeWithTheRowsID(t *testing.T) {
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	e, err := outbox.Enveloped("account", "acct-1", "account.created", at, "00-aaaa-bbbb-01", &eventsv1.AccountCreated{AccountId: "acct-1", Mode: "usd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.AggregateType != "account" || e.AggregateID != "acct-1" || e.EventType != "account.created" || e.Traceparent != "00-aaaa-bbbb-01" {
+		t.Fatalf("event = %+v", e)
+	}
+	var env eventsv1.Envelope
+	if err := proto.Unmarshal(e.Payload, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.EventId != e.ID.String() || env.Type != "account.created" || env.AggregateId != "acct-1" || !env.OccurredAt.AsTime().Equal(at) {
+		t.Fatalf("envelope = %v, want the row's ID, type, aggregate and time", &env)
+	}
+	var got eventsv1.AccountCreated
+	if err := env.Payload.UnmarshalTo(&got); err != nil || got.AccountId != "acct-1" || got.Mode != "usd" {
+		t.Fatalf("payload = %v (%v)", &got, err)
 	}
 }
