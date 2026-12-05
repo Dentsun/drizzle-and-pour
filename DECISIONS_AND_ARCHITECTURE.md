@@ -69,7 +69,7 @@ The bar for the whole ecosystem: not a production app (testnet, no clients), so 
 | `network-sim` | Plays merchant, acquirer and card network: sends ISO 8583 to `card-auth`, owns the business date, writes clearing files. Also the acquirer API for outside merchants. |
 | `card-auth` | Takes `0100`, `0400` and `0800` messages, dedupes, asks `policy`, places the hold in `ledger`, replies within 80 ms (late replies get code 91 and the hold is voided). |
 | `policy` | Card controls: card active and not expired, category and merchant rules, per-transaction and daily limits; owns the limit counters; returns the ledger account. |
-| `accounts-api` | Public REST (Chi, OpenAPI): customers, accounts, cards, JWT. Publishes `account` and `card` events. |
+| `accounts-api` | Public REST (Chi, OpenAPI): customers, accounts, cards, agents, JWT. Publishes `account`, `card` and `agent` events. |
 | `ledger` | Double-entry source of truth: accounts, balances, holds, postings, `TrialBalance`. Enforces INV-1, INV-3, INV-4 in the database. Eleven RPCs, outbox events, a minute-by-minute invariant check. |
 | `pour` | The `DailyClose` Temporal workflow: fetch the clearing file, match, post, settle. |
 | `treasury` | Deposit scanning, sweeps, liquidity, the settlement transfer, via `signer`. |

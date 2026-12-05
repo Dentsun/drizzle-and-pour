@@ -563,3 +563,34 @@ func TestCloseAgents_NegativeBalance_StaysClosing(t *testing.T) {
 		t.Fatalf("CloseAgents after the top-up = %d, %v, want 1", n, err)
 	}
 }
+
+// A create that fails after the ledger allocation leaves a pending row with no ledger account recorded, so closing it
+// would strand the allocated funds. The owner repeats the create, which finishes the agent, and then closes it.
+func TestCloseAgent_Pending_IsRefusedUntilTheCreateIsFinished(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	if _, err := e.db.Owner.Exec(t.Context(), "revoke update (status) on agents from accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	e.mustDo(t, http.StatusInternalServerError, "POST", agentsPath(c), c.Token, "", botBody) // activation fails after the allocation posted
+	if _, err := e.db.Owner.Exec(t.Context(), "grant update (status) on agents to accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := e.db.Owner.QueryRow(t.Context(), "select id::text from agents where status = 'pending'").Scan(&id); err != nil {
+		t.Fatalf("no pending agent: %v", err)
+	}
+	e.mustDo(t, http.StatusConflict, "DELETE", "/v1/agents/"+id, c.Token, "", "")
+	if len(e.eventsOfType(t, "agent.updated")) != 0 {
+		t.Fatal("refusing the close published an event")
+	}
+
+	a := e.createAgent(t, http.StatusCreated, c, botBody).Agent // the retry finishes it; the allocation replays by key
+	if a.Id.String() != id || a.Allocation.Status != api.Allocated || e.ledger.PostCount("agent_allocate") != 1 {
+		t.Fatalf("retry = %+v, %d allocations, want agent %s finished with one allocation", a, e.ledger.PostCount("agent_allocate"), id)
+	}
+	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 1 || e.ledger.PostedBalance(t, c.Code) != 10000 {
+		t.Fatalf("CloseAgents = %d, %v, main %d; want 1 and the allocation returned", n, err, e.ledger.PostedBalance(t, c.Code))
+	}
+}

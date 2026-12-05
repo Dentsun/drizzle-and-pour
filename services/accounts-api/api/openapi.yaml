@@ -308,7 +308,7 @@ paths:
       summary: Start closing an agent.
       description: >-
         Marks the agent closing, which declines like frozen, and publishes agent.updated. A job then waits for its
-        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing.
+        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. An agent that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first.
       parameters:
         - $ref: '#/components/parameters/AgentId'
       responses:
@@ -323,6 +323,8 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '404':
+          $ref: '#/components/responses/Error'
+        '409':
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'

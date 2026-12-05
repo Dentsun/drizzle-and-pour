@@ -366,6 +366,11 @@ func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, id api.Agen
 // CloseAgent marks the agent closing, which declines like frozen. The closing job finishes the rest (ADR 0043).
 func (s *Server) CloseAgent(w http.ResponseWriter, r *http.Request, id api.AgentId) {
 	s.changeAgent(w, r, id, func(a db.Agent) (db.UpdateAgentParams, *refusal) {
+		// A pending agent's ledger account is not recorded yet, though an opening allocation may already sit on it: closing
+		// now would strand those funds. The create request finishes it first.
+		if a.Status == "pending" {
+			return db.UpdateAgentParams{}, &refusal{http.StatusConflict, "invalid_state", "the agent is still being created: repeat the create request, then close it"}
+		}
 		next := db.UpdateAgentParams{
 			ID: a.ID, Status: a.Status, PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
 			BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt,
