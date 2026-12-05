@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -40,7 +41,9 @@ func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.Accou
 	if !ok {
 		return
 	}
-	resp, err := s.ledger.GetBalance(r.Context(), &ledgerv1.GetBalanceRequest{
+	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
+	defer cancel()
+	resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{
 		Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: account.LedgerAccountID.String()},
 	})
 	if err != nil {
@@ -78,29 +81,10 @@ func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
+	defer cancel()
 	ledgerID := account.LedgerAccountID.String()
 	page := api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}}
-	if cursor == "" {
-		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
-			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
-		})
-		if err != nil {
-			ledgerFailure("ledger list holds", err).write(w)
-			return
-		}
-		for _, h := range holds.GetHolds() {
-			hid, err := uuid.Parse(h.GetId())
-			if err != nil {
-				internalFailure("hold id", err).write(w)
-				return
-			}
-			page.Holds = append(page.Holds, api.Hold{
-				Id: hid, LifecycleId: h.GetLifecycleId(), HeldMinor: h.GetHeldMinor(),
-				ExpiresAt: h.GetExpiresAt().AsTime(), CreatedAt: h.GetCreatedAt().AsTime(),
-			})
-		}
-	}
 	txs, err := s.ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{
 		AccountId: ledgerID, NewestFirst: true, Limit: int32(limit), PageToken: cursor, //nolint:gosec // limit is 1 to 200
 	})
@@ -121,6 +105,28 @@ func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request,
 	}
 	if next := txs.GetNextPageToken(); next != "" {
 		page.NextCursor = &next
+	}
+	// Read after the transactions, in its own snapshot: a hold captured between the two reads drops out of both lists
+	// for one refresh, where the other order would list it twice (ADR 0041).
+	if cursor == "" {
+		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
+			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
+		})
+		if err != nil {
+			ledgerFailure("ledger list holds", err).write(w)
+			return
+		}
+		for _, h := range holds.GetHolds() {
+			hid, err := uuid.Parse(h.GetId())
+			if err != nil {
+				internalFailure("hold id", err).write(w)
+				return
+			}
+			page.Holds = append(page.Holds, api.Hold{
+				Id: hid, LifecycleId: h.GetLifecycleId(), HeldMinor: h.GetHeldMinor(),
+				ExpiresAt: h.GetExpiresAt().AsTime(), CreatedAt: h.GetCreatedAt().AsTime(),
+			})
+		}
 	}
 	writeValue(w, http.StatusOK, page)
 }

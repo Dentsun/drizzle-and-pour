@@ -84,16 +84,15 @@ func Main(m *testing.M) int {
 	return m.Run()
 }
 
-// DB is one migrated test database. Owner ran the migrations; App connects as accounts_app, the role the service uses.
+// DB is one migrated test database. Owner ran the migrations; AppPool opens pools as accounts_app, the role the service uses.
 type DB struct {
 	Name  string
 	Owner *pgxpool.Pool
-	App   *pgxpool.Pool
 
 	t *testing.T
 }
 
-// New creates a database, applies every migration and opens both pools. They close with the test.
+// New creates a database, applies every migration and opens the owner pool. It closes with the test.
 func New(t *testing.T) *DB {
 	t.Helper()
 	ctx := context.Background()
@@ -102,13 +101,10 @@ func New(t *testing.T) *DB {
 		t.Fatal(err)
 	}
 	d := &DB{Name: name, t: t}
-	d.Owner = d.Pool(ownerUser, ownerSecret, 4)
-	d.App = d.Pool(appUser, appSecret, 16)
 	t.Cleanup(func() {
-		d.App.Close()
-		d.Owner.Close()
 		_, _ = shared.admin.Exec(context.Background(), "drop database "+name+" with (force)")
 	})
+	d.Owner = d.Pool(ownerUser, ownerSecret, 4)
 	sqlDB := stdlib.OpenDBFromPool(d.Owner)
 	defer func() { _ = sqlDB.Close() }()
 	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)

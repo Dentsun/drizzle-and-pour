@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
@@ -160,5 +161,23 @@ func TestCreateCustomer_PasswordNotStoredInClear(t *testing.T) {
 	}
 	if !strings.HasPrefix(hash, "$argon2id$") || strings.Contains(hash, testPassword) || strings.Contains(string(fp), testPassword) {
 		t.Fatalf("stored hash %q or fingerprint leaks the password", hash)
+	}
+}
+
+func TestCreateCustomer_LedgerStalls_503WithinTheDeadlineAndNothingKept(t *testing.T) {
+	e := newEnv(t)
+	e.ledger.BlockCreateAccount()
+	started := time.Now()
+	body := e.mustDo(t, http.StatusServiceUnavailable, "POST", "/v1/customers", "", "stall-key", credentials("stall@example.com", testPassword))
+	if elapsed := time.Since(started); elapsed > 8*time.Second {
+		t.Fatalf("took %s: the ledger call has no deadline", elapsed)
+	}
+	if !strings.Contains(body, `"ledger_unavailable"`) {
+		t.Fatalf("body %s, want reason ledger_unavailable", body)
+	}
+	for _, table := range []string{"customers", "accounts", "idempotency_keys"} {
+		if n := e.count(t, table); n != 0 {
+			t.Errorf("%d rows in %s after a stalled sign-up, want 0", n, table)
+		}
 	}
 }

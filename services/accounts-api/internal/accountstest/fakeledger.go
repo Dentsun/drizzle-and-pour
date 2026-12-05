@@ -7,6 +7,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
@@ -30,6 +31,10 @@ type FakeLedger struct {
 	holds    []*ledgerv1.Hold
 	// failAfterCreate makes the next CreateAccount create the account and then answer Unavailable.
 	failAfterCreate bool
+	// blockCreate makes CreateAccount wait for the caller's deadline before doing anything.
+	blockCreate bool
+	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
+	failReads codes.Code
 }
 
 // StartFakeLedger serves a FakeLedger and returns it with a client connected to it.
@@ -56,6 +61,29 @@ func (f *FakeLedger) FailNextCreateAfterCreating() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failAfterCreate = true
+}
+
+// BlockCreateAccount makes CreateAccount hang until the caller gives up, without creating anything.
+func (f *FakeLedger) BlockCreateAccount() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blockCreate = true
+}
+
+// FailReads makes the read RPCs answer with code.
+func (f *FakeLedger) FailReads(code codes.Code) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failReads = code
+}
+
+func (f *FakeLedger) readFailure() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failReads == codes.OK {
+		return nil
+	}
+	return status.Error(f.failReads, "fake ledger: read failed")
 }
 
 // AccountCount is how many ledger accounts exist.
@@ -106,7 +134,18 @@ func (f *FakeLedger) Hold(t *testing.T, code, lifecycle string, minor int64) *le
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
 
 // CreateAccount creates the account once per code.
-func (f *FakeLedger) CreateAccount(_ context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
+func (f *FakeLedger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountRequest) (*ledgerv1.CreateAccountResponse, error) {
+	f.mu.Lock()
+	block := f.blockCreate
+	f.mu.Unlock()
+	if block {
+		select {
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-time.After(10 * time.Second): // a safety net so a missing client deadline fails a test instead of hanging it
+			return nil, status.Error(codes.Internal, "fake ledger: nobody gave up")
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	acct, ok := f.accounts[req.GetCode()]
@@ -123,6 +162,9 @@ func (f *FakeLedger) CreateAccount(_ context.Context, req *ledgerv1.CreateAccoun
 
 // GetBalance answers by account ID, with held the sum of the account's active holds.
 func (f *FakeLedger) GetBalance(_ context.Context, req *ledgerv1.GetBalanceRequest) (*ledgerv1.GetBalanceResponse, error) {
+	if err := f.readFailure(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, a := range f.accounts {
@@ -145,6 +187,9 @@ func (f *FakeLedger) GetBalance(_ context.Context, req *ledgerv1.GetBalanceReque
 
 // ListTransactions filters by account and pages by ID, as the ledger does.
 func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTransactionsRequest) (*ledgerv1.ListTransactionsResponse, error) {
+	if err := f.readFailure(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var code string
@@ -171,6 +216,9 @@ func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTrans
 
 // ListHolds filters by account and status and pages by ID.
 func (f *FakeLedger) ListHolds(_ context.Context, req *ledgerv1.ListHoldsRequest) (*ledgerv1.ListHoldsResponse, error) {
+	if err := f.readFailure(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var ids []string

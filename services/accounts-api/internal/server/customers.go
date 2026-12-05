@@ -49,6 +49,9 @@ func internalFailure(op string, err error) *refusal {
 // ledgerFailure answers a failed ledger call: a ledger that cannot be reached is 503, anything else a bug here.
 func ledgerFailure(op string, err error) *refusal {
 	switch status.Code(err) {
+	case codes.Canceled:
+		slog.Info("ledger call cancelled, the client left", "op", op)
+		return &refusal{http.StatusServiceUnavailable, "ledger_unavailable", "the request was cancelled"}
 	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted:
 		slog.Warn("ledger unavailable", "op", op, "code", status.Code(err).String())
 		return &refusal{http.StatusServiceUnavailable, "ledger_unavailable", "the ledger is unavailable, retry"}
@@ -164,7 +167,9 @@ func (s *Server) signUp(ctx context.Context, q *db.Queries, key, email, hash str
 		return nil, internalFailure("create customer", err)
 	}
 	accountID := uuid.NewSHA1(accountIDNamespace, []byte(key))
-	created, err := s.ledger.CreateAccount(ctx, &ledgerv1.CreateAccountRequest{Code: ledgerCode(accountID)})
+	ledgerCtx, cancel := context.WithTimeout(ctx, ledgerTimeout)
+	defer cancel()
+	created, err := s.ledger.CreateAccount(ledgerCtx, &ledgerv1.CreateAccountRequest{Code: ledgerCode(accountID)})
 	if err != nil {
 		return nil, ledgerFailure("ledger create account", err)
 	}

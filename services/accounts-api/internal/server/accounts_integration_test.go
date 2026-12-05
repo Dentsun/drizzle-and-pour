@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
 
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
@@ -135,5 +136,21 @@ func TestAccountTransactions_RefusesBadLimitAndCursor(t *testing.T) {
 	bearer := e.login(t, "x@example.com")
 	for _, q := range []string{"?limit=0", "?limit=201", "?cursor=nope", "?limit=abc"} {
 		e.mustDo(t, http.StatusBadRequest, "GET", fmt.Sprintf("/v1/accounts/%s/transactions%s", c.AccountId, q), bearer, "", "")
+	}
+}
+
+func TestAccountReads_LedgerFailures(t *testing.T) {
+	e := newEnv(t)
+	c := e.signUp(t, "k", "lf@example.com")
+	bearer := e.login(t, "lf@example.com")
+	for _, path := range []string{"/v1/accounts/" + c.AccountId.String(), "/v1/accounts/" + c.AccountId.String() + "/transactions"} {
+		e.ledger.FailReads(codes.Unavailable)
+		if body := e.mustDo(t, http.StatusServiceUnavailable, "GET", path, bearer, "", ""); !strings.Contains(body, `"ledger_unavailable"`) {
+			t.Errorf("%s with the ledger unavailable: %s, want ledger_unavailable", path, body)
+		}
+		e.ledger.FailReads(codes.InvalidArgument)
+		if body := e.mustDo(t, http.StatusInternalServerError, "GET", path, bearer, "", ""); !strings.Contains(body, `"internal_error"`) {
+			t.Errorf("%s with a non-transient ledger error: %s, want internal_error", path, body)
+		}
 	}
 }

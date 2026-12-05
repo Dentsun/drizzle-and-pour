@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -20,8 +22,13 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
 )
 
-// maxBodyBytes bounds every request body.
-const maxBodyBytes = 1 << 20
+const (
+	// maxBodyBytes bounds every request body.
+	maxBodyBytes = 1 << 20
+	// ledgerTimeout bounds each ledger call group. Sign-up makes its call inside a transaction that holds a pool
+	// connection and the key's row lock, so a stalled ledger must not hold them for long.
+	ledgerTimeout = 3 * time.Second
+)
 
 // Ledger is the part of the ledger's gRPC client accounts-api calls.
 type Ledger interface {
@@ -98,7 +105,7 @@ func decode(r *http.Request, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return errors.New("the body is not valid JSON of the expected shape")
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("the body has data after the JSON value")
 	}
 	return nil

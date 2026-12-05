@@ -19,6 +19,7 @@ create table accounts (
 );
 create index accounts_customer_id_idx on accounts (customer_id);
 
+-- shortcut: keys are never deleted; add a sweep before real traffic (ADR 0040).
 -- A request claims its key and stores its reply in one transaction, so a row is always complete once visible.
 create table idempotency_keys (
   key         text primary key,
