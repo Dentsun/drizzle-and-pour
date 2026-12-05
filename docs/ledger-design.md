@@ -89,7 +89,7 @@ A hold reserves part of a customer's balance for one card transaction; `lifecycl
 
 States: one `active` state, three final states (`captured`, `reversed`, `expired`). Every transition says `WHERE status = 'active'`, so a final hold never changes.
 
-**Voids and tombstones (ADR 0018).** A reversal can overtake the authorization it cancels, and a timed-out authorization is voided while its hold call may still be in flight. A whole-authorization void with no hold leaves a `reversed` hold row, so a late `PlaceHold` fails with `LIFECYCLE_REVERSED`. Voiding a timed-out **increment** releases only that increment's amount (never the base hold); if the increment hasn't landed, a `tombstone` row under the increment's own key makes a late `IncrementHold` fail.
+**Voids and tombstones (ADR 0018).** A reversal can overtake the authorization it cancels, and a timed-out authorization is voided while its hold call may still be in flight. A whole-authorization void with no hold leaves a `reversed` hold row, so a late `PlaceHold` fails with `LIFECYCLE_REVERSED`. Voiding a timed-out **increment** releases only that increment's amount (never the base hold); if the increment hasn't landed, a `tombstone` row under the increment's own key makes a late `IncrementHold` fail. `ReleaseHoldRequest` names no account, so a lifecycle tombstone borrows the seeded `suspense` account to satisfy `holds.account_id`; the row is never active, so it counts in no balance.
 
 ## 6. How each guarantee is enforced and proven
 

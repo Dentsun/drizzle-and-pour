@@ -98,14 +98,49 @@ go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Dup
 - Known gap (design doc section 9, ADR 0017): a balanced pair of entries added later to an already committed transaction passes the trigger, because the `entry_count` seal is deferred on purpose. An unbalancing late entry is refused.
 - Known gap: `-0.0` in `reference` replays as `0.0`: `jsonb` numbers have no negative zero. The values are equal, the bytes differ.
 - Repeated call (INV-5): see Idempotency above. A repeat of a valid request returns the stored result; a repeat whose body fails validation gets that validation error, because the request is checked before the key is looked up.
-- Overspend by authorization (INV-4), holds (INV-6): not built yet (step 1.3).
+- Overspend by authorization (INV-4): `PlaceHold` and `IncrementHold` refuse with `INSUFFICIENT_FUNDS` and write nothing; see Holds below.
+- Hold in the wrong state (INV-6): `HOLD_NOT_ACTIVE`; reversed lifecycle or increment: `LIFECYCLE_REVERSED`; no hold: `HOLD_NOT_FOUND`. Capture and expiry (the other two final states) are not built yet (step 1.3b).
+- Deadlocks between holds: every hold operation locks the hold row first and the balance row last, and touches one hold per call. The only waits left are on a unique index or a hold row, and nothing that waits holds a balance row.
 
-## Built so far (M1 steps 1.1 and 1.2)
+## Holds
+
+A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the two voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, and a void with no hold writes nothing); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
+
+A hold is `active` or has ended `reversed` (a full release, or a tombstone left by a release that arrived first); capture and expiry add `captured` and `expired` in step 1.3b. A hold starts active, or reversed when it is a tombstone, and only an active hold changes: every transition says `where status = 'active'` (INV-6).
+
+A partial release and a void of one increment lower `authorized_minor` and `held_minor` together. A full release leaves `authorized_minor` as it was and sets `held_minor` to 0 (step 1.3b's capture arithmetic relies on this).
+
+| Call | Key | Effect |
+| --- | --- | --- |
+| `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold, then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
+| `IncrementHold` | `inc:<lifecycle_id>:<DE11>` | Same conditional update, then `authorized` and `held` rise by the amount. A `tombstone` event under the key means `LIFECYCLE_REVERSED`; on a hold that is not active (including a whole-lifecycle tombstone) the answer is `HOLD_NOT_ACTIVE`. |
+| `ReleaseHold`, no `increment_key` | any | Amount 0 or at least the remaining held: full release, status `reversed`. Otherwise partial: `authorized` and `held` fall, the hold stays active. An over-large amount is clamped. |
+| `ReleaseHold`, `increment_key` set | any | Releases only that increment's stored amount (the request's `amount_minor` is ignored), clamped to what remains held; the hold stays active. If the increment never landed, or was already voided, nothing is released, a `tombstone` event under the increment's key makes a late `IncrementHold` fail, and this holds even when the hold has ended. The void's own key is recorded as a `reverse` event of amount 0, so reusing it for a plain release replays the void. |
+| `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: nothing is written and the call succeeds with no `hold` in the response, so a base authorization still on its way is not blocked (ADR 0018). |
+
+How the calls stay correct:
+
+- **The funds check and the reservation are one statement**, so two taps cannot both pass; `TestPlaceHold_ConcurrentCannotOverspend` fires 200 calls at ten accounts that each have exactly one hold's worth of money.
+- **Lock order: the hold row first, then the balance row.** `IncrementHold` and `ReleaseHold` lock the hold (`for no key update`) before they claim their key; `PlaceHold` inserts its own new hold row first. Duplicates therefore queue on the hold or on the key's unique index, then read the stored result. A failing first request rolls back and frees its key.
+- **A repeat returns the hold as it is now**, not as the first call left it; the repeat of a `PlaceHold` after a full release returns the reversed hold, not an error. A `PlaceHold` for a reversed lifecycle under a different key fails `LIFECYCLE_REVERSED`; for a live hold under a different key, `ALREADY_EXISTS` with `INVALID_POSTING` (there is no closer Reason). A key already stored for another hold or another operation gets the same refusal. As with `PostTransaction`, a repeat with a different body gets the first result.
+- **Void of an increment that was applied, on a hold that has since ended,** is `HOLD_NOT_ACTIVE`, like any other release. A void of an increment that never landed succeeds on any hold, active or not.
+- **Text limits:** `idempotency_key`, `lifecycle_id`, `increment_key` and account codes are at most 256 bytes and may not contain a NUL byte; otherwise `INVALID_ARGUMENT` with `INVALID_POSTING`. This applies to `PostTransaction`, `CreateAccount` and `GetBalance` too.
+
+Shortcuts:
+
+- A second void of the same increment under a different release key is not recognised: the caller derives the release key from the increment key, but if it did not, base-authorization money the network still treats as approved would be freed (place 2000, increment 300, void under key A then key B: held ends 1700). The clamp keeps holds and balances consistent. Upgrade: store a voided-increment marker on the hold (needs a schema decision).
+- A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
+- `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
+
+The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the replay property in step 1.5 reuses it.
+
+## Built so far (M1 steps 1.1, 1.2 and 1.3a)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).
-- `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance` (posted only; `held` is 0 and `as_of` returns `Unimplemented`).
+- `CreateAccount`, `PostTransaction` (all twelve types, rule table in `internal/posting`) and `GetBalance` (`as_of` returns `Unimplemented`).
 - Idempotent `CreateAccount` and `PostTransaction`: a repeat returns the stored result.
-- Every other RPC returns `Unimplemented`.
+- `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
+- Every other RPC (`CaptureHold`, `ExpireHolds`, `ListHolds`, `ListTransactions`, `TrialBalance`, `GetBalance` with `as_of`) returns `Unimplemented`.
 
 ## Layout
 

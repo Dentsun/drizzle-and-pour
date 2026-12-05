@@ -23,6 +23,9 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 		return nil, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
 			"only customer:<id> accounts can be created; system accounts are seeded by the migration")
 	}
+	if err := checkText("code", req.GetCode()); err != nil {
+		return nil, err
+	}
 	var account db.CreateAccountRow
 	err := l.inTx(ctx, "create account", func(q *db.Queries) error {
 		var err error
@@ -46,7 +49,7 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 }
 
 // GetBalance returns the stored posted and held balance of one account, addressed by ID or code.
-// Held is 0 until holds exist (step 1.3), so available equals posted. A request with as_of is Unimplemented until step 1.5.
+// Available is posted minus held and is not clamped: a clearing can take it below zero. A request with as_of is Unimplemented until step 1.5.
 func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest) (*ledgerv1.GetBalanceResponse, error) {
 	if req.GetAsOf() != nil {
 		return nil, status.Error(codes.Unimplemented, "GetBalance as_of is built in M1 step 1.5")
@@ -62,6 +65,9 @@ func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest
 		}
 		row, err = q.GetBalanceByID(ctx, id)
 	case *ledgerv1.GetBalanceRequest_AccountCode:
+		if err := checkText("account_code", a.AccountCode); err != nil {
+			return nil, err
+		}
 		var byCode db.GetBalanceByCodeRow
 		byCode, err = q.GetBalanceByCode(ctx, a.AccountCode)
 		row = db.GetBalanceByIDRow(byCode)

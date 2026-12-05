@@ -342,9 +342,6 @@ func TestUnbuiltRPCsAreUnimplemented(t *testing.T) {
 	asOf := &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "suspense"}, AsOf: timestamppb.New(time.Unix(1, 0))}
 	calls := map[string]error{}
 	_, calls["GetBalance as_of"] = e.client.GetBalance(ctx, asOf)
-	_, calls["PlaceHold"] = e.client.PlaceHold(ctx, &ledgerv1.PlaceHoldRequest{})
-	_, calls["IncrementHold"] = e.client.IncrementHold(ctx, &ledgerv1.IncrementHoldRequest{})
-	_, calls["ReleaseHold"] = e.client.ReleaseHold(ctx, &ledgerv1.ReleaseHoldRequest{})
 	_, calls["CaptureHold"] = e.client.CaptureHold(ctx, &ledgerv1.CaptureHoldRequest{})
 	_, calls["ExpireHolds"] = e.client.ExpireHolds(ctx, &ledgerv1.ExpireHoldsRequest{})
 	_, calls["ListTransactions"] = e.client.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{})

@@ -172,3 +172,40 @@ func (d *DB) TrialBalance(ctx context.Context) (debitNormal, creditNormal int64,
 		  from balances b join accounts a on a.id = b.account_id`).Scan(&debitNormal, &creditNormal)
 	return debitNormal, creditNormal, err
 }
+
+// AssertHeldMatchesActiveHolds fails the test unless, for every account, balances.held_minor equals the sum of
+// its active holds' held_minor (INV-4 and INV-6 bookkeeping), and no hold that left active still holds funds.
+// It reads committed rows on its own connection, so call it after the calls under test have returned.
+func (d *DB) AssertHeldMatchesActiveHolds(t testing.TB) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := d.Owner.Query(ctx, `
+		select a.code, b.held_minor, coalesce(sum(h.held_minor) filter (where h.status = 'active'), 0)::bigint
+		  from balances b join accounts a on a.id = b.account_id
+		  left join holds h on h.account_id = a.id
+		 group by a.code, b.held_minor
+		having b.held_minor <> coalesce(sum(h.held_minor) filter (where h.status = 'active'), 0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var code string
+		var held, active int64
+		if err := rows.Scan(&code, &held, &active); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("account %s: balances.held_minor = %d, sum of active holds = %d", code, held, active)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var stale int
+	err = d.Owner.QueryRow(ctx, `select count(*) from holds where status <> 'active' and held_minor <> 0`).Scan(&stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale != 0 {
+		t.Errorf("%d holds are no longer active but still hold funds", stale)
+	}
+}

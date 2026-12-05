@@ -179,7 +179,7 @@ message IncrementHoldResponse {
 
 message ReleaseHoldRequest {
   string idempotency_key = 1;
-  // May match no hold: a tombstone is recorded.
+  // May match no hold: without increment_key a tombstone is recorded; with it nothing is.
   string lifecycle_id = 2;
   // 0 releases all that remains.
   int64 amount_minor = 3;

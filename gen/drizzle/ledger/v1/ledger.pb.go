@@ -1158,7 +1158,7 @@ func (x *IncrementHoldResponse) GetHold() *Hold {
 type ReleaseHoldRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	IdempotencyKey string                 `protobuf:"bytes,1,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
-	// May match no hold: a tombstone is recorded.
+	// May match no hold: without increment_key a tombstone is recorded; with it nothing is.
 	LifecycleId string `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
 	// 0 releases all that remains.
 	AmountMinor int64 `protobuf:"varint,3,opt,name=amount_minor,json=amountMinor,proto3" json:"amount_minor,omitempty"`

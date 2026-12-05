@@ -36,12 +36,18 @@ func parsePost(req *ledgerv1.PostTransactionRequest) (postRequest, error) {
 	if in.key == "" {
 		return in, status.Error(codes.InvalidArgument, "idempotency_key is required")
 	}
+	if err := checkText("idempotency_key", in.key); err != nil {
+		return in, err
+	}
 	date, err := time.Parse(time.DateOnly, req.GetBusinessDate())
 	if err != nil {
 		return in, status.Errorf(codes.InvalidArgument, "business_date %q is not YYYY-MM-DD", req.GetBusinessDate())
 	}
 	in.businessDate = date
 	for _, e := range req.GetEntries() {
+		if err := checkText("account_code", e.GetAccountCode()); err != nil {
+			return in, err
+		}
 		in.entries = append(in.entries, posting.Entry{
 			AccountCode: e.GetAccountCode(),
 			Direction:   direction(e.GetDirection()),
