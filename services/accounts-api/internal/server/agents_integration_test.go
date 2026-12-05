@@ -364,6 +364,29 @@ func TestUpdateAgent_RulesAndFreeze_RaiseTheVersionAndPublishAgentUpdated(t *tes
 	}
 }
 
+func TestUpdateAgent_ExpiresAtAlone_MovesAndPublishes(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	a := e.createAgent(t, http.StatusCreated, c, botBody).Agent
+	exp := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
+	body := `{"expires_at":"` + exp.Format(time.RFC3339) + `"}`
+
+	var got api.Agent
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "PATCH", agentPath(a), c.Token, "", body)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != 2 || got.ExpiresAt == nil || !got.ExpiresAt.Equal(exp) || got.PerTxnLimitMinor != 2000 {
+		t.Fatalf("after moving expiry = %+v, want version 2, the new expiry and the other rules unchanged", got)
+	}
+	e.mustDo(t, http.StatusOK, "PATCH", agentPath(a), c.Token, "", body)
+	updated := e.eventsOfType(t, "agent.updated")
+	var ev eventsv1.AgentUpdated
+	updated[0].payload(t, &ev)
+	if len(updated) != 1 || ev.Agent.ExpiresAt.AsTime().Unix() != exp.Unix() {
+		t.Fatalf("%d agent.updated events, want one that carries the new expiry; a repeat of the same value writes none", len(updated))
+	}
+}
+
 func TestUpdateAgent_NoChange_WritesNoEventAndKeepsTheVersion(t *testing.T) {
 	e := newEnv(t)
 	c := e.funded(t, "alice", 10000)
@@ -604,6 +627,28 @@ func TestCloseAgents_StuckAgentsDoNotStarveLaterOnes(t *testing.T) {
 	}
 	if got := e.getAgent(t, c, ready); got.Status != api.AgentStatusClosed {
 		t.Fatalf("ready agent is %s, want closed", got.Status)
+	}
+}
+
+// A ledger that cannot be read must leave every agent closing: no return posted, no error that aborts the pass.
+func TestCloseAgents_LedgerDown_StaysClosing(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	first := e.createAgent(t, http.StatusCreated, c, botBody).Agent
+	second := e.createAgent(t, http.StatusCreated, c, `{"name":"Bot","external_ref":"bot-2"}`).Agent
+	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(first), c.Token, "", "")
+	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(second), c.Token, "", "")
+
+	e.ledger.FailReads(codes.Unavailable)
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 0 || e.ledger.PostCount("agent_return") != 0 {
+		t.Fatalf("CloseAgents with the ledger down = %d, %v, %d returns; want 0, no error and none", n, err, e.ledger.PostCount("agent_return"))
+	}
+	if e.count(t, "agents where status = 'closing'") != 2 { // the API read needs the ledger too
+		t.Fatal("want both agents still closing")
+	}
+	e.ledger.FailReads(codes.OK)
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 2 {
+		t.Fatalf("CloseAgents after the ledger came back = %d, %v, want 2", n, err)
 	}
 }
 

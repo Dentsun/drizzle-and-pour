@@ -23,6 +23,9 @@ func TestIssueCard_ReturnsTheNumberOnceWithDefaults(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
 	card := e.issueCard(t, c, "card-1")
+	if _, _, header, err := e.doHeader("POST", cardsPath(c), c.Token, "card-2", ""); err != nil || header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q (err %v), want no-store on a reply that carries a card number", header.Get("Cache-Control"), err)
+	}
 	if card.Number == nil || !pan.Valid(*card.Number) || !strings.HasPrefix(*card.Number, pan.Prefix) {
 		t.Fatalf("number = %v, want a 16-digit Luhn-valid number with prefix %s", card.Number, pan.Prefix)
 	}

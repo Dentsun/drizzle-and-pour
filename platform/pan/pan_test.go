@@ -56,4 +56,9 @@ func TestLast4(t *testing.T) {
 	if got := pan.Last4("4111111111111234"); got != "1234" {
 		t.Fatalf("Last4 = %q", got)
 	}
+	for in, want := range map[string]string{"": "", "12": "12", "1234": "1234"} {
+		if got := pan.Last4(in); got != want {
+			t.Errorf("Last4(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

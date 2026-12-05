@@ -88,10 +88,18 @@ func (s *Server) Handler(ready func(context.Context) error) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	r.Group(func(v1 chi.Router) {
-		v1.Use(limitBody, trace, s.guard)
+		v1.Use(limitBody, noStore, s.guard, trace)
 		api.HandlerWithOptions(s, api.ChiServerOptions{BaseRouter: v1, ErrorHandlerFunc: badParameter})
 	})
 	return r
+}
+
+// noStore keeps browsers and proxies from caching a reply: some carry a full card number (ADR 0042).
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func limitBody(next http.Handler) http.Handler {
@@ -102,7 +110,8 @@ func limitBody(next http.Handler) http.Handler {
 }
 
 // trace starts the request's span from an incoming traceparent header (or a new trace), so the outbox rows a handler
-// writes carry the trace it ran in (ADR 0031).
+// writes carry the trace it ran in (ADR 0031). It runs after the guard, so only a caller with a valid token can choose
+// the trace; the two public routes pass the guard and do join an incoming trace.
 func trace(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := platformotel.ContextWithTraceparent(r.Context(), r.Header.Get("traceparent"))

@@ -37,7 +37,7 @@ func (s *Server) newCard(ctx context.Context, q *db.Queries, accountID uuid.UUID
 		}
 		card, err := q.InsertCard(ctx, db.InsertCardParams{
 			AccountID: accountID, AgentID: agentID, PanHmac: pan.Hash(s.panKey, number), Last4: pan.Last4(number),
-			Expiry: s.clock.Now().AddDate(cardExpiryYears, 0, 0).Format(expiryLayout),
+			Expiry: cardExpiry(s.clock.Now()),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue

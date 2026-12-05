@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -25,6 +26,11 @@ const (
 )
 
 var mccPattern = regexp.MustCompile(`^[0-9]{4}$`)
+
+// cardExpiry is the issue month plus cardExpiryYears, as YYMM. Built from the month, not AddDate, which rolls 29 Feb to March.
+func cardExpiry(issued time.Time) string {
+	return time.Date(issued.Year()+cardExpiryYears, issued.Month(), 1, 0, 0, 0, 0, time.UTC).Format(expiryLayout)
+}
 
 func validLimit(n int64) bool { return n >= 1 && n <= maxMinor }
 
@@ -77,5 +83,5 @@ func sortedUnique(in []string) []string {
 
 func validAgentName(name string) bool {
 	n := utf8.RuneCountInString(name)
-	return n >= 1 && n <= maxAgentNameRunes && strings.IndexFunc(name, unicode.IsControl) < 0
+	return n >= 1 && n <= maxAgentNameRunes && strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
 }

@@ -57,7 +57,12 @@ func Hash(key []byte, pan string) []byte {
 }
 
 // Last4 is the last four digits, the only part of a number that is stored or shown after issue.
-func Last4(pan string) string { return pan[len(pan)-4:] }
+func Last4(pan string) string {
+	if len(pan) < 4 {
+		return pan
+	}
+	return pan[len(pan)-4:]
+}
 
 // luhnCheckDigit returns the digit that makes partial plus that digit pass the Luhn check.
 func luhnCheckDigit(partial string) int {

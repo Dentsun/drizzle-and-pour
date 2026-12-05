@@ -34,6 +34,12 @@ curl -s -X POST localhost:8090/v1/accounts/<account_id>/cards -H 'Authorization:
 curl -s -X POST localhost:8090/v1/accounts/<account_id>/agents -H 'Authorization: Bearer <access_token>' -d '{"name":"Shopper","external_ref":"shopper-1","opening_allocation_minor":4000}'
 ```
 
+To read the events on the topics after issuing a card (`make connectors` first; the container is named after the repository directory, `docker ps` shows it), use `drizzle.card.v1`, `drizzle.agent.v1` or `drizzle.account.v1`. The value is binary protobuf; the key and the `type` header read as text:
+
+```sh
+docker exec -e KAFKA_HEAP_OPTS=-Xmx128m drizzle-and-pour-kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic drizzle.card.v1 --from-beginning --property print.key=true --property print.headers=true
+```
+
 ## Behaviour
 
 - **The token decides the customer.** Every `/v1` route except sign-up and login needs a 15-minute HS256 token, checked before any parameter is read. Every lookup is scoped to the token's customer, so another customer's account, card or agent answers the same 404 as an unknown one (ADR 0039). Tests: `TestJWT_RejectsNonHS256`, `TestJWT_Expires15Minutes`, `TestGuard_DeniesEveryV1RouteExceptSignUpAndLogin`, `TestAccountRead_OtherCustomerForbidden`, `TestAgent_OtherCustomersAgentIsNotFound`.

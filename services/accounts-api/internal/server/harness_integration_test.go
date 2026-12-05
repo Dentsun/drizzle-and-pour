@@ -56,9 +56,14 @@ func newEnvWithPool(t *testing.T, conns int32) *env {
 
 // do sends one request and returns the status and body. bearer and key are omitted when empty.
 func (e *env) do(method, path, bearer, key, body string) (int, string, error) {
+	status, reply, _, err := e.doHeader(method, path, bearer, key, body)
+	return status, reply, err
+}
+
+func (e *env) doHeader(method, path, bearer, key, body string) (int, string, http.Header, error) {
 	req, err := http.NewRequest(method, e.url+path, strings.NewReader(body))
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -68,11 +73,11 @@ func (e *env) do(method, path, bearer, key, body string) (int, string, error) {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(b), err
+	return resp.StatusCode, string(b), resp.Header, err
 }
 
 func credentials(email, password string) string {

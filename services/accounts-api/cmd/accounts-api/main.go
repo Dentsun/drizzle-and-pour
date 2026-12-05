@@ -82,7 +82,17 @@ func run(ctx context.Context) error {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 	}
-	go srv.RunClosing(ctx, closingInterval)
+	closingCtx, stopClosing := context.WithCancel(ctx)
+	closingDone := make(chan struct{})
+	go func() {
+		defer close(closingDone)
+		srv.RunClosing(closingCtx, closingInterval)
+	}()
+	// Waited for before the deferred pool and ledger closes run: a pass may sit between a ledger posting and its commit.
+	defer func() {
+		stopClosing()
+		<-closingDone
+	}()
 	go func() {
 		<-ctx.Done()
 		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)

@@ -1,14 +1,19 @@
 package server
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	platformotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
 )
 
@@ -76,5 +81,45 @@ func TestTrace_JoinsAnIncomingTraceAndStartsOneOtherwise(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/x", nil))
 	if len(seen) != 55 || strings.HasPrefix(seen, "00-4bf92f35") {
 		t.Fatalf("traceparent = %q, want a new valid trace", seen)
+	}
+}
+
+// An unauthenticated caller must not start spans or choose the trace the outbox rows of a later call carry.
+func TestHandler_DoesNotTraceUnauthenticatedRequests(t *testing.T) {
+	prev := otel.GetTracerProvider()
+	rec := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+	s, err := New(nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), clock.System())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/v1/cards/"+uuid.NewString(), nil)
+	req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	resp := httptest.NewRecorder()
+	s.Handler(nil).ServeHTTP(resp, req)
+	if resp.Code != http.StatusUnauthorized || len(rec.Started()) != 0 {
+		t.Fatalf("status %d with %d spans started, want 401 and none", resp.Code, len(rec.Started()))
+	}
+}
+
+func TestV1Responses_AreNotCacheable(t *testing.T) {
+	h := noStore(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }))
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, httptest.NewRequest("POST", "/v1/x", nil))
+	if got := resp.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+}
+
+func TestCardExpiry_IsTheIssueMonthThreeYearsOn(t *testing.T) {
+	for issued, want := range map[time.Time]string{
+		time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC): "2912",
+		time.Date(2028, 2, 29, 0, 0, 0, 0, time.UTC): "3102", // AddDate would roll to March
+		time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC): "2901",
+	} {
+		if got := cardExpiry(issued); got != want {
+			t.Errorf("cardExpiry(%s) = %s, want %s", issued.Format(time.DateOnly), got, want)
+		}
 	}
 }
