@@ -524,25 +524,86 @@ func TestCloseAgents_WaitsForHoldsThenReturnsTheBalance(t *testing.T) {
 	}
 }
 
+// The first pass is held inside the ledger with the agent's row locked; the others must skip the row, not wait for it
+// and not repeat its work.
 func TestCloseAgents_Concurrent_ReturnsOnceAndPublishesOnce(t *testing.T) {
 	e := newEnvWithPool(t, 4)
 	c := e.funded(t, "alice", 10000)
 	a := e.createAgent(t, http.StatusCreated, c, botBody).Agent
 	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if _, err := e.srv.CloseAgents(t.Context()); err != nil {
-				t.Error(err)
-			}
-		}()
+	entered, release := e.ledger.GateListHolds()
+	first := make(chan int)
+	go func() {
+		n, err := e.srv.CloseAgents(t.Context())
+		if err != nil {
+			t.Error(err)
+		}
+		first <- n
+	}()
+	<-entered
+	for range 3 {
+		if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 0 {
+			t.Fatalf("a pass beside the held one = %d, %v, want 0 and no error", n, err)
+		}
 	}
-	wg.Wait()
+	if e.ledger.PostCount("agent_return") != 0 || len(e.eventsOfType(t, "agent.updated")) != 1 {
+		t.Fatalf("%d returns, %d agent.updated while the first pass was held; want none and 1 (closing)",
+			e.ledger.PostCount("agent_return"), len(e.eventsOfType(t, "agent.updated")))
+	}
+	release()
+	if n := <-first; n != 1 {
+		t.Fatalf("the held pass closed %d agents, want 1", n)
+	}
 	if e.ledger.PostCount("agent_return") != 1 || len(e.eventsOfType(t, "agent.updated")) != 2 || e.ledger.PostedBalance(t, c.Code) != 10000 {
 		t.Fatalf("%d returns, %d agent.updated, main %d; want 1, 2 (closing and closed), 10000",
 			e.ledger.PostCount("agent_return"), len(e.eventsOfType(t, "agent.updated")), e.ledger.PostedBalance(t, c.Code))
+	}
+}
+
+// The ledger replays a repeated key whatever the body says, so a return whose accounts-side commit failed must not
+// make a later, different balance replay the old posting.
+func TestCloseAgents_CreditAfterAFailedPass_IsReturnedToo(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	a := e.createAgent(t, http.StatusCreated, c, botBody).Agent
+	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
+	if _, err := e.db.Owner.Exec(t.Context(), "revoke update (status) on agents from accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 0 || e.ledger.PostCount("agent_return") != 1 {
+		t.Fatalf("failed pass = %d, %v, %d returns; want 0 closed after the return posted", n, err, e.ledger.PostCount("agent_return"))
+	}
+	if _, err := e.db.Owner.Exec(t.Context(), "grant update (status) on agents to accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	e.ledger.Fund(t, subCode(c, a), 30) // a refund clearing lands before the next pass
+
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 1 {
+		t.Fatalf("CloseAgents = %d, %v, want 1", n, err)
+	}
+	if got := e.getAgent(t, c, a); got.Status != api.AgentStatusClosed || got.Balance.PostedMinor != 0 || e.ledger.PostedBalance(t, c.Code) != 10030 {
+		t.Fatalf("agent %s, sub %d, main %d; want closed, 0 and 10030", got.Status, got.Balance.PostedMinor, e.ledger.PostedBalance(t, c.Code))
+	}
+}
+
+// Agents that cannot close yet must not crowd out the ones behind them.
+func TestCloseAgents_StuckAgentsDoNotStarveLaterOnes(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	const stuck = 101 // one more than a page
+	for i := range stuck {
+		a := e.createAgent(t, http.StatusCreated, c, fmt.Sprintf(`{"name":"Bot","external_ref":"stuck-%d"}`, i)).Agent
+		e.ledger.Hold(t, subCode(c, a), fmt.Sprintf("L%d", i), 1)
+		e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
+	}
+	ready := e.createAgent(t, http.StatusCreated, c, `{"name":"Bot","external_ref":"ready"}`).Agent
+	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(ready), c.Token, "", "")
+
+	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 1 {
+		t.Fatalf("CloseAgents = %d, %v, want 1: the ready agent sits behind %d stuck ones", n, err, stuck)
+	}
+	if got := e.getAgent(t, c, ready); got.Status != api.AgentStatusClosed {
+		t.Fatalf("ready agent is %s, want closed", got.Status)
 	}
 }
 
@@ -562,6 +623,29 @@ func TestCloseAgents_NegativeBalance_StaysClosing(t *testing.T) {
 	if n, err := e.srv.CloseAgents(t.Context()); err != nil || n != 1 {
 		t.Fatalf("CloseAgents after the top-up = %d, %v, want 1", n, err)
 	}
+}
+
+// A repeat of a create is a recovery path, so the expiry that was in the future when the agent was first accepted must
+// not turn it into a 400 once the clock has passed it.
+func TestCreateAgent_RepeatAfterExpiry_FinishesThePendingAgent(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	body := `{"name":"Shopper","external_ref":"bot-1","expires_at":"2026-12-05T12:05:00Z","opening_allocation_minor":4000}`
+	if _, err := e.db.Owner.Exec(t.Context(), "revoke update (status) on agents from accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	e.mustDo(t, http.StatusInternalServerError, "POST", agentsPath(c), c.Token, "", body)
+	if _, err := e.db.Owner.Exec(t.Context(), "grant update (status) on agents to accounts_app"); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Advance(10 * time.Minute)
+
+	got := e.createAgent(t, http.StatusCreated, c, body)
+	if got.Agent.Status != api.AgentStatusActive || got.Agent.Allocation.Status != api.Allocated || e.ledger.PostCount("agent_allocate") != 1 {
+		t.Fatalf("retry = %+v, %d allocations, want the pending agent finished with one allocation", got.Agent, e.ledger.PostCount("agent_allocate"))
+	}
+	e.mustDo(t, http.StatusOK, "POST", agentsPath(c), c.Token, "", body)
+	e.mustDo(t, http.StatusBadRequest, "POST", agentsPath(c), c.Token, "", strings.Replace(body, "bot-1", "bot-2", 1)) // a new agent still needs a future expiry
 }
 
 // A create that fails after the ledger allocation leaves a pending row with no ledger account recorded, so closing it

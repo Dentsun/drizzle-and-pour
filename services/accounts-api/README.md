@@ -8,7 +8,7 @@ The public REST API and the bank webhook. Owns customers, accounts, cards and ag
 
 ## Interfaces
 
-- **Serves:** REST (OpenAPI 3.0.3 in `api/openapi.yaml`, generated into `internal/api/` by `make gen`). Built so far: `POST /v1/customers`, `POST /v1/sessions`, `GET /v1/accounts/{id}`, `GET /v1/accounts/{id}/transactions`, `POST /v1/accounts/{id}/cards`, `GET` and `PATCH /v1/cards/{id}`, `POST /v1/accounts/{id}/agents`, `GET`, `PATCH` and `DELETE /v1/agents/{id}`, plus `/healthz` and `/readyz`. Still to come: deposit address, account mode (`PATCH /v1/accounts/{id}`), `POST /v1/webhooks/bank`, and with task 2.11 agent allocation, return, card replacement, agent lists and transactions, API clients and client tokens.
+- **Serves:** REST (OpenAPI 3.0.3 in `api/openapi.yaml`, generated into `internal/api/` by `make gen`). Built so far: `POST /v1/customers`, `POST /v1/sessions`, `GET /v1/accounts/{id}`, `GET /v1/accounts/{id}/transactions`, `POST /v1/accounts/{id}/cards`, `GET` and `PATCH /v1/cards/{id}`, `POST /v1/accounts/{id}/agents`, `GET`, `PATCH` and `DELETE /v1/agents/{id}`, plus `/healthz` and `/readyz`. Still to come: deposit address, account mode (`PATCH /v1/accounts/{id}`), `POST /v1/webhooks/bank`, and in a later task agent allocation, return, card replacement, agent lists and transactions, API clients and client tokens.
 - **Calls:** `ledger` (create account, balances, lists, agent allocations and returns), `treasury.GetDepositAddress` (later).
 - **Publishes** (outbox, one Debezium connector, `deploy/compose/debezium/outbox-accounts.json`):
 
@@ -54,7 +54,7 @@ curl -s -X POST localhost:8090/v1/accounts/<account_id>/agents -H 'Authorization
 ## Failure modes
 
 - Card number leak: the full number appears only in the issue reply and is stored as a keyed hash; the HMAC key is shared with `card-auth` and `pour`.
-- A lost reply after a commit: the card number (or an agent's) cannot be read again; issue another card, or replace the agent's card once task 2.11 adds the route.
+- A lost reply after a commit: the card number (or an agent's) cannot be read again; issue another card, or replace the agent's card once a later task adds the route.
 - Repeated or forged bank webhook: HMAC-verified and deduplicated on `bank_transfer_id` (later).
 - Cross-customer access: every request is scoped to the JWT's customer.
 - Ledger down: sign-up, account reads and agent creation answer 503 `ledger_unavailable`; a failed sign-up leaves no local rows and a failed agent create leaves only its pending row.

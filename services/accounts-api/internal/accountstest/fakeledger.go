@@ -37,6 +37,8 @@ type FakeLedger struct {
 	blockCreate bool
 	// gate holds the next CreateAccount until the test releases it; one call only.
 	gate *createGate
+	// holdsGate holds the next ListHolds call until the test releases it; one call only.
+	holdsGate *createGate
 	// failNextPost is the code the next PostTransaction answers with, once, before posting anything.
 	failNextPost codes.Code
 	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
@@ -89,6 +91,16 @@ func (f *FakeLedger) GateCreateAccount() (entered <-chan struct{}, release func(
 	defer f.mu.Unlock()
 	f.gate = g
 	return g.entered, func(c codes.Code) { g.release <- c }
+}
+
+// GateListHolds holds the next ListHolds call. entered closes when that call is inside the ledger; release lets it go.
+// Later calls are not held.
+func (f *FakeLedger) GateListHolds() (entered <-chan struct{}, release func()) {
+	g := &createGate{entered: make(chan struct{}), release: make(chan codes.Code, 1)}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdsGate = g
+	return g.entered, func() { g.release <- codes.OK }
 }
 
 // FailNextPost makes the next PostTransaction answer with code and post nothing.
@@ -294,6 +306,14 @@ func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTrans
 func (f *FakeLedger) ListHolds(_ context.Context, req *ledgerv1.ListHoldsRequest) (*ledgerv1.ListHoldsResponse, error) {
 	if err := f.readFailure(); err != nil {
 		return nil, err
+	}
+	f.mu.Lock()
+	gate := f.holdsGate
+	f.holdsGate = nil
+	f.mu.Unlock()
+	if gate != nil {
+		close(gate.entered)
+		<-gate.release
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

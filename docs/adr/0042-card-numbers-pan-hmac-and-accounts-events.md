@@ -32,6 +32,7 @@ Decided for M2 task 2.4, on Denton's delegation of dependency and design picks. 
 - **Hex or base64 for the stored and published HMAC:** easier to read, but every consumer would have to agree on a text form and compare strings. Rejected for raw bytes, which both Go and Postgres compare directly.
 - **Prefix the idempotency key with the customer instead of a scope column:** no migration of the primary key, but a crafted sign-up key could equal a scoped key. Rejected.
 - **Defaults set in `policy` on `card.created`:** the event would carry no limits, and `PATCH` changes would need a second event shape. Rejected; the event carries the limits.
+- **An `Idempotency-Key` on `PATCH /v1/cards/{id}`:** the rule is that every mutating endpoint takes one, but a patch is naturally idempotent (a patch that changes nothing writes no event) and a key would cost a stored reply per call. Rejected, with a known trade-off: a late retry of patch A that arrives after patch B applies A again and reverts B.
 - **Card events for agent cards as well:** two spenders for one number. Rejected (ADR 0031).
 
 ## Consequences

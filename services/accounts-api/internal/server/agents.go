@@ -114,9 +114,6 @@ func (s *Server) parseAgentSpec(req api.AgentRequest) (agentSpec, string) {
 	}
 	if req.ExpiresAt != nil {
 		exp := req.ExpiresAt.UTC()
-		if !exp.After(s.clock.Now()) {
-			return spec, "expires_at must be in the future"
-		}
 		spec.ExpiresAt = &exp
 	}
 	if req.OpeningAllocationMinor != nil {
@@ -162,6 +159,18 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.Acco
 
 	ctx := r.Context()
 	q := db.New(s.pool)
+	// Only a new agent needs a future expiry: a repeat of a create that has since expired must still reach finishAgent.
+	if spec.ExpiresAt != nil && !spec.ExpiresAt.After(s.clock.Now()) {
+		_, err := q.GetAgentByRef(ctx, db.GetAgentByRefParams{AccountID: account.ID, ExternalRef: spec.ExternalRef})
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "expires_at must be in the future")
+			return
+		}
+		if err != nil {
+			internalFailure("claim agent", err).write(w)
+			return
+		}
+	}
 	agentID, err := q.InsertAgent(ctx, db.InsertAgentParams{
 		AccountID: account.ID, Name: spec.Name, ExternalRef: spec.ExternalRef, PerTxnLimitMinor: spec.PerTxnLimitMinor, DailyLimitMinor: spec.DailyLimitMinor,
 		BlockedMccs: spec.BlockedMccs, AllowedMerchants: spec.AllowedMerchants, ExpiresAt: spec.ExpiresAt,
@@ -336,10 +345,7 @@ func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, id api.Agen
 		if a.Status != "active" && a.Status != "frozen" {
 			return db.UpdateAgentParams{}, &refusal{http.StatusConflict, "invalid_state", "the agent is " + a.Status}
 		}
-		next := db.UpdateAgentParams{
-			ID: a.ID, Status: a.Status, PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
-			BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt,
-		}
+		next := currentParams(a)
 		if body.Status != nil {
 			next.Status = string(*body.Status)
 		}
@@ -371,15 +377,20 @@ func (s *Server) CloseAgent(w http.ResponseWriter, r *http.Request, id api.Agent
 		if a.Status == "pending" {
 			return db.UpdateAgentParams{}, &refusal{http.StatusConflict, "invalid_state", "the agent is still being created: repeat the create request, then close it"}
 		}
-		next := db.UpdateAgentParams{
-			ID: a.ID, Status: a.Status, PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
-			BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt,
-		}
+		next := currentParams(a)
 		if a.Status != "closing" && a.Status != "closed" {
 			next.Status = "closing"
 		}
 		return next, nil
 	}, http.StatusAccepted)
+}
+
+// currentParams is the row as it stands, for decide functions to change.
+func currentParams(a db.Agent) db.UpdateAgentParams {
+	return db.UpdateAgentParams{
+		ID: a.ID, Status: a.Status, PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
+		BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt,
+	}
 }
 
 // changeAgent locks the token's customer's agent, applies decide, and writes the new row with agent.updated in one

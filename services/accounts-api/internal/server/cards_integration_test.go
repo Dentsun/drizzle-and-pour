@@ -202,15 +202,15 @@ func TestEvent_WrittenInSameTransaction(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
 	card := e.issueCard(t, c, "card-1")
-	// One snapshot sees the card, the event and the stored reply together.
+	// Equal xmin means the same writing transaction.
 	var n int
 	err := e.db.Owner.QueryRow(t.Context(), `
 		select count(*) from cards c
 		  join outbox o on o.event_type = 'card.created' and o.aggregate_id = c.id::text
 		  join idempotency_keys k on k.key = 'card-1' and k.reply is not null
-		 where c.id = $1`, card.Id).Scan(&n)
+		 where c.id = $1 and c.xmin = o.xmin and o.xmin = k.xmin`, card.Id).Scan(&n)
 	if err != nil || n != 1 {
-		t.Fatalf("card, event and stored reply = %d (%v), want one of each together", n, err)
+		t.Fatalf("card, event and stored reply in one transaction = %d (%v), want 1", n, err)
 	}
 }
 

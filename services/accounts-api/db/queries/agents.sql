@@ -44,7 +44,8 @@ update agents
 returning *;
 
 -- name: ListClosingAgentIDs :many
-select id from agents where status = 'closing' order by id limit @max;
+-- Keyset pages, so a pass can walk every closing agent however many are stuck.
+select id from agents where status = 'closing' and id > @after order by id limit @max;
 
 -- name: LockClosingAgent :one
 -- Skips an agent another replica is closing.

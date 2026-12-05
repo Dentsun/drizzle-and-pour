@@ -185,11 +185,17 @@ func (q *Queries) InsertAgent(ctx context.Context, arg InsertAgentParams) (uuid.
 }
 
 const listClosingAgentIDs = `-- name: ListClosingAgentIDs :many
-select id from agents where status = 'closing' order by id limit $1
+select id from agents where status = 'closing' and id > $1 order by id limit $2
 `
 
-func (q *Queries) ListClosingAgentIDs(ctx context.Context, max int32) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listClosingAgentIDs, max)
+type ListClosingAgentIDsParams struct {
+	After uuid.UUID
+	Max   int32
+}
+
+// Keyset pages, so a pass can walk every closing agent however many are stuck.
+func (q *Queries) ListClosingAgentIDs(ctx context.Context, arg ListClosingAgentIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listClosingAgentIDs, arg.After, arg.Max)
 	if err != nil {
 		return nil, err
 	}
