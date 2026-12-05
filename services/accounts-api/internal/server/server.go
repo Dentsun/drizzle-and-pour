@@ -14,10 +14,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	platformotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
 )
@@ -33,6 +36,7 @@ const (
 // Ledger is the part of the ledger's gRPC client accounts-api calls.
 type Ledger interface {
 	CreateAccount(ctx context.Context, in *ledgerv1.CreateAccountRequest, opts ...grpc.CallOption) (*ledgerv1.CreateAccountResponse, error)
+	PostTransaction(ctx context.Context, in *ledgerv1.PostTransactionRequest, opts ...grpc.CallOption) (*ledgerv1.PostTransactionResponse, error)
 	GetBalance(ctx context.Context, in *ledgerv1.GetBalanceRequest, opts ...grpc.CallOption) (*ledgerv1.GetBalanceResponse, error)
 	ListTransactions(ctx context.Context, in *ledgerv1.ListTransactionsRequest, opts ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error)
 	ListHolds(ctx context.Context, in *ledgerv1.ListHoldsRequest, opts ...grpc.CallOption) (*ledgerv1.ListHoldsResponse, error)
@@ -44,14 +48,17 @@ type Server struct {
 	ledger Ledger
 	tokens *auth.Tokens
 	hasher *auth.Hasher
+	clock  clock.Clock
+	// panKey keys the HMAC that stores a card number (DRIZZLE_PAN_HMAC_KEY); card-auth and pour use the same bytes.
+	panKey []byte
 	// fingerprintKey keys the HMAC that fingerprints a sign-up body, which holds the password.
 	fingerprintKey []byte
 }
 
 var _ api.ServerInterface = (*Server)(nil)
 
-// New returns a Server. jwtKey must already be checked for length (config does).
-func New(pool *pgxpool.Pool, ledger Ledger, jwtKey []byte, clk clock.Clock) (*Server, error) {
+// New returns a Server. jwtKey and panKey must already be checked for length (config does).
+func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey []byte, clk clock.Clock) (*Server, error) {
 	hasher, err := auth.NewHasher()
 	if err != nil {
 		return nil, err
@@ -59,7 +66,7 @@ func New(pool *pgxpool.Pool, ledger Ledger, jwtKey []byte, clk clock.Clock) (*Se
 	// A separate key, so the signing key never keys anything else.
 	mac := hmac.New(sha256.New, jwtKey)
 	mac.Write([]byte("accounts-api idempotency fingerprint"))
-	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, fingerprintKey: mac.Sum(nil)}, nil
+	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil)}, nil
 }
 
 // Handler returns the router: /healthz and /readyz are open; every /v1 route runs the auth guard before the generated
@@ -81,7 +88,7 @@ func (s *Server) Handler(ready func(context.Context) error) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	r.Group(func(v1 chi.Router) {
-		v1.Use(limitBody, s.guard)
+		v1.Use(limitBody, trace, s.guard)
 		api.HandlerWithOptions(s, api.ChiServerOptions{BaseRouter: v1, ErrorHandlerFunc: badParameter})
 	})
 	return r
@@ -91,6 +98,17 @@ func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		next.ServeHTTP(w, r)
+	})
+}
+
+// trace starts the request's span from an incoming traceparent header (or a new trace), so the outbox rows a handler
+// writes carry the trace it ran in (ADR 0031).
+func trace(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := platformotel.ContextWithTraceparent(r.Context(), r.Header.Get("traceparent"))
+		ctx, span := otel.Tracer("accounts-api").Start(ctx, r.Method+" "+chi.RouteContext(r.Context()).RoutePattern(), oteltrace.WithSpanKind(oteltrace.SpanKindServer))
+		defer span.End()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

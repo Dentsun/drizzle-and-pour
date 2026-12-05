@@ -20,6 +20,41 @@ type Account struct {
 	CreatedAt       time.Time
 }
 
+type Agent struct {
+	ID                      uuid.UUID
+	AccountID               uuid.UUID
+	Name                    string
+	ExternalRef             string
+	LedgerAccountID         *uuid.UUID
+	Status                  string
+	PerTxnLimitMinor        int64
+	DailyLimitMinor         int64
+	BlockedMccs             []string
+	AllowedMerchants        []string
+	ExpiresAt               *time.Time
+	Version                 int64
+	CreateFingerprint       []byte
+	OpeningAllocationMinor  int64
+	OpeningAllocationStatus string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+}
+
+type Card struct {
+	ID               uuid.UUID
+	AccountID        uuid.UUID
+	AgentID          *uuid.UUID
+	PanHmac          []byte
+	Last4            string
+	Expiry           string
+	Status           string
+	PerTxnLimitMinor int64
+	DailyLimitMinor  int64
+	BlockedMccs      []string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 type Customer struct {
 	ID           uuid.UUID
 	Email        string
@@ -33,4 +68,15 @@ type IdempotencyKey struct {
 	StatusCode  *int16
 	Reply       []byte
 	CreatedAt   time.Time
+	Scope       string
+}
+
+type Outbox struct {
+	ID            uuid.UUID
+	AggregateType string
+	AggregateID   string
+	EventType     string
+	Payload       []byte
+	Traceparent   *string
+	CreatedAt     time.Time
 }

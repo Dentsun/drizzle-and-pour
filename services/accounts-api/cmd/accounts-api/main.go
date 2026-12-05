@@ -19,12 +19,17 @@ import (
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/server"
 )
 
-const shutdownGrace = 10 * time.Second
+const (
+	shutdownGrace = 10 * time.Second
+	// closingInterval is how often the job that finishes closing agents runs (ADR 0043).
+	closingInterval = time.Minute
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -40,6 +45,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	shutdownTelemetry, err := otel.Setup(ctx, "accounts-api")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		_ = shutdownTelemetry(flush)
+	}()
 	pool, err := pg.NewPool(ctx, cfg.PG)
 	if err != nil {
 		return err
@@ -54,7 +68,7 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = conn.Close() }()
 
-	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, clock.System())
+	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, cfg.PANKey, clock.System())
 	if err != nil {
 		return err
 	}
@@ -68,6 +82,7 @@ func run(ctx context.Context) error {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 	}
+	go srv.RunClosing(ctx, closingInterval)
 	go func() {
 		<-ctx.Done()
 		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)

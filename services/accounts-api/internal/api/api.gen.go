@@ -49,19 +49,124 @@ func (e AccountMode) Valid() bool {
 
 // Defines values for AccountStatus.
 const (
-	Active AccountStatus = "active"
-	Closed AccountStatus = "closed"
-	Frozen AccountStatus = "frozen"
+	AccountStatusActive AccountStatus = "active"
+	AccountStatusClosed AccountStatus = "closed"
+	AccountStatusFrozen AccountStatus = "frozen"
 )
 
 // Valid indicates whether the value is a known member of the AccountStatus enum.
 func (e AccountStatus) Valid() bool {
 	switch e {
-	case Active:
+	case AccountStatusActive:
 		return true
-	case Closed:
+	case AccountStatusClosed:
 		return true
-	case Frozen:
+	case AccountStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentStatus.
+const (
+	AgentStatusActive  AgentStatus = "active"
+	AgentStatusClosed  AgentStatus = "closed"
+	AgentStatusClosing AgentStatus = "closing"
+	AgentStatusFrozen  AgentStatus = "frozen"
+	AgentStatusPending AgentStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the AgentStatus enum.
+func (e AgentStatus) Valid() bool {
+	switch e {
+	case AgentStatusActive:
+		return true
+	case AgentStatusClosed:
+		return true
+	case AgentStatusClosing:
+		return true
+	case AgentStatusFrozen:
+		return true
+	case AgentStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AgentPatchStatus.
+const (
+	AgentPatchStatusActive AgentPatchStatus = "active"
+	AgentPatchStatusFrozen AgentPatchStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the AgentPatchStatus enum.
+func (e AgentPatchStatus) Valid() bool {
+	switch e {
+	case AgentPatchStatusActive:
+		return true
+	case AgentPatchStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AllocationStatus.
+const (
+	Allocated AllocationStatus = "allocated"
+	None      AllocationStatus = "none"
+	Refused   AllocationStatus = "refused"
+)
+
+// Valid indicates whether the value is a known member of the AllocationStatus enum.
+func (e AllocationStatus) Valid() bool {
+	switch e {
+	case Allocated:
+		return true
+	case None:
+		return true
+	case Refused:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CardStatus.
+const (
+	CardStatusActive CardStatus = "active"
+	CardStatusClosed CardStatus = "closed"
+	CardStatusFrozen CardStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the CardStatus enum.
+func (e CardStatus) Valid() bool {
+	switch e {
+	case CardStatusActive:
+		return true
+	case CardStatusClosed:
+		return true
+	case CardStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CardPatchStatus.
+const (
+	CardPatchStatusActive CardPatchStatus = "active"
+	CardPatchStatusFrozen CardPatchStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the CardPatchStatus enum.
+func (e CardPatchStatus) Valid() bool {
+	switch e {
+	case CardPatchStatusActive:
+		return true
+	case CardPatchStatusFrozen:
 		return true
 	default:
 		return false
@@ -96,6 +201,126 @@ type ActivityPage struct {
 	NextCursor   *string       `json:"next_cursor,omitempty"`
 	Transactions []Transaction `json:"transactions"`
 }
+
+// Agent defines model for Agent.
+type Agent struct {
+	AccountId        openapi_types.UUID `json:"account_id"`
+	Allocation       Allocation         `json:"allocation"`
+	AllowedMerchants []string           `json:"allowed_merchants"`
+
+	// Balance The sub-account's balance. Present on GET only.
+	Balance          *Balance           `json:"balance,omitempty"`
+	BlockedMccs      []string           `json:"blocked_mccs"`
+	DailyLimitMinor  int64              `json:"daily_limit_minor"`
+	ExpiresAt        *time.Time         `json:"expires_at,omitempty"`
+	ExternalRef      string             `json:"external_ref"`
+	Id               openapi_types.UUID `json:"id"`
+	Name             string             `json:"name"`
+	PerTxnLimitMinor int64              `json:"per_txn_limit_minor"`
+	Status           AgentStatus        `json:"status"`
+	Version          int64              `json:"version"`
+}
+
+// AgentStatus defines model for Agent.Status.
+type AgentStatus string
+
+// AgentPatch defines model for AgentPatch.
+type AgentPatch struct {
+	AllowedMerchants *[]string         `json:"allowed_merchants,omitempty"`
+	BlockedMccs      *[]string         `json:"blocked_mccs,omitempty"`
+	DailyLimitMinor  *int64            `json:"daily_limit_minor,omitempty"`
+	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+	PerTxnLimitMinor *int64            `json:"per_txn_limit_minor,omitempty"`
+	Status           *AgentPatchStatus `json:"status,omitempty"`
+}
+
+// AgentPatchStatus defines model for AgentPatch.Status.
+type AgentPatchStatus string
+
+// AgentRequest defines model for AgentRequest.
+type AgentRequest struct {
+	// AllowedMerchants Merchant IDs the agent may pay, at most 15 characters each. Empty means any merchant.
+	AllowedMerchants *[]string `json:"allowed_merchants,omitempty"`
+	BlockedMccs      *[]string `json:"blocked_mccs,omitempty"`
+
+	// DailyLimitMinor 1 to 999999999999. Default 200000.
+	DailyLimitMinor *int64 `json:"daily_limit_minor,omitempty"`
+
+	// ExpiresAt Must be in the future. Absent means the agent does not expire.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+
+	// ExternalRef The integrator's own ID for the agent. Printable ASCII, 1 to 255 bytes; unique within the account.
+	ExternalRef string `json:"external_ref"`
+
+	// Name 1 to 100 characters.
+	Name string `json:"name"`
+
+	// OpeningAllocationMinor Moved from the main balance to the agent. 0 to 999999999999, default 0.
+	OpeningAllocationMinor *int64 `json:"opening_allocation_minor,omitempty"`
+
+	// PerTxnLimitMinor 1 to 999999999999. Default 50000.
+	PerTxnLimitMinor *int64 `json:"per_txn_limit_minor,omitempty"`
+}
+
+// AgentWithCard defines model for AgentWithCard.
+type AgentWithCard struct {
+	Agent Agent `json:"agent"`
+
+	// Card The agent's card. The number is present only when this request issued it.
+	Card *Card `json:"card,omitempty"`
+}
+
+// Allocation defines model for Allocation.
+type Allocation struct {
+	RequestedMinor int64            `json:"requested_minor"`
+	Status         AllocationStatus `json:"status"`
+}
+
+// AllocationStatus defines model for Allocation.Status.
+type AllocationStatus string
+
+// Balance defines model for Balance.
+type Balance struct {
+	AvailableMinor int64 `json:"available_minor"`
+	HeldMinor      int64 `json:"held_minor"`
+	PostedMinor    int64 `json:"posted_minor"`
+}
+
+// Card defines model for Card.
+type Card struct {
+	AccountId       openapi_types.UUID `json:"account_id"`
+	BlockedMccs     []string           `json:"blocked_mccs"`
+	DailyLimitMinor int64              `json:"daily_limit_minor"`
+
+	// Expiry YYMM.
+	Expiry string             `json:"expiry"`
+	Id     openapi_types.UUID `json:"id"`
+	Last4  string             `json:"last4"`
+
+	// Number The 16-digit number. Present only in the reply that issued the card.
+	Number           *string    `json:"number,omitempty"`
+	PerTxnLimitMinor int64      `json:"per_txn_limit_minor"`
+	Status           CardStatus `json:"status"`
+}
+
+// CardStatus defines model for Card.Status.
+type CardStatus string
+
+// CardPatch defines model for CardPatch.
+type CardPatch struct {
+	// BlockedMccs Four-digit merchant category codes, at most 100.
+	BlockedMccs *[]string `json:"blocked_mccs,omitempty"`
+
+	// DailyLimitMinor 1 to 999999999999.
+	DailyLimitMinor *int64 `json:"daily_limit_minor,omitempty"`
+
+	// PerTxnLimitMinor 1 to 999999999999.
+	PerTxnLimitMinor *int64           `json:"per_txn_limit_minor,omitempty"`
+	Status           *CardPatchStatus `json:"status,omitempty"`
+}
+
+// CardPatchStatus defines model for CardPatch.Status.
+type CardPatchStatus string
 
 // Credentials defines model for Credentials.
 type Credentials struct {
@@ -153,8 +378,20 @@ type Transaction struct {
 // AccountId defines model for AccountId.
 type AccountId = openapi_types.UUID
 
+// AgentId defines model for AgentId.
+type AgentId = openapi_types.UUID
+
+// CardId defines model for CardId.
+type CardId = openapi_types.UUID
+
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
+
+// IssueCardParams defines parameters for IssueCard.
+type IssueCardParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
 
 // ListAccountTransactionsParams defines parameters for ListAccountTransactions.
 type ListAccountTransactionsParams struct {
@@ -169,6 +406,15 @@ type CreateCustomerParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// CreateAgentJSONRequestBody defines body for CreateAgent for application/json ContentType.
+type CreateAgentJSONRequestBody = AgentRequest
+
+// UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
+type UpdateAgentJSONRequestBody = AgentPatch
+
+// UpdateCardJSONRequestBody defines body for UpdateCard for application/json ContentType.
+type UpdateCardJSONRequestBody = CardPatch
+
 // CreateCustomerJSONRequestBody defines body for CreateCustomer for application/json ContentType.
 type CreateCustomerJSONRequestBody = Credentials
 
@@ -180,9 +426,30 @@ type ServerInterface interface {
 	// GetAccount The account with its posted, held and available balance.
 	// (GET /v1/accounts/{id})
 	GetAccount(w http.ResponseWriter, r *http.Request, id AccountId)
+	// CreateAgent Create an agent with its sub-account, spender record and card.
+	// (POST /v1/accounts/{id}/agents)
+	CreateAgent(w http.ResponseWriter, r *http.Request, id AccountId)
+	// IssueCard Issue a card. The full number appears only in this reply.
+	// (POST /v1/accounts/{id}/cards)
+	IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams)
 	// ListAccountTransactions Active holds and posted transactions, newest first, with cursor paging.
 	// (GET /v1/accounts/{id}/transactions)
 	ListAccountTransactions(w http.ResponseWriter, r *http.Request, id AccountId, params ListAccountTransactionsParams)
+	// CloseAgent Start closing an agent.
+	// (DELETE /v1/agents/{id})
+	CloseAgent(w http.ResponseWriter, r *http.Request, id AgentId)
+	// GetAgent One agent with its rules, status and balance.
+	// (GET /v1/agents/{id})
+	GetAgent(w http.ResponseWriter, r *http.Request, id AgentId)
+	// UpdateAgent Change an agent's rules, or freeze or unfreeze it.
+	// (PATCH /v1/agents/{id})
+	UpdateAgent(w http.ResponseWriter, r *http.Request, id AgentId)
+	// GetCard A card with its last four digits, status and limits.
+	// (GET /v1/cards/{id})
+	GetCard(w http.ResponseWriter, r *http.Request, id CardId)
+	// UpdateCard Freeze, unfreeze, set limits or set blocked categories.
+	// (PATCH /v1/cards/{id})
+	UpdateCard(w http.ResponseWriter, r *http.Request, id CardId)
 	// CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 	// (POST /v1/customers)
 	CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams)
@@ -200,9 +467,51 @@ func (_ Unimplemented) GetAccount(w http.ResponseWriter, r *http.Request, id Acc
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// CreateAgent Create an agent with its sub-account, spender record and card.
+// (POST /v1/accounts/{id}/agents)
+func (_ Unimplemented) CreateAgent(w http.ResponseWriter, r *http.Request, id AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// IssueCard Issue a card. The full number appears only in this reply.
+// (POST /v1/accounts/{id}/cards)
+func (_ Unimplemented) IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // ListAccountTransactions Active holds and posted transactions, newest first, with cursor paging.
 // (GET /v1/accounts/{id}/transactions)
 func (_ Unimplemented) ListAccountTransactions(w http.ResponseWriter, r *http.Request, id AccountId, params ListAccountTransactionsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CloseAgent Start closing an agent.
+// (DELETE /v1/agents/{id})
+func (_ Unimplemented) CloseAgent(w http.ResponseWriter, r *http.Request, id AgentId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetAgent One agent with its rules, status and balance.
+// (GET /v1/agents/{id})
+func (_ Unimplemented) GetAgent(w http.ResponseWriter, r *http.Request, id AgentId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateAgent Change an agent's rules, or freeze or unfreeze it.
+// (PATCH /v1/agents/{id})
+func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id AgentId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetCard A card with its last four digits, status and limits.
+// (GET /v1/cards/{id})
+func (_ Unimplemented) GetCard(w http.ResponseWriter, r *http.Request, id CardId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// UpdateCard Freeze, unfreeze, set limits or set blocked categories.
+// (PATCH /v1/cards/{id})
+func (_ Unimplemented) UpdateCard(w http.ResponseWriter, r *http.Request, id CardId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -244,6 +553,86 @@ func (siw *ServerInterfaceWrapper) GetAccount(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAccount(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateAgent operation middleware
+func (siw *ServerInterfaceWrapper) CreateAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateAgent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// IssueCard operation middleware
+func (siw *ServerInterfaceWrapper) IssueCard(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params IssueCardParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.IssueCard(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -299,6 +688,136 @@ func (siw *ServerInterfaceWrapper) ListAccountTransactions(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAccountTransactions(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CloseAgent operation middleware
+func (siw *ServerInterfaceWrapper) CloseAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CloseAgent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetAgent operation middleware
+func (siw *ServerInterfaceWrapper) GetAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetAgent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateAgent operation middleware
+func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateAgent(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetCard operation middleware
+func (siw *ServerInterfaceWrapper) GetCard(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id CardId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetCard(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateCard operation middleware
+func (siw *ServerInterfaceWrapper) UpdateCard(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id CardId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateCard(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -492,6 +1011,27 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/accounts/{id}/transactions", wrapper.ListAccountTransactions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/accounts/{id}/cards", wrapper.IssueCard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/cards/{id}", wrapper.GetCard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/v1/cards/{id}", wrapper.UpdateCard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/accounts/{id}/agents", wrapper.CreateAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/v1/agents/{id}", wrapper.CloseAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}", wrapper.GetAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/v1/agents/{id}", wrapper.UpdateAgent)
 	})
 
 	return r

@@ -24,11 +24,15 @@ func TestMain(m *testing.M) { os.Exit(accountstest.Main(m)) }
 
 const testPassword = "correct horse battery"
 
+// testPANKey is the card number HMAC key the test server runs with.
+var testPANKey = bytes.Repeat([]byte("p"), 32)
+
 // env is one migrated database and a fake ledger behind the real handler on a real listener.
 type env struct {
 	db     *accountstest.DB
 	ledger *accountstest.FakeLedger
 	clock  *clock.Fake
+	srv    *server.Server
 	url    string
 }
 
@@ -41,13 +45,13 @@ func newEnvWithPool(t *testing.T, conns int32) *env {
 	db := accountstest.New(t)
 	fake, client := accountstest.StartFakeLedger(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
-	srv, err := server.New(db.AppPool(conns), client, bytes.Repeat([]byte("k"), 32), clk)
+	srv, err := server.New(db.AppPool(conns), client, bytes.Repeat([]byte("k"), 32), testPANKey, clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv.Handler(func(context.Context) error { return nil }))
 	t.Cleanup(ts.Close)
-	return &env{db: db, ledger: fake, clock: clk, url: ts.URL}
+	return &env{db: db, ledger: fake, clock: clk, srv: srv, url: ts.URL}
 }
 
 // do sends one request and returns the status and body. bearer and key are omitted when empty.

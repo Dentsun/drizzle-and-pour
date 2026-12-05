@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 )
 
@@ -29,12 +30,15 @@ type FakeLedger struct {
 	posted   map[string]int64 // by account ID
 	txs      []*ledgerv1.Transaction
 	holds    []*ledgerv1.Hold
+	byKey    map[string]*ledgerv1.Transaction // posted transactions by idempotency key
 	// failAfterCreate makes the next CreateAccount create the account and then answer Unavailable.
 	failAfterCreate bool
 	// blockCreate makes CreateAccount wait for the caller's deadline before doing anything.
 	blockCreate bool
 	// gate holds the next CreateAccount until the test releases it; one call only.
 	gate *createGate
+	// failNextPost is the code the next PostTransaction answers with, once, before posting anything.
+	failNextPost codes.Code
 	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
 	failReads codes.Code
 }
@@ -46,7 +50,7 @@ func StartFakeLedger(t *testing.T) (*FakeLedger, ledgerv1.LedgerServiceClient) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &FakeLedger{accounts: map[string]*ledgerv1.Account{}, posted: map[string]int64{}}
+	f := &FakeLedger{accounts: map[string]*ledgerv1.Account{}, posted: map[string]int64{}, byKey: map[string]*ledgerv1.Transaction{}}
 	srv := grpc.NewServer()
 	ledgerv1.RegisterLedgerServiceServer(srv, f)
 	go func() { _ = srv.Serve(lis) }()
@@ -85,6 +89,13 @@ func (f *FakeLedger) GateCreateAccount() (entered <-chan struct{}, release func(
 	defer f.mu.Unlock()
 	f.gate = g
 	return g.entered, func(c codes.Code) { g.release <- c }
+}
+
+// FailNextPost makes the next PostTransaction answer with code and post nothing.
+func (f *FakeLedger) FailNextPost(code codes.Code) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failNextPost = code
 }
 
 // FailReads makes the read RPCs answer with code.
@@ -146,6 +157,47 @@ func (f *FakeLedger) Hold(t *testing.T, code, lifecycle string, minor int64) *le
 	}
 	f.holds = append(f.holds, h)
 	return h
+}
+
+// EndHolds ends every active hold on the account with this code, as a capture or a reversal would.
+func (f *FakeLedger) EndHolds(t *testing.T, code string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	acct, ok := f.accounts[code]
+	if !ok {
+		t.Fatalf("end holds: no ledger account %s", code)
+	}
+	for _, h := range f.holds {
+		if h.AccountId == acct.Id && h.Status == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE {
+			h.Status, h.HeldMinor = ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 0
+		}
+	}
+}
+
+// PostedBalance is the posted balance of the account with this code.
+func (f *FakeLedger) PostedBalance(t *testing.T, code string) int64 {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	acct, ok := f.accounts[code]
+	if !ok {
+		t.Fatalf("posted balance: no ledger account %s", code)
+	}
+	return f.posted[acct.Id]
+}
+
+// PostCount is how many transactions of this type the ledger holds.
+func (f *FakeLedger) PostCount(typ string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, tx := range f.txs {
+		if tx.Type == typ {
+			n++
+		}
+	}
+	return n
 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
@@ -284,4 +336,61 @@ func pageIDs(ids []string, token string, newestFirst bool, limit int) (page []st
 		return ids[:limit], ids[limit-1]
 	}
 	return ids, ""
+}
+
+// PostTransaction applies a posting once per idempotency key and refuses a debit of a customer account beyond its
+// available funds with FailedPrecondition and a LedgerError of INSUFFICIENT_FUNDS, as the ledger does for the agent
+// postings. It checks nothing else about the entries.
+func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransactionRequest) (*ledgerv1.PostTransactionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if code := f.failNextPost; code != codes.OK {
+		f.failNextPost = codes.OK
+		return nil, status.Error(code, "fake ledger: post failed")
+	}
+	if tx, ok := f.byKey[req.GetIdempotencyKey()]; ok {
+		return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil
+	}
+	for _, e := range req.GetEntries() {
+		acct, ok := f.accounts[e.GetAccountCode()]
+		if !ok {
+			return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+		}
+		if e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT && f.available(acct.Id) < e.GetAmountMinor() {
+			return nil, refusal(codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS, "insufficient funds")
+		}
+	}
+	for _, e := range req.GetEntries() {
+		id := f.accounts[e.GetAccountCode()].Id
+		if e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT {
+			f.posted[id] -= e.GetAmountMinor()
+		} else {
+			f.posted[id] += e.GetAmountMinor()
+		}
+	}
+	tx := &ledgerv1.Transaction{
+		Id: newID(), Type: req.GetType(), BusinessDate: req.GetBusinessDate(), Entries: req.GetEntries(), CreatedAt: timestamppb.Now(),
+	}
+	f.txs = append(f.txs, tx)
+	f.byKey[req.GetIdempotencyKey()] = tx
+	return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil
+}
+
+// available is posted minus the account's active holds. The caller holds f.mu.
+func (f *FakeLedger) available(accountID string) int64 {
+	avail := f.posted[accountID]
+	for _, h := range f.holds {
+		if h.AccountId == accountID && h.Status == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE {
+			avail -= h.HeldMinor
+		}
+	}
+	return avail
+}
+
+func refusal(code codes.Code, reason commonv1.Reason, msg string) error {
+	st, err := status.New(code, msg).WithDetails(&ledgerv1.LedgerError{Reason: reason})
+	if err != nil {
+		return status.Error(codes.Internal, err.Error())
+	}
+	return st.Err()
 }
