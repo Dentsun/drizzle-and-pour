@@ -194,6 +194,15 @@ grant select, insert, delete on outbox to ledger_app;                           
 
 The ledger has no `inbox` table: it consumes no events (ADR 0019).
 
+### Events
+
+The ledger only publishes. Each call collects its events while it changes state and `inTx` inserts them with `outbox.Insert` on the same transaction, after the change and before the commit; a call that creates nothing (a replay, a no-op, a refusal) collects none. Five events, protobuf payloads inside the shared `Envelope` (ADR 0022):
+
+- `hold.placed`, `hold.changed`, `hold.released` on topic `drizzle.hold.v1`, keyed by the customer account. `hold.released` carries the reason (`REVERSED`, `EXPIRED`, `CAPTURED`) so the `policy` consumer lowers its daily-limit counter only for the first two.
+- `transaction.posted` and `account.overdrawn` on topic `drizzle.ledger.v1`. `account.overdrawn` follows the rule `CaptureHold` already uses for its `overdrawn` answer: the customer's `posted - held` is below zero once the posting, and for a capture the hold release, are applied.
+
+The held balance of every hold can be rebuilt from its events (placed plus incremented less released), which the integration tests use as a check on duplicates and gaps. The per-event table is in `services/ledger/README.md`.
+
 ## 9. Left out on purpose
 
 Each item is a sound upgrade. Bring it back when the trigger in the right column happens.

@@ -283,6 +283,10 @@ func TestAdjustment_ConcurrentDebitsCannotOverspend(t *testing.T) {
 		t.Fatalf("alice = %d, want 0", got)
 	}
 	e.assertTrialBalance(t)
+	e.requireEventsMatchState(t)
+	if n := len(e.outboxRows(t, evOverdrawn)); n != 0 {
+		t.Fatalf("%d account.overdrawn events: a funds-checked adjustment can never overdraw", n)
+	}
 }
 
 func TestAdjustment_ReversesLinksTheCorrection(t *testing.T) {

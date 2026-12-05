@@ -27,7 +27,7 @@ func (l *Ledger) CreateAccount(ctx context.Context, req *ledgerv1.CreateAccountR
 		return nil, err
 	}
 	var account db.CreateAccountRow
-	err := l.inTx(ctx, "create account", func(q *db.Queries) error {
+	err := l.inTx(ctx, "create account", func(q *db.Queries, _ *events) error {
 		var err error
 		account, err = q.CreateAccount(ctx, db.CreateAccountParams{Code: req.GetCode(), Kind: posting.KindLiability})
 		if errors.Is(err, pgx.ErrNoRows) {

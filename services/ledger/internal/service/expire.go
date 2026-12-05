@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
 )
@@ -48,9 +49,9 @@ func (l *Ledger) ExpireHolds(ctx context.Context, req *ledgerv1.ExpireHoldsReque
 		}
 		for _, id := range ids {
 			var expired *db.Hold
-			err := l.inTx(ctx, "expire hold", func(q *db.Queries) error {
+			err := l.inTx(ctx, "expire hold", func(q *db.Queries, ev *events) error {
 				var err error
-				expired, err = expireHold(ctx, q, id, asOf)
+				expired, err = expireHold(ctx, q, ev, id, asOf)
 				return err
 			})
 			if ctx.Err() != nil {
@@ -77,7 +78,7 @@ func (l *Ledger) ExpireHolds(ctx context.Context, req *ledgerv1.ExpireHoldsReque
 }
 
 // expireHold expires one hold, or returns nil when it is no longer an active hold past asOf.
-func expireHold(ctx context.Context, q *db.Queries, id uuid.UUID, asOf time.Time) (*db.Hold, error) {
+func expireHold(ctx context.Context, q *db.Queries, ev *events, id uuid.UUID, asOf time.Time) (*db.Hold, error) {
 	hold, err := q.LockExpirableHold(ctx, db.LockExpirableHoldParams{ID: id, AsOf: asOf})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -93,5 +94,5 @@ func expireHold(ctx context.Context, q *db.Queries, id uuid.UUID, asOf time.Time
 	if err != nil {
 		return nil, err
 	}
-	return &expired, releaseFunds(ctx, q, hold.AccountID, hold.HeldMinor)
+	return &expired, releaseFunds(ctx, q, ev, expired, hold.HeldMinor, eventsv1.HoldReleased_REASON_EXPIRED)
 }

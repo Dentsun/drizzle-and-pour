@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
@@ -114,9 +115,9 @@ func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) 
 		return nil, err
 	}
 	var hold db.Hold
-	err = l.inTx(ctx, "place hold", func(q *db.Queries) error {
+	err = l.inTx(ctx, "place hold", func(q *db.Queries, ev *events) error {
 		var err error
-		hold, err = placeHold(ctx, q, req, accountID, amount)
+		hold, err = placeHold(ctx, q, ev, req, accountID, amount)
 		return err
 	})
 	if err != nil {
@@ -152,7 +153,7 @@ func validateKeys(key, lifecycleID string) error {
 	return checkText("lifecycle_id", lifecycleID)
 }
 
-func placeHold(ctx context.Context, q *db.Queries, req *ledgerv1.PlaceHoldRequest, accountID uuid.UUID, amount int64) (db.Hold, error) {
+func placeHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.PlaceHoldRequest, accountID uuid.UUID, amount int64) (db.Hold, error) {
 	account, err := q.GetAccountByID(ctx, accountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Hold{}, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
@@ -186,7 +187,7 @@ func placeHold(ctx context.Context, q *db.Queries, req *ledgerv1.PlaceHoldReques
 	if n == 0 {
 		return db.Hold{}, errInsufficient
 	}
-	return hold, nil
+	return hold, ev.holdPlaced(hold)
 }
 
 // existingForPlace answers a PlaceHold whose lifecycle already has a hold row.
@@ -218,9 +219,9 @@ func (l *Ledger) IncrementHold(ctx context.Context, req *ledgerv1.IncrementHoldR
 		return nil, err
 	}
 	var hold db.Hold
-	err = l.inTx(ctx, "increment hold", func(q *db.Queries) error {
+	err = l.inTx(ctx, "increment hold", func(q *db.Queries, ev *events) error {
 		var err error
-		hold, err = incrementHold(ctx, q, req, amount)
+		hold, err = incrementHold(ctx, q, ev, req, amount)
 		return err
 	})
 	if err != nil {
@@ -236,7 +237,7 @@ func validateIncrement(req *ledgerv1.IncrementHoldRequest) (int64, error) {
 	return holdAmount(req.GetAmount())
 }
 
-func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHoldRequest, amount int64) (db.Hold, error) {
+func incrementHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.IncrementHoldRequest, amount int64) (db.Hold, error) {
 	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 	if errors.Is(err, pgx.ErrNoRows) {
 		return hold, errNoHold
@@ -268,7 +269,11 @@ func incrementHold(ctx context.Context, q *db.Queries, req *ledgerv1.IncrementHo
 	if n == 0 {
 		return hold, errInsufficient
 	}
-	return q.IncreaseHold(ctx, db.IncreaseHoldParams{ID: hold.ID, AmountMinor: amount})
+	hold, err = q.IncreaseHold(ctx, db.IncreaseHoldParams{ID: hold.ID, AmountMinor: amount})
+	if err != nil {
+		return hold, err
+	}
+	return hold, ev.holdChanged(hold, amount, req.GetIdempotencyKey())
 }
 
 // ReleaseHold gives funds back in one of four ways, chosen by what exists:
@@ -290,9 +295,9 @@ func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldReque
 		return nil, err
 	}
 	var hold *db.Hold
-	err := l.inTx(ctx, "release hold", func(q *db.Queries) error {
+	err := l.inTx(ctx, "release hold", func(q *db.Queries, ev *events) error {
 		var err error
-		hold, err = releaseHold(ctx, q, req)
+		hold, err = releaseHold(ctx, q, ev, req)
 		return err
 	})
 	if err != nil {
@@ -315,7 +320,7 @@ func validateRelease(req *ledgerv1.ReleaseHoldRequest) error {
 	return checkText("increment_key", req.GetIncrementKey())
 }
 
-func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
+func releaseHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
 	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 	if errors.Is(err, pgx.ErrNoRows) {
 		if req.GetIncrementKey() != "" {
@@ -343,7 +348,7 @@ func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRe
 		return nil, err
 	}
 	if req.GetIncrementKey() != "" {
-		return voidIncrement(ctx, q, hold, req)
+		return voidIncrement(ctx, q, ev, hold, req)
 	}
 	amount := req.GetAmountMinor()
 	if amount == 0 || amount >= hold.HeldMinor {
@@ -370,10 +375,10 @@ func releaseHold(ctx context.Context, q *db.Queries, req *ledgerv1.ReleaseHoldRe
 	if err != nil {
 		return nil, err
 	}
-	return &hold, releaseFunds(ctx, q, hold.AccountID, amount)
+	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED)
 }
 
-func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
+func voidIncrement(ctx context.Context, q *db.Queries, ev *events, hold db.Hold, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
 	inc, err := storedEvent(ctx, q, hold, req.GetIncrementKey())
 	unseen := errors.Is(err, pgx.ErrNoRows)
 	switch {
@@ -414,12 +419,17 @@ func voidIncrement(ctx context.Context, q *db.Queries, hold db.Hold, req *ledger
 	if err != nil {
 		return nil, err
 	}
-	return &hold, releaseFunds(ctx, q, hold.AccountID, amount)
+	return &hold, releaseFunds(ctx, q, ev, hold, amount, eventsv1.HoldReleased_REASON_REVERSED)
 }
 
-func releaseFunds(ctx context.Context, q *db.Queries, accountID uuid.UUID, amount int64) error {
+// releaseFunds gives amount of h's held money back to the account's available funds and records hold.released.
+// h is the hold after the change. Releasing nothing does neither.
+func releaseFunds(ctx context.Context, q *db.Queries, ev *events, h db.Hold, amount int64, reason eventsv1.HoldReleased_Reason) error {
 	if amount == 0 {
 		return nil
 	}
-	return q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: accountID, AmountMinor: amount})
+	if err := q.ReleaseFunds(ctx, db.ReleaseFundsParams{AccountID: h.AccountID, AmountMinor: amount}); err != nil {
+		return err
+	}
+	return ev.holdReleased(h, amount, reason)
 }

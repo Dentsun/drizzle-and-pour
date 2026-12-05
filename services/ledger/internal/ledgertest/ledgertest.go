@@ -153,14 +153,31 @@ func (d *DB) Down() {
 	}
 }
 
-func (d *DB) migrate(run func(*goose.Provider) error) error {
-	sqlDB := stdlib.OpenDBFromPool(d.Owner)
+func (d *DB) migrate(run func(*goose.Provider) error) error { return migrate(d.Owner, run) }
+
+func migrate(owner *pgxpool.Pool, run func(*goose.Provider) error) error {
+	sqlDB := stdlib.OpenDBFromPool(owner)
 	defer func() { _ = sqlDB.Close() }()
 	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
 	if err != nil {
 		return err
 	}
 	return run(p)
+}
+
+// Provision creates the ledger_app role and applies every migration on a database another harness started, as its
+// owner. AppConfig then says how the service connects.
+func Provision(ctx context.Context, owner *pgxpool.Pool) error {
+	if _, err := owner.Exec(ctx, fmt.Sprintf("create role %s login password '%s'", appUser, appSecret)); err != nil {
+		return err
+	}
+	return migrate(owner, func(p *goose.Provider) error { _, err := p.Up(ctx); return err })
+}
+
+// AppConfig is owner's connection config with the ledger_app login.
+func AppConfig(owner pg.Config) pg.Config {
+	owner.User, owner.Password = appUser, appSecret
+	return owner
 }
 
 // TrialBalance returns the summed posted balances of debit-normal (asset, expense) and credit-normal
