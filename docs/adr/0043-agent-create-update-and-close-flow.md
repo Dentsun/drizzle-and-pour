@@ -18,10 +18,10 @@ The reply is 201 with the agent and its card, number included. A repeat of a fin
 
 ## Considered Options
 
-- **One transaction for all five steps, no committed pending row:** simpler, but the spec's `pending` state and its resume-from-the-step-reached would never be visible, and the agent ID would have to be derived from the reference. Rejected for the spec's flow with a committed first step.
+- **One transaction for all five steps, no committed pending row:** simpler, but a `pending` state that resumes from the step reached would never be visible, and the agent ID would have to be derived from the reference. Rejected for a flow with a committed first step.
 - **Commit after each step:** a card committed before the opening allocation would lose its number on a crash and publish nothing, and every step would need its own recovery rule. Rejected for one locked transaction over steps 2 to 5.
-- **An `Idempotency-Key` header on agent create:** the spec keys it by `external_ref`, which survives a client that forgets its key. Rejected.
-- **Close in the request instead of a job:** holds can outlive the request, and the spec has the job. Rejected.
+- **An `Idempotency-Key` header on agent create:** keyed by `external_ref` instead, which survives a client that forgets its key. Rejected.
+- **Close in the request instead of a job:** holds can outlive the request, and a job finishes what the request cannot. Rejected.
 - **Leave the closing job to after M2, as ADR 0032 planned:** `DELETE` would only mark the agent `closing`, and its funds would sit on a sub-account that nothing sweeps. Rejected: the job is small and shares the create path's ledger calls. This amends ADR 0032.
 - **An `Idempotency-Key` on `PATCH` and `DELETE`:** the rule is that every mutating endpoint takes one, but these are naturally idempotent: a patch that changes nothing writes nothing, and a repeated `DELETE` is a no-op. A key would cost a stored reply per call. Rejected, with a known trade-off: a late retry of patch A that arrives after patch B applies A again and silently reverts B. A client that cares sends one patch at a time or reads the `version` first.
 
