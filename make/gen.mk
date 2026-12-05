@@ -1,8 +1,9 @@
-# Protobuf code generation (Buf, local plugins pinned in `make tools`).
+# Code generation: Buf first (it cleans gen/), then sqlc for each service that has a sqlc.yaml.
 .PHONY: gen check-gen
 
 gen:
 	buf generate
+	for cfg in services/*/sqlc.yaml; do [ -e "$$cfg" ] || continue; (cd "$$(dirname "$$cfg")" && sqlc generate); done
 
 # Fails when generated code does not match what the generators produce. sqlc diff covers each sqlc config.
 check-gen: gen

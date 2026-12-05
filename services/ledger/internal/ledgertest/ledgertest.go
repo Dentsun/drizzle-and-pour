@@ -1,0 +1,174 @@
+// Package ledgertest starts one Postgres container per test binary and hands each test its own
+// migrated ledger database, with a pool as the table owner (for raw-SQL proofs) and one as ledger_app.
+package ledgertest
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"github.com/testcontainers/testcontainers-go"
+	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/db/migrations"
+)
+
+// Keep equal to the image in deploy/compose/compose.postgres.yml.
+const image = "postgres:18.7-trixie"
+
+const (
+	ownerUser   = "drizzle"
+	ownerSecret = "drizzle"
+	appUser     = "ledger_app"
+	appSecret   = "ledger_app"
+)
+
+var shared struct {
+	host  string
+	port  int
+	admin *pgxpool.Pool
+}
+
+// Main starts Postgres, creates the ledger_app role, runs the tests and stops the container.
+// Use it as: func TestMain(m *testing.M) { os.Exit(ledgertest.Main(m)) }.
+func Main(m *testing.M) int {
+	ctx := context.Background()
+	ctr, err := tcpostgres.Run(ctx, image,
+		tcpostgres.WithUsername(ownerUser),
+		tcpostgres.WithPassword(ownerSecret),
+		tcpostgres.WithDatabase("postgres"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	if err != nil {
+		fmt.Println("ledgertest: start postgres:", err)
+		return 1
+	}
+	defer func() { _ = testcontainers.TerminateContainer(ctr) }()
+
+	if err := setup(ctx, ctr); err != nil {
+		fmt.Println("ledgertest:", err)
+		return 1
+	}
+	defer shared.admin.Close()
+	return m.Run()
+}
+
+func setup(ctx context.Context, ctr *tcpostgres.PostgresContainer) error {
+	host, err := ctr.Host(ctx)
+	if err != nil {
+		return err
+	}
+	port, err := ctr.MappedPort(ctx, "5432/tcp")
+	if err != nil {
+		return err
+	}
+	shared.host = host
+	if shared.port, err = strconv.Atoi(port.Port()); err != nil {
+		return err
+	}
+	shared.admin, err = pg.NewPool(ctx, pg.Config{Host: shared.host, Port: shared.port, User: ownerUser, Password: ownerSecret, Database: "postgres"})
+	if err != nil {
+		return err
+	}
+	// The migration refuses to run without this role, as in Compose.
+	_, err = shared.admin.Exec(ctx, fmt.Sprintf("create role %s login password '%s'", appUser, appSecret))
+	return err
+}
+
+// DB is one test database. Owner is the superuser that ran the migrations; App connects as ledger_app,
+// the role the service uses. Both pools close with the test.
+type DB struct {
+	Name  string
+	Owner *pgxpool.Pool
+	App   *pgxpool.Pool
+
+	t *testing.T
+}
+
+// NewEmpty creates an empty database with both pools and no migration applied.
+func NewEmpty(t *testing.T) *DB {
+	t.Helper()
+	ctx := context.Background()
+	name := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := shared.admin.Exec(ctx, "create database "+name); err != nil {
+		t.Fatal(err)
+	}
+	d := &DB{Name: name, t: t}
+	d.Owner = d.pool(ownerUser, ownerSecret)
+	d.App = d.pool(appUser, appSecret)
+	t.Cleanup(func() {
+		d.App.Close()
+		d.Owner.Close()
+		_, _ = shared.admin.Exec(context.Background(), "drop database "+name+" with (force)")
+	})
+	return d
+}
+
+// New creates a database and applies every ledger migration.
+func New(t *testing.T) *DB {
+	t.Helper()
+	d := NewEmpty(t)
+	d.Up()
+	return d
+}
+
+func (d *DB) pool(user, password string) *pgxpool.Pool {
+	d.t.Helper()
+	p, err := pg.NewPool(context.Background(), pg.Config{Host: shared.host, Port: shared.port, User: user, Password: password, Database: d.Name})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return p
+}
+
+// Up applies every migration as the table owner.
+func (d *DB) Up() {
+	d.t.Helper()
+	if err := d.TryUp(); err != nil {
+		d.t.Fatalf("migrate up: %v", err)
+	}
+}
+
+// TryUp is Up that returns the error, for tests of a failing migration.
+func (d *DB) TryUp() error {
+	return d.migrate(func(p *goose.Provider) error { _, err := p.Up(context.Background()); return err })
+}
+
+// Down rolls every migration back, leaving an empty database.
+func (d *DB) Down() {
+	d.t.Helper()
+	err := d.migrate(func(p *goose.Provider) error { _, err := p.DownTo(context.Background(), 0); return err })
+	if err != nil {
+		d.t.Fatalf("migrate down: %v", err)
+	}
+}
+
+func (d *DB) migrate(run func(*goose.Provider) error) error {
+	sqlDB := stdlib.OpenDBFromPool(d.Owner)
+	defer func() { _ = sqlDB.Close() }()
+	p, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		return err
+	}
+	return run(p)
+}
+
+// TrialBalance returns the summed posted balances of debit-normal (asset, expense) and credit-normal
+// accounts. They are equal whenever the books balance.
+func (d *DB) TrialBalance(ctx context.Context) (debitNormal, creditNormal int64, err error) {
+	err = d.Owner.QueryRow(ctx, `
+		select coalesce(sum(b.posted_minor) filter (where a.kind in ('asset', 'expense')), 0)::bigint,
+		       coalesce(sum(b.posted_minor) filter (where a.kind not in ('asset', 'expense')), 0)::bigint
+		  from balances b join accounts a on a.id = b.account_id`).Scan(&debitNormal, &creditNormal)
+	return debitNormal, creditNormal, err
+}

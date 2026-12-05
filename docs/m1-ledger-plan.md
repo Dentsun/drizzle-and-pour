@@ -17,7 +17,7 @@ The Postgres image decision (step 0.2) must pin **version 18 or later** for `uui
 ## Tasks
 
 - [ ] **1.1 Schema, accounts, `PostTransaction`** (INV-1, INV-3)
-  - Create: migration (tables, the balance trigger, grants, seeded chart); `ledger_app` role in the Compose init script (password from `env.example`); `proto/ledger/v1/ledger.proto` (whole service; unbuilt RPCs return `Unimplemented`); sqlc queries; `internal/posting` (rule table, pure Go); `CreateAccount`, `PostTransaction`, `GetBalance`; `cmd/ledger/main.go` with health checks; integration harness connecting as `ledger_app`.
+  - Create: migration (tables, the balance trigger, grants, seeded chart); `ledger_app` role in the Compose init script (password from `env.example`); `proto/drizzle/ledger/v1/ledger.proto` (whole service; unbuilt RPCs return `Unimplemented`); sqlc queries; `internal/posting` (rule table, pure Go); `CreateAccount`, `PostTransaction`, `GetBalance`; `cmd/ledger/main.go` with health checks; integration harness connecting as `ledger_app`.
   - Tests: posting-rule table tests (including "only `clearing` and `ach_return` debit a customer"); `TestDB_UnbalancedInsertRejectedAtCommit`; `TestDB_ZeroEntryTransactionRejected`; `TestAppendOnly_UpdateDeleteRefused` as `ledger_app`; `TestCreateAccount_OnlyCustomerPrefix`; `TestMigrations_UpDownUp` (apply from an empty database, assert the seeded chart, roll back, apply again); `TestAdjustment_RequiresReasonAndAuthorizer`; `TestAdjustment_CustomerDebitWithinAvailableOnly`.
   - Check: `grpcurl` a balanced transaction (posts) and an unbalanced one (`UNBALANCED`); proof recipes 1 and 2.
   - Explain: "the database, not my code, refuses an unbalanced transaction or an edit to history".
