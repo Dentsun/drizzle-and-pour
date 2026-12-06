@@ -74,6 +74,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0064 `pour` day close: file intake, validation and batch states
 - 0065 `pour` posts each clearing record once
 - 0066 `pour` expires holds and computes the day's net
+- 0067 Clearing scenarios end to end
 
 ## Adding one
 

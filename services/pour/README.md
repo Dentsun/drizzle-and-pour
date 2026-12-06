@@ -32,6 +32,10 @@ After the net the batch is `computed` and M5 continues from there.
 
 **Batch states:** `running`, `blocked`, `computed` (the day's net is known; `net_minor` is set). `GetBatch` is how a caller sees the outcome, because `CloseDay` does not wait for the run.
 
+## Closing a day by hand
+
+`drizzlectl close-day [--days N]` is the operator's way in ([ADR 0067](../../docs/adr/0067-clearing-scenarios-end-to-end.md)): it asks network-sim to cut the open business date (`POST /v1/days/close`), calls `CloseDay` for the date that came back, and polls `GetBatch` until the batch is `computed` or `blocked`. `drizzlectl capture` queues a clearing record first, so a coffee tapped at $4.50 and captured at $5.40 is posted, tip included, by the next close. `DRIZZLE_POUR_TARGET` (default `127.0.0.1:9121`) points the command at `pour`.
+
 ## Interfaces
 
 - **Serves:** gRPC `drizzle.pour.v1.PourService` on `DRIZZLE_POUR_ADDR` (default `127.0.0.1:9121`). Ops gRPC, never public.
@@ -83,6 +87,7 @@ After the net the batch is `computed` and M5 continues from there.
 
 - `go test ./services/pour/...`: workflow tests on Temporal's test suite, config, the file parser and the posting rules. No Docker.
 - `go test -tags integration -count=1 ./services/pour/...`: activities on testcontainers Postgres with fake policy and ledger clients, and `PourService` against the Compose Temporal (`make up STACKS="postgres temporal"`). Without Temporal those tests skip; with `CI` set they fail.
+- `make test-e2e` plays the clearing scenarios on the real services (`test/e2e/clearing_test.go`), each through network-sim's control API and a close through `pour`: `TestScenario_Tip` (authorized 4.50, cleared 5.40: posted 5.40, hold gone), `_Incremental` (one hold of 150.00, 142.00 posted), `_SplitShipment` (35.00 held after the first close, none after the second) and again after a week of closes, `_ForcePost` (12.00 posted and a `force_post` event), `_HoldExpiry` (held through seven closes, expired at the eighth), `_Refund` (the balance up and the day's net down by the refund), `_BadControlTotal` (rejected, nothing posted, then the corrected file for the same date closes), `_InterchangeOn` (the net equals the network's advice). They need Temporal in the stack, which `make test-e2e` starts.
 
 ## Layout
 
