@@ -175,7 +175,7 @@ func (a *Activities) ValidateFile(ctx context.Context, ref FileRef) error {
 		return fmt.Errorf("store records of clearing file %s: %w", ref.FileID, err)
 	}
 	if err := q.AcceptFileIntoBatch(ctx, db.AcceptFileIntoBatchParams{
-		BusinessDate: date, FileID: &fileID, RecordCount: int32(len(records)), RunID: runID, Now: now,
+		BusinessDate: date, FileID: &fileID, RecordCount: int32(len(records)), RunID: runID, Now: now, //nolint:gosec // G115: a 64 MiB file holds far fewer than 2^31 lines
 	}); err != nil {
 		return err
 	}

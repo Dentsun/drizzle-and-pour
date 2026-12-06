@@ -173,7 +173,7 @@ func Temporal(t *testing.T) client.Client {
 		port = "7233"
 	}
 	addr := net.JoinHostPort("127.0.0.1", port)
-	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second) //nolint:gosec // G704: the local Temporal port the test run names
 	if err != nil {
 		if os.Getenv("CI") != "" {
 			t.Fatalf("Temporal not reachable at %s (%v): the CI job must start it first", addr, err)
