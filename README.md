@@ -158,7 +158,7 @@ Go monorepo, PostgreSQL, gRPC, Kafka with a transactional outbox, Temporal workf
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios against them.
 
 ## Roadmap
 
