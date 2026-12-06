@@ -1,0 +1,278 @@
+// Package web serves the dashboard's pages: sign up and log in, the account, its agents and its holds and postings. The
+// pages are a thin client of accounts-api over REST and keep no state: the session is the API's JWT in an HTTP-only
+// cookie, and every poll asks the API again.
+//
+// shortcut: v0 has no Kafka consumer or payment timeline, no buttons that drive the simulators, no operations view and no
+// "Connect Allowance". They need data accounts-api does not expose; add them with the live dashboard (M7).
+package web
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/a-h/templ"
+	"github.com/google/uuid"
+)
+
+const (
+	cookieName  = "drizzle_session"
+	loginPath   = "/login"
+	accountPath = "/account"
+	// callBudget bounds one page's calls to accounts-api; a poll that outlives the next poll is of no use.
+	callBudget    = 5 * time.Second
+	serverTrouble = "Something went wrong on our side. Try again in a moment."
+)
+
+//go:embed static
+var static embed.FS
+
+// Deps are what the pages need. HTTP defaults to a client with a timeout.
+type Deps struct {
+	AccountsURL string
+	HTTP        *http.Client
+}
+
+type server struct{ api *client }
+
+// New returns the dashboard's routes. It fails when AccountsURL is not an http or https URL.
+func New(d Deps) (http.Handler, error) {
+	u, err := url.Parse(d.AccountsURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("web: the accounts-api URL %q is not an http(s) URL", d.AccountsURL)
+	}
+	hc := d.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: callBudget}
+	}
+	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}}
+
+	mux := http.NewServeMux()
+	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST from
+	// another site.
+	guard := http.NewCrossOriginProtection()
+	page := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, guard.Handler(secure(h))) }
+	page("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, accountPath, http.StatusSeeOther) })
+	page("GET /signup", s.signupForm)
+	page("POST /signup", s.signup)
+	page("GET "+loginPath, s.loginForm)
+	page("POST "+loginPath, s.login)
+	page("POST /logout", s.logout)
+	page("GET "+accountPath, s.live("Account", accountPath, s.accountView))
+	page("GET /agents", s.live("Agents", "/agents", s.agentsView))
+	page("GET /transactions", s.live("Transactions", "/transactions", s.transactionsView))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	assets, _ := fs.Sub(static, "static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
+	return mux, nil
+}
+
+// secure sets the headers every page gets. Nothing is cached: a page shows a balance.
+func secure(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	}
+}
+
+func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = c.Render(r.Context(), w) // a failed write means the browser left
+}
+
+// setSession stores the API's JWT. MaxAge follows the token's own lifetime, so the cookie goes when the token does.
+func setSession(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack
+		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+	})
+}
+
+// toLogin sends the browser to the log-in page and drops the cookie. A poll (htmx) must not follow a 303, because it
+// would swap the log-in page into the fragment, so it is told to redirect the whole window instead.
+func toLogin(w http.ResponseWriter, r *http.Request) {
+	setSession(w, r, "", -1)
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", loginPath)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, loginPath, http.StatusSeeOther)
+}
+
+// live serves one data page. The reply to a poll is the fragment alone; a browser navigation gets the whole page. An
+// expired session (accounts-api answers 401) goes to log-in; any other failure is a notice inside the fragment, so the
+// polling carries on and the page recovers when the API does.
+func (s *server) live(title, path string, view func(ctx context.Context, bearer string) (templ.Component, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(cookieName)
+		if err != nil || c.Value == "" {
+			toLogin(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), callBudget)
+		defer cancel()
+		inner, err := view(ctx, c.Value)
+		switch {
+		case isStatus(err, http.StatusUnauthorized):
+			toLogin(w, r)
+			return
+		case err != nil:
+			inner = notice(failureNotice(err))
+		}
+		box := liveBox(path, inner)
+		w.Header().Set("Vary", "HX-Request")
+		if r.Header.Get("HX-Request") == "true" {
+			render(w, r, box)
+			return
+		}
+		render(w, r, pageShell(title, box))
+	}
+}
+
+func failureNotice(err error) string {
+	var api *apiError
+	if errors.As(err, &api) {
+		return fmt.Sprintf("accounts-api refused the request (%s). It tries again in 2 seconds.", api.reason)
+	}
+	return "accounts-api is not reachable. It tries again in 2 seconds."
+}
+
+func (s *server) accountView(ctx context.Context, bearer string) (templ.Component, error) {
+	id, err := s.api.accountID(ctx, bearer)
+	if err != nil {
+		return nil, err
+	}
+	acct, err := s.api.account(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	agents, more, err := s.api.agents(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	var held int64
+	for _, a := range agents {
+		if a.Balance != nil {
+			held += a.Balance.Held
+		}
+	}
+	return accountBody(acct, held, more), nil
+}
+
+func (s *server) agentsView(ctx context.Context, bearer string) (templ.Component, error) {
+	id, err := s.api.accountID(ctx, bearer)
+	if err != nil {
+		return nil, err
+	}
+	acct, err := s.api.account(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	agents, more, err := s.api.agents(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	return agentsBody(acct.Currency, agents, more), nil
+}
+
+func (s *server) transactionsView(ctx context.Context, bearer string) (templ.Component, error) {
+	id, err := s.api.accountID(ctx, bearer)
+	if err != nil {
+		return nil, err
+	}
+	acct, err := s.api.account(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	act, err := s.api.activity(ctx, bearer, id)
+	if err != nil {
+		return nil, err
+	}
+	// The API lists newest first; sorting here keeps the page right whatever order it sends.
+	sort.SliceStable(act.Holds, func(i, j int) bool { return act.Holds[i].CreatedAt.After(act.Holds[j].CreatedAt) })
+	sort.SliceStable(act.Transactions, func(i, j int) bool { return act.Transactions[i].CreatedAt.After(act.Transactions[j].CreatedAt) })
+	return transactionsBody(acct.Currency, act), nil
+}
+
+type formPage struct {
+	Idem  string
+	Email string
+	Error string
+}
+
+func (s *server) signupForm(w http.ResponseWriter, r *http.Request) {
+	render(w, r, signupPage(formPage{Idem: uuid.NewString()}))
+}
+
+func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
+	render(w, r, loginPage(formPage{}))
+}
+
+// signup creates the customer under the Idempotency-Key the form carried, so submitting it twice, or from two tabs, makes
+// one customer. A form without a key (not from this page) gets a new one.
+func (s *server) signup(w http.ResponseWriter, r *http.Request) {
+	cr := credentials{Email: strings.TrimSpace(r.PostFormValue("email")), Password: r.PostFormValue("password")}
+	idem := r.PostFormValue("idem")
+	if idem == "" {
+		idem = uuid.NewString()
+	}
+	if err := s.api.signUp(r.Context(), cr, idem); err != nil {
+		msg := "The account was not created. Use an email address and a password of at least 8 characters."
+		switch {
+		case isStatus(err, http.StatusConflict) && reasonOf(err) == "email_taken":
+			msg = "That email is already registered. Log in instead."
+		case !isStatus(err, http.StatusBadRequest):
+			msg = serverTrouble
+		}
+		render(w, r, signupPage(formPage{Idem: uuid.NewString(), Email: cr.Email, Error: msg}))
+		return
+	}
+	// The customer exists now, so if the log-in that follows fails the log-in form is the place to retry.
+	s.startSession(w, r, cr, func(string) { http.Redirect(w, r, loginPath, http.StatusSeeOther) })
+}
+
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	cr := credentials{Email: strings.TrimSpace(r.PostFormValue("email")), Password: r.PostFormValue("password")}
+	s.startSession(w, r, cr, func(msg string) { render(w, r, loginPage(formPage{Email: cr.Email, Error: msg})) })
+}
+
+// startSession logs in with cr, sets the cookie and goes to the account page; otherwise it calls fail with a message.
+func (s *server) startSession(w http.ResponseWriter, r *http.Request, cr credentials, fail func(msg string)) {
+	sess, err := s.api.logIn(r.Context(), cr)
+	switch {
+	case err == nil && sess.AccessToken != "":
+		setSession(w, r, sess.AccessToken, sess.ExpiresIn)
+		http.Redirect(w, r, accountPath, http.StatusSeeOther)
+	case isStatus(err, http.StatusUnauthorized), isStatus(err, http.StatusBadRequest):
+		fail("The email or password is wrong.")
+	default:
+		fail(serverTrouble)
+	}
+}
+
+func (s *server) logout(w http.ResponseWriter, r *http.Request) {
+	setSession(w, r, "", -1)
+	http.Redirect(w, r, loginPath, http.StatusSeeOther)
+}
+
+// FormatMoney renders integer minor units as a decimal amount with its currency, in integer arithmetic.
+// shortcut: assumes two decimal places, which holds for every currency in v1 (USD); read the exponent from the
+// account when a currency with another one is added.
+func FormatMoney(minor int64, currency string) string {
+	sign, u := "", uint64(minor) //nolint:gosec // G115: the sign is handled on the next line
+	if minor < 0 {
+		sign, u = "-", -u // unsigned negation also covers the smallest int64
+	}
+	return fmt.Sprintf("%s%d.%02d %s", sign, u/100, u%100, currency)
+}
