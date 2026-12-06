@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (task briefs superseded in part by ADR 0068)
 ---
 
 # Agents load only their task brief
