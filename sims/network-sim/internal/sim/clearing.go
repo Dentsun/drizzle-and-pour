@@ -29,6 +29,8 @@ var (
 	ErrAmountExceedsLimit = errors.New("amount exceeds limit")
 	// ErrDateNotOpen means a close named a date that is not the open one or an earlier one.
 	ErrDateNotOpen = errors.New("date not open")
+	// ErrIdempotencyConflict means a source already made a record or file for a different request.
+	ErrIdempotencyConflict = errors.New("idempotency conflict")
 )
 
 const (
@@ -117,7 +119,10 @@ func (s *Sim) QueueCapture(ctx context.Context, source, merchant string, in Capt
 	if in.Final == nil || in.AmountMinor < 1 || in.AmountMinor > maxAmount || !ValidLifecycleID(in.LifecycleID) {
 		return Queued{}, fmt.Errorf("%w: lifecycle_id (15 digits), amount_minor (1 to %d) and final are required", ErrInvalid, int64(maxAmount))
 	}
-	return s.queue(ctx, source, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
+	same := func(r db.ClearingRecord) bool {
+		return r.LifecycleID == in.LifecycleID && r.Kind == "purchase" && r.AmountMinor == in.AmountMinor && r.Final == *in.Final
+	}
+	return s.queue(ctx, source, same, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
 		a, m, limit, err := approved(ctx, q, merchant, in.LifecycleID)
 		if err != nil {
 			return db.InsertClearingRecordParams{}, err
@@ -141,7 +146,10 @@ func (s *Sim) QueueRefund(ctx context.Context, source, merchant string, in Refun
 	if in.AmountMinor < 1 || in.AmountMinor > maxAmount || !ValidLifecycleID(in.LifecycleID) {
 		return Queued{}, fmt.Errorf("%w: lifecycle_id (15 digits) and amount_minor (1 to %d) are required", ErrInvalid, int64(maxAmount))
 	}
-	return s.queue(ctx, source, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
+	same := func(r db.ClearingRecord) bool {
+		return r.LifecycleID == in.LifecycleID && r.Kind == "refund" && r.AmountMinor == in.AmountMinor
+	}
+	return s.queue(ctx, source, same, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
 		a, m, _, err := approved(ctx, q, merchant, in.LifecycleID)
 		if err != nil {
 			return db.InsertClearingRecordParams{}, err
@@ -174,7 +182,10 @@ func (s *Sim) ForcePost(ctx context.Context, source string, in ForcePostRequest)
 	case len(in.Merchant) < 1 || len(in.Merchant) > 40 || in.Merchant != strings.TrimSpace(in.Merchant):
 		return Queued{}, fmt.Errorf("%w: merchant must be 1 to 40 characters with no leading or trailing space", ErrInvalid)
 	}
-	return s.queue(ctx, source, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
+	same := func(r db.ClearingRecord) bool {
+		return r.Pan == in.PAN && r.AmountMinor == in.AmountMinor && r.Mcc == in.MCC && r.Merchant == in.Merchant
+	}
+	return s.queue(ctx, source, same, func(ctx context.Context, q *db.Queries) (db.InsertClearingRecordParams, error) {
 		n, err := q.NextLifecycleID(ctx)
 		if err != nil {
 			return db.InsertClearingRecordParams{}, err
@@ -189,8 +200,9 @@ func (s *Sim) ForcePost(ctx context.Context, source string, in ForcePostRequest)
 // queue inserts the record build returns for the open date, in one transaction. The date's row is updated first, which
 // serialises it with every other queued record and with the cut: a record queued after the cut lands in the next date,
 // numbers never repeat, and two requests that would pass a limit together are checked one after the other. A source
-// that already made a record returns it and changes nothing.
-func (s *Sim) queue(ctx context.Context, source string, build func(context.Context, *db.Queries) (db.InsertClearingRecordParams, error)) (Queued, error) {
+// that already made a record returns it and changes nothing, once same confirms the record is for this request: a stale
+// claim taken over by another body must not be answered with the first body's record.
+func (s *Sim) queue(ctx context.Context, source string, same func(db.ClearingRecord) bool, build func(context.Context, *db.Queries) (db.InsertClearingRecordParams, error)) (Queued, error) {
 	if _, err := s.openDate(ctx, s.q); err != nil {
 		return Queued{}, err
 	}
@@ -205,6 +217,9 @@ func (s *Sim) queue(ctx context.Context, source string, build func(context.Conte
 		return Queued{}, err
 	}
 	if made, err := q.GetRecordBySource(ctx, source); err == nil {
+		if !same(made) {
+			return Queued{}, fmt.Errorf("%w: the key made a record for another request", ErrIdempotencyConflict)
+		}
 		return Queued{ID: made.ID, BusinessDate: made.BusinessDate, LifecycleID: made.LifecycleID}, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Queued{}, err
@@ -364,6 +379,9 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 		return Closed{}, err
 	}
 	if made, err := q.GetClearingFileBySource(ctx, source); err == nil {
+		if expected != nil && !made.BusinessDate.Equal(*expected) {
+			return Closed{}, fmt.Errorf("%w: the key cut the file of another date", ErrIdempotencyConflict)
+		}
 		return closedOf(made), nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return Closed{}, err

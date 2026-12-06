@@ -217,7 +217,7 @@ func TestUnpackNeverPanicsOnAnyTruncation(t *testing.T) {
 
 func TestIso8583_DE15_RoundTrip(t *testing.T) {
 	msg := buildRequest(t)
-	if err := iso8583.SetBusinessDate(msg, time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)); err != nil {
+	if err := msg.Field(15, "1205"); err != nil {
 		t.Fatal(err)
 	}
 	packed, err := msg.Pack()

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -348,6 +349,36 @@ func TestCapture_RerunWithTheSameSource_QueuesOnce(t *testing.T) {
 	}
 	if n := e.count(t, "clearing_records"); n != 1 {
 		t.Errorf("%d records, want 1", n)
+	}
+}
+
+// The same source with another body is a different request: it must not be answered with the first one's record.
+func TestCapture_RerunWithTheSameSourceAndAnotherAmount_Conflicts(t *testing.T) {
+	e := newEnv(t)
+	id := e.authorized(t, "a1", 450)
+	final := false
+	ctx := context.Background()
+	if _, err := e.handler.sim.QueueCapture(ctx, "src", "", sim.CaptureRequest{LifecycleID: id, AmountMinor: 100, Final: &final}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.handler.sim.QueueCapture(ctx, "src", "", sim.CaptureRequest{LifecycleID: id, AmountMinor: 300, Final: &final}, false)
+	if !errors.Is(err, sim.ErrIdempotencyConflict) {
+		t.Errorf("same source, another amount: %v, want ErrIdempotencyConflict", err)
+	}
+	if n := e.count(t, "clearing_records"); n != 1 {
+		t.Errorf("%d records, want 1", n)
+	}
+}
+
+func TestCloseDay_RerunWithTheSameSourceAndAnotherDate_Conflicts(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	if _, err := e.handler.sim.CloseDay(ctx, "src", nil); err != nil {
+		t.Fatal(err)
+	}
+	other := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := e.handler.sim.CloseDay(ctx, "src", &other); !errors.Is(err, sim.ErrIdempotencyConflict) {
+		t.Errorf("same source, another date: %v, want ErrIdempotencyConflict", err)
 	}
 }
 
@@ -704,8 +735,35 @@ func TestAcquirerCapture_DeclinedOrReversed_409(t *testing.T) {
 	if status, body := a.post(t, "/v1/acquirer/captures", shopKey, "c2", captureBody(declined, 100, true)); status != http.StatusConflict || field(t, body, "error") != "invalid_state" {
 		t.Errorf("capture of a declined authorization: %d %s, want 409 invalid_state", status, body)
 	}
+	a.do(http.MethodPut, "/v1/faults", "", `{"lose_replies":true}`)
+	token = a.newToken(t, shopID, 3500)
+	_, body = a.post(t, "/v1/acquirer/authorizations", shopKey, "auth-t", authBody(token, shopID, 3500))
+	timedOut := field(t, body, "lifecycle_id")
+	a.do(http.MethodPut, "/v1/faults", "", `{}`)
+	if status, body := a.post(t, "/v1/acquirer/captures", shopKey, "c3", captureBody(timedOut, 100, true)); status != http.StatusConflict || field(t, body, "error") != "invalid_state" {
+		t.Errorf("capture of a timed-out authorization: %d %s, want 409 invalid_state", status, body)
+	}
 	if n := a.count(t, "clearing_records"); n != 0 {
 		t.Errorf("%d records queued, want 0", n)
+	}
+}
+
+// ADR 0050: a captured authorization is refunded, not reversed; the 0400 would release a hold whose capture is in the file.
+func TestAcquirerReverse_Captured_409(t *testing.T) {
+	a := newAcq(t)
+	id := a.acquirerAuth(t, shopID, shopKey, 3500)
+	if status, body := a.post(t, "/v1/acquirer/captures", shopKey, "c1", captureBody(id, 3500, true)); status != http.StatusCreated {
+		t.Fatalf("capture: %d %s", status, body)
+	}
+	before := len(a.issuer.Received())
+	if status, body := a.post(t, "/v1/acquirer/reversals", shopKey, "rev1", `{"lifecycle_id":"`+id+`"}`); status != http.StatusConflict || field(t, body, "error") != "invalid_state" {
+		t.Errorf("reversal of a captured authorization: %d %s, want 409 invalid_state", status, body)
+	}
+	if after := len(a.issuer.Received()); after != before {
+		t.Errorf("%d messages reached the issuer after the refused reversal, want none", after-before)
+	}
+	if status, body := a.post(t, "/v1/acquirer/refunds", shopKey, "r1", fmt.Sprintf(`{"lifecycle_id":%q,"amount_minor":100}`, id)); status != http.StatusCreated {
+		t.Errorf("refund after the refused reversal: %d %s, want 201", status, body)
 	}
 }
 

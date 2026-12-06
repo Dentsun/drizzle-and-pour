@@ -91,6 +91,8 @@ func failure(err error) reply {
 		return errorReply(http.StatusConflict, "invalid_state", err.Error())
 	case errors.Is(err, sim.ErrDateNotOpen):
 		return errorReply(http.StatusConflict, "date_not_open", err.Error())
+	case errors.Is(err, sim.ErrIdempotencyConflict):
+		return errorReply(http.StatusConflict, "idempotency_conflict", err.Error())
 	case errors.Is(err, sim.ErrAmountExceedsLimit):
 		return errorReply(http.StatusUnprocessableEntity, "amount_exceeds_limit", err.Error())
 	}

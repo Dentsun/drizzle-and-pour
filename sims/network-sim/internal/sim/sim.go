@@ -88,14 +88,14 @@ func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim
 	if opts.RetryPause <= 0 {
 		opts.RetryPause = time.Second
 	}
-	switch opts.Interchange {
-	case "", "off", "flat":
-	default:
-		return nil, fmt.Errorf(`sim: Interchange must be "off" or "flat", got %q`, opts.Interchange)
-	}
 	s := &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}
 	s.faults.Store(&Faults{})
-	s.flat.Store(opts.Interchange == "flat")
+	if opts.Interchange == "" {
+		opts.Interchange = "off"
+	}
+	if err := s.SetInterchange(opts.Interchange); err != nil {
+		return nil, fmt.Errorf("sim: Interchange: %w", err)
+	}
 	return s, nil
 }
 

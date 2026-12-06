@@ -55,11 +55,6 @@ func SetLifecycleID(msg *moov.Message, id string) error {
 	return msg.Field(62, id)
 }
 
-// SetBusinessDate sets DE15 to the MMDD of t's UTC date: the business date network-sim is on.
-func SetBusinessDate(msg *moov.Message, t time.Time) error {
-	return msg.Field(15, t.UTC().Format("0102"))
-}
-
 // BusinessDate returns the date DE15 names, at midnight UTC, and whether the message has one. DE15 carries no year, so
 // the year is the candidate nearest now. shortcut: that picks the right year only while the date is within half a year
 // of the real clock, which a demo that closes a few days at a time stays inside; carry a year if a run needs more.

@@ -239,6 +239,11 @@ func (s *Sim) ReverseForMerchant(ctx context.Context, merchant, lifecycleID stri
 	if err != nil {
 		return Outcome{}, err
 	}
+	if t, err := s.q.LifecycleTotals(ctx, lifecycleID); err != nil {
+		return Outcome{}, err
+	} else if t.CapturedMinor > 0 {
+		return Outcome{}, fmt.Errorf("%w: the authorization has been captured, refund it instead", ErrInvalidState)
+	}
 	return s.reverse(ctx, a, m, nil, "merchant")
 }
 

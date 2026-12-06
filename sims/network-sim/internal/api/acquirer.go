@@ -57,6 +57,8 @@ func acquirerFailure(err error) reply {
 		return errorReply(http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, sim.ErrInvalidState):
 		return errorReply(http.StatusConflict, "invalid_state", err.Error())
+	case errors.Is(err, sim.ErrIdempotencyConflict):
+		return errorReply(http.StatusConflict, "idempotency_conflict", err.Error())
 	case errors.Is(err, sim.ErrAmountExceedsLimit):
 		return errorReply(http.StatusUnprocessableEntity, "amount_exceeds_limit", err.Error())
 	case errors.Is(err, sim.ErrTokenRejected):
