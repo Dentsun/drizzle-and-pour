@@ -117,7 +117,7 @@ func (s *Server) returnBalance(ctx context.Context, agent db.Agent) (bool, error
 	// after a failed pass must not replay the old posting. The same amount credited again after a failed pass does replay
 	// and leaves the agent closing, never closed with money on it.
 	key := fmt.Sprintf("return:%s:close:%d", agent.ID, posted)
-	err = s.moveBetween(ctx, "agent_return", key, agentLedgerCode(agent.AccountID, agent.ID), ledgerCode(agent.AccountID), posted,
+	_, err = s.moveBetween(ctx, "agent_return", key, agentLedgerCode(agent.AccountID, agent.ID), ledgerCode(agent.AccountID), posted,
 		map[string]any{"agent_id": agent.ID.String(), "account_id": agent.AccountID.String(), "reason": "agent closed"})
 	if ledgerReason(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS {
 		return false, nil

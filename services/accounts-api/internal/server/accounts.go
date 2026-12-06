@@ -60,30 +60,43 @@ func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.Accou
 
 // ListAccountTransactions returns the account's active holds (first page only) and its posted transactions, newest first.
 func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListAccountTransactionsParams) {
-	limit := defaultPageLimit
-	if params.Limit != nil {
-		limit = *params.Limit
-	}
-	cursor := ""
-	if params.Cursor != nil {
-		cursor = *params.Cursor
-	}
-	if limit < 1 || limit > maxPageLimit {
-		writeError(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 200")
-		return
-	}
-	if _, err := uuid.Parse(cursor); cursor != "" && err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued")
+	limit, cursor, ok := activityPaging(w, params.Limit, params.Cursor)
+	if !ok {
 		return
 	}
 	account, ok := s.ownAccount(w, r, id)
 	if !ok {
 		return
 	}
+	s.writeActivity(w, r, account.LedgerAccountID, ledgerCode(account.ID), limit, cursor)
+}
 
+// activityPaging reads and checks the limit and cursor of an activity list.
+func activityPaging(w http.ResponseWriter, limitParam *int, cursorParam *string) (limit int, cursor string, ok bool) {
+	limit = defaultPageLimit
+	if limitParam != nil {
+		limit = *limitParam
+	}
+	if cursorParam != nil {
+		cursor = *cursorParam
+	}
+	if limit < 1 || limit > maxPageLimit {
+		writeError(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 200")
+		return 0, "", false
+	}
+	if _, err := uuid.Parse(cursor); cursor != "" && err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued")
+		return 0, "", false
+	}
+	return limit, cursor, true
+}
+
+// writeActivity lists a ledger account's active holds (first page only) and posted transactions, newest first. code is
+// the account's ledger code, which says which entries of a transaction are its own.
+func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, limit int, cursor string) {
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
-	ledgerID := account.LedgerAccountID.String()
+	ledgerID := ledgerAccountID.String()
 	page := api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}}
 	txs, err := s.ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{
 		AccountId: ledgerID, NewestFirst: true, Limit: int32(limit), PageToken: cursor, //nolint:gosec // limit is 1 to 200
@@ -92,7 +105,6 @@ func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request,
 		ledgerFailure("ledger list transactions", err).write(w)
 		return
 	}
-	code := ledgerCode(account.ID)
 	for _, tx := range txs.GetTransactions() {
 		tid, err := uuid.Parse(tx.GetId())
 		if err != nil {

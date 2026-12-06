@@ -149,9 +149,9 @@ func (q *Queries) GetAgentForCustomer(ctx context.Context, arg GetAgentForCustom
 
 const insertAgent = `-- name: InsertAgent :one
 insert into agents (account_id, name, external_ref, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants,
-                    expires_at, create_fingerprint, opening_allocation_minor)
+                    expires_at, create_fingerprint, opening_allocation_minor, created_by_client_id)
 values ($1, $2, $3, $4, $5, $6, $7,
-        $8, $9, $10)
+        $8, $9, $10, $11)
 on conflict (account_id, external_ref) do nothing
 returning id
 `
@@ -167,6 +167,7 @@ type InsertAgentParams struct {
 	ExpiresAt              *time.Time
 	CreateFingerprint      []byte
 	OpeningAllocationMinor int64
+	CreatedByClientID      *uuid.UUID
 }
 
 // No row back means the external reference is already used on this account.
@@ -182,10 +183,64 @@ func (q *Queries) InsertAgent(ctx context.Context, arg InsertAgentParams) (uuid.
 		arg.ExpiresAt,
 		arg.CreateFingerprint,
 		arg.OpeningAllocationMinor,
+		arg.CreatedByClientID,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listAgentsForAccount = `-- name: ListAgentsForAccount :many
+select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id from agents
+ where account_id = $1 and ($2::uuid is null or id < $2::uuid)
+ order by id desc limit $3
+`
+
+type ListAgentsForAccountParams struct {
+	AccountID uuid.UUID
+	After     *uuid.UUID
+	Max       int32
+}
+
+// Newest first by ID (a UUIDv7, so by creation time). The caller asks for one more row than a page to know whether a
+// next page exists.
+func (q *Queries) ListAgentsForAccount(ctx context.Context, arg ListAgentsForAccountParams) ([]Agent, error) {
+	rows, err := q.db.Query(ctx, listAgentsForAccount, arg.AccountID, arg.After, arg.Max)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Agent
+	for rows.Next() {
+		var i Agent
+		if err := rows.Scan(
+			&i.ID,
+			&i.AccountID,
+			&i.Name,
+			&i.ExternalRef,
+			&i.LedgerAccountID,
+			&i.Status,
+			&i.PerTxnLimitMinor,
+			&i.DailyLimitMinor,
+			&i.BlockedMccs,
+			&i.AllowedMerchants,
+			&i.ExpiresAt,
+			&i.Version,
+			&i.CreateFingerprint,
+			&i.OpeningAllocationMinor,
+			&i.OpeningAllocationStatus,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CreatedByClientID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listClosingAgentIDs = `-- name: ListClosingAgentIDs :many

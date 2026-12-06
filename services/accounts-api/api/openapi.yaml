@@ -69,6 +69,7 @@ paths:
     get:
       operationId: getAccount
       summary: The account with its posted, held and available balance.
+      description: Open to a client token with the agents scope, so a gateway can show what is left to allocate.
       parameters:
         - $ref: '#/components/parameters/AccountId'
       responses:
@@ -214,7 +215,7 @@ paths:
         repeat of a finished agent returns its stored state with 200 and no card number; the same external_ref with a
         different body is 409 idempotency_conflict. A request that fails part way is finished by the next one. An
         opening allocation the main balance cannot cover is not an error: the agent is created with a zero balance and
-        allocation.status says refused.
+        allocation.status says refused. Open to a client token with the agents scope; the agent then records the client in created_by_client_id.
       parameters:
         - $ref: '#/components/parameters/AccountId'
       requestBody:
@@ -248,10 +249,50 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+    get:
+      operationId: listAgents
+      summary: The account's agents with their balances, newest first, with cursor paging.
+      description: Open to a client token with the agents scope.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: limit
+          in: query
+          required: false
+          description: Agents per page, 1 to 100, default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          required: false
+          description: The next_cursor of the previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentList'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /v1/agents/{id}:
     get:
       operationId: getAgent
       summary: One agent with its rules, status and balance.
+      description: Open to a client token with the agents scope.
       parameters:
         - $ref: '#/components/parameters/AgentId'
       responses:
@@ -277,7 +318,7 @@ paths:
       description: >-
         Absent fields stay as they are; lists replace the whole list. expires_at can be moved but not removed. A
         change raises the version and publishes agent.updated; a patch that changes nothing does neither. A pending,
-        closing or closed agent is 409 invalid_state.
+        closing or closed agent is 409 invalid_state. Open to a client token with the agents scope.
       parameters:
         - $ref: '#/components/parameters/AgentId'
       requestBody:
@@ -308,7 +349,7 @@ paths:
       summary: Start closing an agent.
       description: >-
         Marks the agent closing, which declines like frozen, and publishes agent.updated. A job then waits for its
-        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. An agent that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first.
+        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. An agent that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first. Open to a client token with the agents scope.
       parameters:
         - $ref: '#/components/parameters/AgentId'
       responses:
@@ -321,6 +362,157 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/agents/{id}/transactions:
+    get:
+      operationId: listAgentTransactions
+      summary: The agent's active holds and posted transactions, newest first, with cursor paging.
+      description: >-
+        Like the account's list, for the agent's sub-account. Open to a client token with the agents scope.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+        - name: limit
+          in: query
+          required: false
+          description: Transactions per page, 1 to 200, default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityPage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/agents/{id}/allocations:
+    post:
+      operationId: allocateToAgent
+      summary: Move money from the main balance to the agent's sub-account.
+      description: >-
+        Idempotency-Key is required and scoped to the caller (a customer, or one API client), the route and the agent; a
+        repeat returns the stored reply and moves nothing. Refused above the main balance's available funds
+        (422 insufficient_funds), and for a pending, closing or closed agent (409 invalid_state). A refusal is not
+        stored. Open to a client token with the agents scope.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentMovementRequest'
+      responses:
+        '201':
+          description: Moved, or the stored reply of the same request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentMovement'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/agents/{id}/returns:
+    post:
+      operationId: returnFromAgent
+      summary: Move unspent money from the agent's sub-account back to the main balance.
+      description: >-
+        Like an allocation the other way. Refused above the sub-account's available funds, so money that is held cannot
+        be returned (422 insufficient_funds). Open to a client token with the agents scope.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentMovementRequest'
+      responses:
+        '201':
+          description: Moved, or the stored reply of the same request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentMovement'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/agents/{id}/card:
+    post:
+      operationId: replaceAgentCard
+      summary: Replace the agent's card. The new number appears only in this reply.
+      description: >-
+        Closes the agent's open card and issues a new one in one transaction, then publishes agent.updated with the new
+        card's hash and expiry. Idempotency-Key is required, scoped like an allocation; a repeat returns the same card
+        without the number. A pending, closing or closed agent is 409 invalid_state. The old number stops working once
+        policy has applied the event. Open to a client token with the agents scope.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Issued, or the stored reply of the same request (without the number).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
@@ -898,3 +1090,39 @@ components:
         scope:
           type: string
           description: The client's scopes, separated by spaces.
+    AgentList:
+      type: object
+      required: [agents]
+      properties:
+        agents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+    AgentMovementRequest:
+      type: object
+      required: [amount_minor]
+      properties:
+        amount_minor:
+          type: integer
+          format: int64
+          description: 1 to 999999999999.
+    AgentMovement:
+      type: object
+      required: [transaction_id, agent_id, kind, amount_minor]
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+          description: The ledger transaction that moved the money.
+        agent_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [allocation, return]
+        amount_minor:
+          type: integer
+          format: int64
