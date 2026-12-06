@@ -7,40 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday/closedaytest"
 )
-
-// fakePour answers CloseDay with the first status and GetBatch with the next ones, one per call.
-type fakePour struct {
-	closed   []string
-	statuses []string
-	polls    atomic.Int32
-	closeErr error
-}
-
-func (f *fakePour) CloseDay(_ context.Context, in *pourv1.CloseDayRequest, _ ...grpc.CallOption) (*pourv1.CloseDayResponse, error) {
-	f.closed = append(f.closed, in.GetBusinessDate())
-	if f.closeErr != nil {
-		return nil, f.closeErr
-	}
-	return &pourv1.CloseDayResponse{Batch: &pourv1.Batch{BusinessDate: in.GetBusinessDate(), Status: "running"}}, nil
-}
-
-func (f *fakePour) GetBatch(_ context.Context, in *pourv1.GetBatchRequest, _ ...grpc.CallOption) (*pourv1.GetBatchResponse, error) {
-	i := int(f.polls.Add(1)) - 1
-	if i >= len(f.statuses) {
-		i = len(f.statuses) - 1
-	}
-	return &pourv1.GetBatchResponse{Batch: &pourv1.Batch{BusinessDate: in.GetBusinessDate(), Status: f.statuses[i], NetMinor: 527}}, nil
-}
 
 func TestCutDay_PostsTheKeyAndReadsTheDate(t *testing.T) {
 	var gotKey, gotBody string
@@ -99,21 +73,21 @@ func TestCutDay_RefusalShowsTheCodeNotTheBody(t *testing.T) {
 }
 
 func TestSettle_WaitsForComputed(t *testing.T) {
-	p := &fakePour{statuses: []string{"running", "running", "computed"}}
+	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "running", "computed"}}}
 	b, err := Settle(context.Background(), p, "2026-12-06", time.Nanosecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.GetStatus() != "computed" || b.GetNetMinor() != 527 || p.polls.Load() != 3 {
-		t.Errorf("batch %v after %d polls, want computed after 3", b, p.polls.Load())
+	if b.GetStatus() != "computed" || b.GetNetMinor() != 527 || p.Polls != 3 {
+		t.Errorf("batch %v after %d polls, want computed after 3", b, p.Polls)
 	}
-	if len(p.closed) != 1 || p.closed[0] != "2026-12-06" {
-		t.Errorf("closed %v, want the date once", p.closed)
+	if len(p.Closed) != 1 || p.Closed[0] != "2026-12-06" {
+		t.Errorf("closed %v, want the date once", p.Closed)
 	}
 }
 
 func TestSettle_BlockedIsAnAnswerNotAnError(t *testing.T) {
-	p := &fakePour{statuses: []string{"blocked"}}
+	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"blocked"}}}
 	b, err := Settle(context.Background(), p, "2026-12-06", time.Nanosecond)
 	if err != nil || b.GetStatus() != "blocked" {
 		t.Errorf("batch %v err %v, want blocked and no error", b, err)
@@ -121,7 +95,7 @@ func TestSettle_BlockedIsAnAnswerNotAnError(t *testing.T) {
 }
 
 func TestSettle_GivesUpWhenTheContextEnds(t *testing.T) {
-	p := &fakePour{statuses: []string{"running"}}
+	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	_, err := Settle(ctx, p, "2026-12-06", time.Millisecond)
@@ -131,7 +105,7 @@ func TestSettle_GivesUpWhenTheContextEnds(t *testing.T) {
 }
 
 func TestSettle_CloseDayFailureIsReturned(t *testing.T) {
-	p := &fakePour{statuses: []string{"computed"}, closeErr: status.Error(codes.Unavailable, "temporal is down")}
+	p := &closedaytest.Pour{CloseErr: status.Error(codes.Unavailable, "temporal is down")}
 	if _, err := Settle(context.Background(), p, "2026-12-06", time.Nanosecond); status.Code(err) != codes.Unavailable {
 		t.Errorf("error %v, want Unavailable", err)
 	}

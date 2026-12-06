@@ -44,12 +44,12 @@ Anyone who can reach the ledger's gRPC port can fund an account: the local and d
 - The session lasts 15 minutes. A `401` prints "run drizzlectl login again".
 - `card issue`, `scenario` and `capture` use a fresh `Idempotency-Key` per run, so a retry after a lost reply issues a second card or queues a second clearing record, which `pour` then posts as a second purchase.
 - Every acceptance scenario is meant to be a `drizzlectl scenario <name>` command; the five card scenarios are there, the rest arrive with their milestones.
-- `close-day` closes whichever date network-sim has open and takes no date, so running it again after a lost network-sim reply closes the next day: check `GET /v1/clearing-files/{date}` first. A blocked day is not retried by the command. Running `pour`'s `CloseDay` again for a date whose file was rejected is not exposed by the command yet (the end-to-end harness does it directly, `ReSettle`).
+- `close-day` closes whichever date network-sim has open and takes no date: within one run each cut after the first names the day after the last, but running the command again after a lost network-sim reply closes the next day, so check `GET /v1/clearing-files/{date}` first. The command checks that `pour` answers before the first cut, but a `pour` failure after a cut still leaves that date cut and never closed, and the command cannot go back to it: close it with `pour`'s `CloseDay` directly. A blocked day is not retried by the command. Running `pour`'s `CloseDay` again for a date whose file was rejected is not exposed by the command yet (the end-to-end harness does it directly, `ReSettle`).
 - Errors never repeat the request body, which could hold a password or a card number.
 
 ## Layout
 
 - `cmd/drizzlectl/`: the binary's entry point; wires the real HTTP client, ledger connection and config directory.
 - `fund/`: the funding posting (`Funder.Credit`), exported.
-- `closeday/`: the day close (`CutDay` on network-sim, `Settle` on pour), exported; the end-to-end harness uses it too.
+- `closeday/`: the day close (`CutDay` on network-sim, `Settle` on pour), exported; the end-to-end harness uses it too. `closeday/closedaytest` is a fake of pour's two calls for tests.
 - `internal/cli/`: the commands, `ParseAmount` and the scenario setup. Nothing outside this folder can import it.

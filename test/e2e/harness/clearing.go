@@ -17,7 +17,10 @@ import (
 )
 
 // settleWithin bounds one day close: pour retries a file network-sim has not cut without limit.
-const settleWithin = 3 * time.Minute
+const (
+	settleWithin    = 3 * time.Minute
+	retryBlockedFor = 10 * time.Second
+)
 
 // Day is one closed business day: what network-sim cut and what pour made of it.
 type Day struct {
@@ -55,15 +58,25 @@ func (s *Stack) CloseDays(t testing.TB, n int) {
 }
 
 // ReSettle has pour close a date again, as after a rejected file was corrected, and waits for the outcome.
+//
+// Pour writes the batch as blocked before Temporal closes the failed run, so for a moment CloseDay still returns the old
+// run and its blocked batch, and a close made in that moment starts nothing. A blocked answer is therefore asked again
+// for retryBlockedFor; only a close that starts a new run can come back computed.
 func (s *Stack) ReSettle(t testing.TB, date string) *pourv1.Batch {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
 	defer cancel()
-	b, err := closeday.Settle(ctx, s.Pour, date, 100*time.Millisecond)
-	if err != nil {
-		t.Fatalf("pour closing %s again: %v", date, err)
+	giveUp := time.Now().Add(retryBlockedFor)
+	for {
+		b, err := closeday.Settle(ctx, s.Pour, date, 100*time.Millisecond)
+		if err != nil {
+			t.Fatalf("pour closing %s again: %v", date, err)
+		}
+		if b.GetStatus() != "blocked" || time.Now().After(giveUp) {
+			return b
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return b
 }
 
 // Records lists the clearing records of the date's accepted file, in seq order.

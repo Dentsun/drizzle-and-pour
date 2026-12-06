@@ -44,6 +44,6 @@ The harness starts the services as host processes (ADR 0048), so `pour` and Temp
 ## Consequences
 
 - A full `make test-e2e` moves the business date on by about 26 days. DE15 carries no year, so card-auth picks the one nearest the real clock (ADR 0063); on a stack that is run again and again without `make down`, the date passes half a year from the real clock after about seven runs and hold expiry then lands in the wrong year. `make down` resets the date.
-- `close-day` closes whichever date is open and takes no date, so repeating it after a lost reply closes the next day. `closeday.CutDay` can name the expected date; the command does not expose it yet.
+- `close-day` closes whichever date is open and takes no date, so repeating it after a lost reply closes the next day. `closeday.CutDay` can name the expected date; the command passes it for every cut after the first of a run, so a run cannot close a day it did not expect, but it cannot protect a repeated command.
 - The incremental helper builds an ISO 8583 message in test code. It goes when `network-sim` can send incrementals.
 - The scenarios run against the services stack too (`DRIZZLE_E2E_EXTERNAL=1`), because the harness only needs `pour` on its published port.

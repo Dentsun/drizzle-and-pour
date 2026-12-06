@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
@@ -65,10 +67,19 @@ func (a *app) closeDay(ctx context.Context, args []string) error {
 		return fmt.Errorf("pour %s: %w", a.pourTarget, err)
 	}
 	defer func() { _ = closePour() }()
+	// The connection is lazy, so without this probe an unreachable pour is found only after the cut, which leaves the date
+	// cut and never closed.
+	if _, err := pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: "2000-01-01"}); err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("pour %s is not reachable, nothing was cut: %w", a.pourTarget, err)
+	}
+	expected := "" // the first cut closes whichever date is open; each later one names the day after the last cut
 	for i := 1; i <= days; i++ {
-		cut, err := closeday.CutDay(ctx, a.HTTP, a.simURL, "")
+		cut, err := closeday.CutDay(ctx, a.HTTP, a.simURL, expected)
 		if err != nil {
 			return err
+		}
+		if d, err := time.Parse(time.DateOnly, cut.BusinessDate); err == nil {
+			expected = d.AddDate(0, 0, 1).Format(time.DateOnly)
 		}
 		batch, err := settle(ctx, pour, cut.BusinessDate, a.Poll)
 		if err != nil {

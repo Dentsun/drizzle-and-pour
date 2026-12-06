@@ -157,13 +157,8 @@ func TestScenario_Refund(t *testing.T) {
 
 	stack.Refund(t, tap.LifecycleID, 540)
 	refunded := closedDay(t)
-	var refund *pourv1.ClearingRecord
-	for _, r := range stack.Records(t, refunded.BusinessDate) {
-		if r.GetKind() == "refund" {
-			refund = r
-		}
-	}
-	if refund == nil || refund.GetStatus() != "posted" || refund.GetAmountMinor() != 540 || refund.GetLedgerTransactionId() == "" {
+	refund := stack.RecordFor(t, refunded.BusinessDate, tap.LifecycleID)
+	if refund.GetKind() != "refund" || refund.GetStatus() != "posted" || refund.GetAmountMinor() != 540 || refund.GetLedgerTransactionId() == "" {
 		t.Errorf("refund record %+v, want a posted refund of 540", refund)
 	}
 	wantBalance(t, cust, 10000, 0)
@@ -232,7 +227,7 @@ func TestScenario_Clearing_TrialBalanceStaysBalanced(t *testing.T) {
 // exceptions reads clearing.exception events from pour's topic.
 type exceptions struct{ c *kafka.Consumer }
 
-// exceptionsFrom joins the clearing topic before the day is closed, so the group is there when the event is written.
+// exceptionsFrom starts a new consumer group, which reads the clearing topic from the start.
 func exceptionsFrom(t *testing.T) exceptions {
 	t.Helper()
 	c, err := kafka.NewConsumer(stack.KafkaBrokers, "e2e-clearing-"+uuid.NewString(), "drizzle.clearing.v1")

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday/closedaytest"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund/fundtest"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
@@ -50,7 +51,7 @@ type env struct {
 	probeCode   string                                          // what a bare authorization answers
 	scenario    func(name string, params map[string]any) string // the scenario reply body
 	days        []string                                        // the dates /v1/days/close answers with, in turn
-	pour        *fakePour
+	pour        *closedaytest.Pour
 }
 
 func newEnv(t *testing.T) *env {
