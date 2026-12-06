@@ -52,8 +52,8 @@ type Options struct {
 	// PANKey keys the card number HMAC, used as raw bytes.
 	PANKey []byte
 	// Deadline is the time a message has from receipt to its reply. PolicyBudget and LedgerBudget cap the policy call
-	// and each ledger call inside it. VoidInterval is the tick of the void loop.
-	Deadline, PolicyBudget, LedgerBudget, VoidInterval time.Duration
+	// and each ledger call inside it. VoidInterval is the tick of the void loop. MarkBudget bounds the void_pending mark.
+	Deadline, PolicyBudget, LedgerBudget, VoidInterval, MarkBudget time.Duration
 }
 
 // Handler answers 0100, 0400 and 0800 messages. It is safe for concurrent use and any number of replicas can share a

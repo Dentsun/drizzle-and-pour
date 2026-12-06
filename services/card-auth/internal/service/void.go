@@ -17,8 +17,6 @@ import (
 )
 
 const (
-	// markBudget bounds the void_pending mark, on a context of its own: the handler's is already spent.
-	markBudget = 20 * time.Millisecond
 	// voidCallTimeout bounds each call the void loop makes.
 	voidCallTimeout = 2 * time.Second
 )
@@ -27,7 +25,7 @@ const (
 // from the row: 91 when the mark took, the stored reply when the completion won the race. If the mark itself fails
 // there is no reply, and the network's retry or the stale takeover picks the message up again.
 func (h *Handler) markVoid(ctx context.Context, msg *moov.Message, r *request) (*moov.Message, string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markBudget)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.opts.MarkBudget)
 	defer cancel()
 	q := db.New(h.pool)
 	if _, err := q.MarkVoidPending(ctx, db.MarkVoidPendingParams{DedupeKey: r.key, Now: h.clock.Now()}); err != nil {
