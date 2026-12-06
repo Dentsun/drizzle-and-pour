@@ -4,7 +4,7 @@ Operator CLI. v0 came in sprint 2 (M2 close-out), more commands arrive with each
 
 ## Job
 
-A thin client over the public API, the simulators' control APIs and the ledger's funding posting. It holds no logic of its own, so a person can sign up, issue a card, fund it, tap it and read the balance by hand. Later milestones add the ops gRPC of `pour` and `recon` (`CloseDay`, `ResumeDay`, `ResolveException`).
+A thin client over the public API, the simulators' control APIs and the ledger's funding posting. It holds no logic of its own, so a person can sign up, issue a card, fund it, tap it and read the balance by hand. `close-day` is `pour`'s ops gRPC (`CloseDay`, then `GetBatch` until the batch is computed); later milestones add `ResumeDay` and `recon`'s `ResolveException`.
 
 ## Interfaces
 
@@ -20,10 +20,12 @@ A thin client over the public API, the simulators' control APIs and the ledger's
   | `tap --card --expiry --amount 4.50 [--merchant]` | One authorization through network-sim. The merchant sets the category (default `SIMCOFFEE000001`, MCC 5814; `SIMCASINO000001` is 7995), so there is no `--mcc` flag |
   | `status --account` | Posted, held and available in minor units, and the active holds |
   | `scenario <name>` | Signs up a throwaway customer, issues and funds the cards, waits until `policy` knows them, plays the network-sim scenario and checks it: each step's expected code, plus, for `race-last-funds`, exactly one approval and `51` for the rest (INV-4), and for `duplicate-request`, the same code `00`, approval code and lifecycle on every reply (INV-5). Exits non-zero on any miss. The scenarios are `approved-tap`, `decline-matrix`, `duplicate-request`, `race-last-funds`, `reversal` |
+  | `capture --lifecycle --amount 5.40 [--final=false]` | Queues a purchase clearing record on network-sim's open business date (`POST /v1/captures`), as a scripted merchant. It is not capped at the authorized amount, so `capture --amount 5.40` on a $4.50 tap clears the tip. `--final=false` leaves the rest of the hold for a later capture |
+  | `close-day [--days N]` | For each of N days (1 to 31, default 1): `POST /v1/days/close` on network-sim, then `pour`'s `CloseDay` for the date it returns, then waits (up to two minutes a day) until the batch is `computed` and prints `business_date D status S records R net N`. A `blocked` batch (a rejected file or an unknown card) is printed and ends the run with exit 1 |
 
   Amounts are text parsed into integer cents (`ParseAmount`): `100.00` is 10000, `4.5` is 450, and `1.005`, a sign or an exponent is refused. No float is involved.
 
-- **Calls:** `accounts-api` (`DRIZZLE_ACCOUNTS_URL`, default `http://127.0.0.1:8090`), `network-sim` (`DRIZZLE_NETWORK_SIM_URL`, default `http://127.0.0.1:8091`) and the ledger's gRPC (`DRIZZLE_LEDGER_TARGET`, default `127.0.0.1:9101`, plaintext). Later: `bank-sim`, `pour` and `recon` ops gRPC (behind basic auth when hosted).
+- **Calls:** `accounts-api` (`DRIZZLE_ACCOUNTS_URL`, default `http://127.0.0.1:8090`), `network-sim` (`DRIZZLE_NETWORK_SIM_URL`, default `http://127.0.0.1:8091`), the ledger's gRPC (`DRIZZLE_LEDGER_TARGET`, default `127.0.0.1:9101`, plaintext) and `pour`'s gRPC (`DRIZZLE_POUR_TARGET`, default `127.0.0.1:9121`, plaintext). Later: `bank-sim` and `recon` ops gRPC (behind basic auth when hosted).
 - **Events:** None.
 
 ## Data
@@ -42,10 +44,12 @@ Anyone who can reach the ledger's gRPC port can fund an account: the local and d
 - The session lasts 15 minutes. A `401` prints "run drizzlectl login again".
 - `card issue` and `scenario` use a fresh `Idempotency-Key` per run, so a retry after a lost reply issues a second card.
 - Every acceptance scenario is meant to be a `drizzlectl scenario <name>` command; the five card scenarios are there, the rest arrive with their milestones.
+- `close-day` closes whichever date network-sim has open and takes no date, so running it again after a lost network-sim reply closes the next day: check `GET /v1/clearing-files/{date}` first. A blocked day is not retried by the command. A rejected file is corrected at network-sim (the fault switched off) and `pour`'s `CloseDay` called again for that date.
 - Errors never repeat the request body, which could hold a password or a card number.
 
 ## Layout
 
 - `cmd/drizzlectl/`: the binary's entry point; wires the real HTTP client, ledger connection and config directory.
 - `fund/`: the funding posting (`Funder.Credit`), exported.
+- `closeday/`: the day close (`CutDay` on network-sim, `Settle` on pour), exported; the end-to-end harness uses it too.
 - `internal/cli/`: the commands, `ParseAmount` and the scenario setup. Nothing outside this folder can import it.

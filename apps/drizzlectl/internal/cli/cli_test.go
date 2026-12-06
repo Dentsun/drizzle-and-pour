@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund/fundtest"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
@@ -30,13 +31,14 @@ type seen struct {
 }
 
 type env struct {
-	t        *testing.T
-	srv      *httptest.Server
-	ledger   *fundtest.Ledger
-	dialed   string
-	dir      string
-	vars     map[string]string
-	out, err bytes.Buffer
+	t          *testing.T
+	srv        *httptest.Server
+	ledger     *fundtest.Ledger
+	dialed     string
+	pourDialed string
+	dir        string
+	vars       map[string]string
+	out, err   bytes.Buffer
 
 	mu          sync.Mutex
 	requests    []seen
@@ -47,6 +49,8 @@ type env struct {
 	answerFor   func(pan string) string                         // overrides probeCode per card number
 	probeCode   string                                          // what a bare authorization answers
 	scenario    func(name string, params map[string]any) string // the scenario reply body
+	days        []string                                        // the dates /v1/days/close answers with, in turn
+	pour        *fakePour
 }
 
 func newEnv(t *testing.T) *env {
@@ -110,6 +114,21 @@ func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]a
 			code = e.answerFor(fmt.Sprint(body["pan"]))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"lifecycle_id": "000000000000001", "stan": "000001", "response_code": code, "approval_code": "A1B2C3"})
+	case r.URL.Path == "/v1/days/close":
+		e.mu.Lock()
+		if len(e.days) == 0 {
+			e.mu.Unlock()
+			w.WriteHeader(409)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "date_not_open", "message": "no"})
+			return
+		}
+		date := e.days[0]
+		e.days = e.days[1:]
+		e.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "record_count": 2, "net_minor": 527})
+	case r.URL.Path == "/v1/captures":
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"capture_id": "cap-1", "business_date": "2026-12-06"})
 	case strings.HasPrefix(r.URL.Path, "/v1/scenarios/"):
 		name := strings.TrimPrefix(r.URL.Path, "/v1/scenarios/")
 		if e.scenario != nil {
@@ -135,6 +154,10 @@ func (e *env) run(args ...string) int {
 		DialLedger: func(target string) (fund.Ledger, func() error, error) {
 			e.dialed = target
 			return e.ledger, func() error { return nil }, nil
+		},
+		DialPour: func(target string) (closeday.Pour, func() error, error) {
+			e.pourDialed = target
+			return e.pour, func() error { return nil }, nil
 		},
 		Poll:   time.Nanosecond,
 		Stdout: &e.out, Stderr: &e.err,
