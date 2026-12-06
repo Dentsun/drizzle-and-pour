@@ -24,9 +24,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
-	"github.com/Dentsun/drizzle-and-pour/test/fund"
 )
 
 // ErrInfraDown means Postgres, Kafka or Kafka Connect is not reachable: the Compose stack is not up.
