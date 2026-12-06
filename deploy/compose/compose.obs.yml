@@ -20,6 +20,8 @@ services:
     volumes:
       - ./obs/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - promdata:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${DRIZZLE_PROMETHEUS_PORT:-9090}:9090"
     environment:

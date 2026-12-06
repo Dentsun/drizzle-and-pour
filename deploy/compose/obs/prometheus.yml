@@ -17,3 +17,8 @@ scrape_configs:
   - job_name: temporal
     static_configs:
       - targets: [temporal:8000]
+  # The ledger runs as a host process in the end-to-end and load runs, so it is down whenever those are not running.
+  # shortcut: assumes Docker Desktop's host proxy; on Linux host-gateway cannot reach a loopback-only listener. Upgrade: bind the ledger's metrics to the bridge address.
+  - job_name: ledger
+    static_configs:
+      - targets: [host.docker.internal:9102]

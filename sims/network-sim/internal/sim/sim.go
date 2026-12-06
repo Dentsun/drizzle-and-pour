@@ -111,6 +111,8 @@ type Outcome struct {
 	TimedOut bool `json:"timed_out,omitempty"`
 	// TimeoutReversalCode is the 0410 code of the reversal the network sent after a 0100 timed out.
 	TimeoutReversalCode string `json:"timeout_reversal_code,omitempty"`
+	// SendLatency is how long the 0100 waited for its reply; the load run reads it. It is not part of the API reply.
+	SendLatency time.Duration `json:"-"`
 }
 
 var currencies = map[string]string{"USD": "840", "EUR": "978", "GBP": "826"}
@@ -208,7 +210,10 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 		go func() { _, _ = s.send(context.WithoutCancel(ctx), req, s.opts.ReplyTimeout) }()
 		err = iso8583.ErrTimeout
 	} else {
+		// The service clock's readings carry no monotonic time, so a wall-clock step mid-run would skew the gate's figure.
+		sentAt := time.Now()
 		reply, err = s.send(ctx, req, s.opts.ReplyTimeout)
+		out.SendLatency = time.Since(sentAt)
 	}
 	if err != nil {
 		// Whatever went wrong, the 0100 may have reached the issuer, so the call must end in a reply the API can store: a

@@ -31,3 +31,6 @@ ROADMAP.md
 *.test
 *.out
 coverage.*
+
+# Load run reports (make load)
+test/load/results/

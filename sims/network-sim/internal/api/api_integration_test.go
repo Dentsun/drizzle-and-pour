@@ -19,6 +19,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/load"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/networksimtest"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
@@ -287,5 +288,107 @@ func TestAuthorizations_ConnectionClosedAfterSend_IsATimeoutAndIsStored(t *testi
 	sent := broken.sends.Load()
 	if again, got := e.do(http.MethodPost, "/v1/authorizations", "k1", tap); again != http.StatusOK || got != body || broken.sends.Load() != sent {
 		t.Errorf("retry: status %d, %d sends after %d, want the stored reply and no new message", again, broken.sends.Load(), sent)
+	}
+}
+
+const loadBody = `{"cards":[{"pan":"9999420000000012","expiry":"2912"}],"rate_per_second":5,"duration_seconds":1}`
+
+func TestLoad_Duplicate(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Duplicate(t, call(e, "/v1/load", "k1", loadBody))
+	if n, a := e.sent("0100"), e.count(t, "authorizations"); n != 5 || a != 5 {
+		t.Errorf("%d 0100 messages and %d authorizations for one key, want 5 each (one run)", n, a)
+	}
+}
+
+func TestLoad_Concurrent(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Concurrent(t, 4, call(e, "/v1/load", "k1", loadBody))
+	if n, a := e.sent("0100"), e.count(t, "authorizations"); n != 5 || a != 5 {
+		t.Errorf("%d 0100 messages and %d authorizations for one key under 4 concurrent calls, want 5 each (one run)", n, a)
+	}
+}
+
+func TestLoad_ReportsTheResultAsJSON(t *testing.T) {
+	e := newEnv(t)
+	status, body := e.do(http.MethodPost, "/v1/load", "k1", loadBody)
+	var res struct {
+		Planned, Sent, Approved, Errors int
+		Latency                         struct{ P50, P99, Max float64 } `json:"latency_ms"`
+		ResponseCodes                   map[string]int                  `json:"response_codes"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil || status != http.StatusOK {
+		t.Fatalf("status %d: %s (%v)", status, body, err)
+	}
+	if res.Planned != 5 || res.Sent != 5 || res.Approved != 5 || res.Errors != 0 || res.ResponseCodes["00"] != 5 {
+		t.Errorf("result %s, want 5 planned, sent and approved with code 00", body)
+	}
+}
+
+func TestLoad_BadBody_400AndNothingSent(t *testing.T) {
+	e := newEnv(t)
+	for _, body := range []string{
+		`{"cards":[],"rate_per_second":5,"duration_seconds":1}`,
+		`{"cards":[{"pan":"9999420000000012","expiry":"2912"}],"rate_per_second":0,"duration_seconds":1}`,
+		`{"cards":[{"pan":"9999420000000012","expiry":"2912"}],"rate_per_second":5,"duration_seconds":1,"surprise":1}`,
+	} {
+		if status, got := e.do(http.MethodPost, "/v1/load", "k1", body); status != http.StatusBadRequest {
+			t.Errorf("status %d for %s: %s, want 400", status, body, got)
+		}
+	}
+	if n := e.sent("0100"); n != 0 {
+		t.Errorf("%d messages sent for refused requests, want none", n)
+	}
+}
+
+// A run can outlast the ordinary stale window, so a duplicate sent during one must not take its claim over.
+func TestLoad_ClaimOlderThanTheOrdinaryWindow_IsNotTakenOver(t *testing.T) {
+	e := newEnv(t)
+	fp, err := fingerprint([]byte(loadBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.handler.staleAfter = time.Minute
+	_, err = e.db.Owner.Exec(context.Background(),
+		"insert into idempotency_replies (scope, key, fingerprint, claimed_at) values ('POST /v1/load', 'k1', $1, $2)",
+		fp, e.clock.Now().Add(-2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.handler.poll = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/load", strings.NewReader(loadBody))
+	req.Header.Set("Idempotency-Key", "k1")
+	e.srv.ServeHTTP(httptest.NewRecorder(), req)
+	if n := e.sent("0100"); n != 0 {
+		t.Errorf("%d messages sent: the duplicate took over a claim that may belong to a live run", n)
+	}
+}
+
+// A claim older than the extended window has no live owner even for a load run, so a retry takes it over.
+func TestLoad_ClaimOlderThanTheExtendedWindow_IsTakenOver(t *testing.T) {
+	e := newEnv(t)
+	fp, err := fingerprint([]byte(loadBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.handler.staleAfter = time.Minute
+	_, err = e.db.Owner.Exec(context.Background(),
+		"insert into idempotency_replies (scope, key, fingerprint, claimed_at) values ('POST /v1/load', 'k1', $1, $2)",
+		fp, e.clock.Now().Add(-time.Minute-(load.MaxSeconds+1)*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.do(http.MethodPost, "/v1/load", "k1", loadBody); status != http.StatusOK || e.sent("0100") != 5 {
+		t.Errorf("status %d %s, %d messages; want the retry to run the load once", status, body, e.sent("0100"))
+	}
+}
+
+func TestLoad_UnknownMerchant_404AndNothingSent(t *testing.T) {
+	e := newEnv(t)
+	body := `{"cards":[{"pan":"9999420000000012","expiry":"2912"}],"rate_per_second":5,"duration_seconds":1,"merchant_id":"NOSUCHMERCHANT1"}`
+	if status, got := e.do(http.MethodPost, "/v1/load", "k1", body); status != http.StatusNotFound || e.sent("0100") != 0 {
+		t.Errorf("status %d %s, %d messages; want 404 and none sent", status, got, e.sent("0100"))
 	}
 }
