@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -282,14 +283,11 @@ func incrementHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1
 //   - increment_key empty: a full release (amount 0, or at least the remaining held: status reversed) or a
 //     partial one (the hold stays active);
 //   - increment_key set: only that increment's stored amount comes back; if the increment never landed, a
-//     tombstone event under its key makes a late IncrementHold fail.
+//     tombstone event under its key makes a late IncrementHold fail. An increment is voided once per hold
+//     (ADR 0037): a later void under another release key returns the hold as it is, even when it has ended.
 //
 // A partial release or a void lowers authorized_minor and held_minor together; a full release leaves authorized_minor
 // as it was and sets held_minor to 0.
-//
-// shortcut: a second void of the same increment under a different release key is not recognised and frees
-// base-authorization money the network still treats as approved (place 2000, increment 300, void under key A then
-// key B: held ends 1700), upgrade: store a voided-increment marker on the hold (needs a schema decision).
 func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldRequest) (*ledgerv1.ReleaseHoldResponse, error) {
 	if err := validateRelease(req); err != nil {
 		return nil, err
@@ -387,19 +385,30 @@ func voidIncrement(ctx context.Context, q *db.Queries, ev *events, hold db.Hold,
 	case !unseen && inc.Kind != eventIncrement && inc.Kind != eventTombstone:
 		return nil, errNotIncrement
 	}
-	amount := int64(0)
-	if !unseen && inc.Kind == eventIncrement {
-		amount = min(inc.AmountMinor, hold.HeldMinor)
-	}
-	// The void's own key is claimed in every branch, so reusing it later for another release replays this void.
-	claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, amount)
+	voided, err := q.IncrementVoided(ctx, db.IncrementVoidedParams{HoldID: hold.ID, VoidsKey: req.GetIncrementKey()})
 	if err != nil {
 		return nil, err
 	}
-	if !claimed {
+	amount := int64(0)
+	if !voided && !unseen && inc.Kind == eventIncrement {
+		amount = min(inc.AmountMinor, hold.HeldMinor)
+	}
+	// The void's own key is claimed in every branch, so reusing it later for another release replays this void.
+	// Only the first void of an increment carries the marker; the hold row lock orders concurrent voids.
+	voidsKey := pgtype.Text{String: req.GetIncrementKey(), Valid: !voided}
+	_, err = q.InsertIncrementVoid(ctx, db.InsertIncrementVoidParams{
+		HoldID: hold.ID, IdempotencyKey: req.GetIdempotencyKey(), AmountMinor: amount, VoidsKey: voidsKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
 		if _, err := storedEvent(ctx, q, hold, req.GetIdempotencyKey(), eventReverse); err != nil {
 			return nil, err
 		}
+		return &hold, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if voided {
 		return &hold, nil
 	}
 	if unseen {

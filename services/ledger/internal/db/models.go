@@ -54,6 +54,7 @@ type HoldEvent struct {
 	Kind           string
 	AmountMinor    int64
 	CreatedAt      time.Time
+	VoidsKey       pgtype.Text
 }
 
 type Outbox struct {

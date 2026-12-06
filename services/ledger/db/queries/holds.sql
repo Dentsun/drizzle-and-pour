@@ -29,6 +29,17 @@ values (@hold_id, @idempotency_key, @kind, @amount_minor)
 on conflict (idempotency_key) do nothing
 returning id;
 
+-- name: InsertIncrementVoid :one
+-- The idempotency claim of a void. voids_key names the increment this row is the first void of (ADR 0037); a later void
+-- of the same increment passes NULL. The arbiter is the key alone, so a clash on the voids_key index is an error.
+insert into hold_events (hold_id, idempotency_key, kind, amount_minor, voids_key)
+values (@hold_id, @idempotency_key, 'reverse', @amount_minor, sqlc.narg('voids_key'))
+on conflict (idempotency_key) do nothing
+returning id;
+
+-- name: IncrementVoided :one
+select exists (select 1 from hold_events where hold_id = @hold_id and voids_key = @voids_key::text);
+
 -- name: GetHoldEventByKey :one
 select hold_id, kind, amount_minor from hold_events where idempotency_key = @idempotency_key;
 
