@@ -239,6 +239,7 @@ func (s *Sim) ReverseForMerchant(ctx context.Context, merchant, lifecycleID stri
 	if err != nil {
 		return Outcome{}, err
 	}
+	// shortcut: not under the business-date lock queue() takes, so a racing capture can land in the file after this 0400; only the simulator can race, add the lock if a test needs it.
 	if t, err := s.q.LifecycleTotals(ctx, lifecycleID); err != nil {
 		return Outcome{}, err
 	} else if t.CapturedMinor > 0 {
