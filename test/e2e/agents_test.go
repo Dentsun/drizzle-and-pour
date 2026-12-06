@@ -3,6 +3,9 @@
 package e2e
 
 import (
+	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,4 +91,111 @@ func TestAcquirer_Authorize_TokenSpendsAgentBalanceOnce(t *testing.T) {
 	harness.Eventually(t, "the agent's hold released after the reversal", 15*time.Second, func() bool {
 		return stack.GetAgent(t, cl, a.Agent.ID).Balance.Held == 0
 	})
+}
+
+// API client: a client with the agents scope gets a token and can run agents, but not issue a card on the main account;
+// its secret is in the create reply only (not in a repeat of the create, not in the list); once revoked it gets no new token.
+func TestScenario_APIClient(t *testing.T) {
+	cust := stack.NewCustomer(t)
+	key := uuid.NewString()
+	created, _ := stack.CreateAPIClient(t, cust, key)
+	if created.Secret == "" || created.Status != "active" || !slices.Equal(created.Scopes, []string{"agents"}) {
+		t.Fatalf("created client %+v, want an active client with the agents scope and a secret", created)
+	}
+	token := stack.ClientToken(t, created.ID, created.Secret, http.StatusOK)
+	cl := harness.APIClient{ID: created.ID, Token: token}
+
+	stack.CreateAgent(t, cl, cust, map[string]any{"name": "e2e", "external_ref": uuid.NewString()})
+	stack.IssueCardAs(t, cl, cust, http.StatusForbidden)
+
+	again, raw := stack.CreateAPIClient(t, cust, key)
+	if again.ID != created.ID || again.Secret != "" || strings.Contains(string(raw), created.Secret) {
+		t.Errorf("repeat of the create answered %s, want the same client without its secret", raw)
+	}
+	if list := stack.ListAPIClients(t, cust); strings.Contains(string(list), created.Secret) {
+		t.Errorf("the client list carries the secret: %s", list)
+	}
+
+	if revoked := stack.RevokeAPIClient(t, cust, created.ID); revoked.Status != "revoked" {
+		t.Errorf("revoked client has status %q, want revoked", revoked.Status)
+	}
+	stack.ClientToken(t, created.ID, created.Secret, http.StatusUnauthorized)
+	if list := stack.ListAPIClients(t, cust); strings.Contains(string(list), created.Secret) {
+		t.Errorf("the client list carries the secret after the revoke: %s", list)
+	}
+}
+
+// Agent sub-accounts: $100 split into agents A ($50) and B ($20), each create sent twice. A tap on an agent card spends
+// only that agent's sub-account: A holds $35 while the main balance has $30 left, B declines the same tap with 51, and
+// a $40 top-up for B is refused because the main balance cannot cover it. The books balance throughout.
+func TestScenario_AgentSubAccounts(t *testing.T) {
+	cust := stack.NewCustomer(t)
+	stack.Fund(t, cust, 10000)
+	cl := stack.NewAPIClient(t, cust)
+	create := func(name string, opening int64) harness.AgentWithCard {
+		body := map[string]any{"name": name, "external_ref": uuid.NewString(), "opening_allocation_minor": opening}
+		first := stack.CreateAgent(t, cl, cust, body)
+		repeat := stack.CreateAgentWant(t, cl, cust, body, http.StatusOK)
+		if repeat.Agent.ID != first.Agent.ID || repeat.Card.Number != "" || repeat.Agent.Allocation.Status != "allocated" {
+			t.Fatalf("repeat of the create for %s answered %+v, want the same agent, an allocated opening and no card number", name, repeat)
+		}
+		return first
+	}
+	a, b := create("A", 5000), create("B", 2000)
+
+	if agents := stack.ListAgents(t, cl, cust); len(agents) != 2 {
+		t.Errorf("%d agents on the account, want 2", len(agents))
+	}
+	for _, c := range []struct {
+		name  string
+		agent harness.AgentWithCard
+		want  int64
+	}{{"A", a, 5000}, {"B", b, 2000}} {
+		var allocations int
+		for _, tx := range stack.AgentActivity(t, cl, c.agent.Agent.ID).Transactions {
+			if tx.Type == "agent_allocate" && tx.AmountMinor == c.want {
+				allocations++
+			}
+		}
+		if allocations != 1 {
+			t.Errorf("agent %s has %d opening allocations of %d, want 1", c.name, allocations, c.want)
+		}
+	}
+
+	stack.ProbeUntil(t, a.Card, 5001, coffeeShop, "51")
+	stack.ProbeUntil(t, b.Card, 3500, coffeeShop, "51")
+	tapA := stack.Authorize(t, a.Card, 3500, coffeeShop)
+	if tapA.ResponseCode != "00" {
+		t.Fatalf("a $35 tap on agent A answered %q, want 00", tapA.ResponseCode)
+	}
+	if got := stack.Authorize(t, b.Card, 3500, coffeeShop).ResponseCode; got != "51" {
+		t.Errorf("a $35 tap on agent B answered %q, want 51", got)
+	}
+	stack.AllocateToAgentWant(t, cl, b.Agent.ID, 4000, http.StatusUnprocessableEntity)
+	if got := stack.Authorize(t, b.Card, 3500, coffeeShop).ResponseCode; got != "51" {
+		t.Errorf("a $35 tap on agent B after the refused top-up answered %q, want 51", got)
+	}
+
+	wantBalance(t, cust, 3000, 0)
+	if holds := stack.Holds(t, cust); len(holds) != 0 {
+		t.Errorf("main account holds %+v, want none: the tap belongs to the agent's sub-account", holds)
+	}
+	if holds := stack.AgentActivity(t, cl, a.Agent.ID).Holds; len(holds) != 1 || holds[0].HeldMinor != 3500 || holds[0].LifecycleID != tapA.LifecycleID {
+		t.Errorf("agent A holds %+v, want one of $35 on lifecycle %s", holds, tapA.LifecycleID)
+	}
+	if holds := stack.AgentActivity(t, cl, b.Agent.ID).Holds; len(holds) != 0 {
+		t.Errorf("agent B holds %+v, want none", holds)
+	}
+	wantAgentBalance(t, cl, a.Agent.ID, "A", 5000, 3500)
+	wantAgentBalance(t, cl, b.Agent.ID, "B", 2000, 0)
+	if tb := stack.TrialBalance(t); !tb.Balanced {
+		t.Errorf("trial balance: debit-normal %d, credit-normal %d, want equal", tb.DebitNormalMinor, tb.CreditNormalMinor)
+	}
+}
+
+func wantAgentBalance(t *testing.T, cl harness.APIClient, agentID, name string, posted, held int64) {
+	t.Helper()
+	if b := stack.GetAgent(t, cl, agentID).Balance; b.Posted != posted || b.Held != held || b.Available != posted-held {
+		t.Errorf("agent %s balance %+v, want posted %d held %d", name, b, posted, held)
+	}
 }
