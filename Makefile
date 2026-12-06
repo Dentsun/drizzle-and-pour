@@ -10,6 +10,8 @@ GOLANGCI_LINT_VERSION      := 2.15.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 OAPI_CODEGEN_VERSION       := v2.9.0
+# Newest templ that still declares go 1.25 (ADR 0058). Keep it equal to the github.com/a-h/templ line in go.mod.
+TEMPL_VERSION              := v0.3.1020
 # Compose passes it to the migrate image (compose.services.yml).
 export GOOSE_VERSION
 
@@ -38,6 +40,7 @@ tools:
 	GOBIN="$(BIN)" go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 	GOBIN="$(BIN)" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 	GOBIN="$(BIN)" go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/a-h/templ/cmd/templ@$(TEMPL_VERSION)
 	bash scripts/install-golangci-lint.sh $(GOLANGCI_LINT_VERSION) "$(BIN)"
 
 lint:

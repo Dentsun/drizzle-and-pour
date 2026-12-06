@@ -1,0 +1,67 @@
+// Command dashboard serves the bare-bones web pages for a Drizzle customer: sign up, log in, the account, its agents and
+// its holds and postings. It reads only accounts-api.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/web"
+)
+
+const (
+	defaultAddr         = "127.0.0.1:8092"
+	defaultAccountsURL  = "http://127.0.0.1:8090"
+	shutdownGrace       = 10 * time.Second
+	readHeaderTimeout   = 5 * time.Second
+	handlerWriteTimeout = 30 * time.Second
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("dashboard stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func env(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func run(ctx context.Context) error {
+	h, err := web.New(web.Deps{AccountsURL: env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL)})
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Addr:              env("DRIZZLE_DASHBOARD_ADDR", defaultAddr),
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      handlerWriteTimeout,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	slog.Info("dashboard listening", "addr", srv.Addr)
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

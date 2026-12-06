@@ -165,3 +165,21 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:8091"]
+
+  # Reads only accounts-api, over REST (ADR 0058); no database, no keys.
+  dashboard:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: dashboard, SERVICE_DIR: apps }
+    depends_on:
+      accounts-api:
+        condition: service_healthy
+    environment:
+      DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
+      DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
+    ports:
+      - "127.0.0.1:${DRIZZLE_DASHBOARD_PORT:-8092}:8092"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "http://127.0.0.1:8092/healthz"]
