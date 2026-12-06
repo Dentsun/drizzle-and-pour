@@ -27,6 +27,18 @@ var Target = Thresholds{Rate: 100, Seconds: 300, P50Ms: 25, P99Ms: 100, MaxGener
 // cards are funded and inside their limits, so every tap must be approved.
 func Judge(r harness.LoadResult, th Thresholds) []string {
 	var out []string
+	if want := th.Rate * th.Seconds; r.Planned != want {
+		out = append(out, fmt.Sprintf("planned %d taps, the target is %d", r.Planned, want))
+	}
+	if r.RatePerSecond != th.Rate {
+		out = append(out, fmt.Sprintf("ran at rate %d a second, the target is %d", r.RatePerSecond, th.Rate))
+	}
+	if r.DurationSeconds != th.Seconds {
+		out = append(out, fmt.Sprintf("ran for a duration of %d s, the target is %d s", r.DurationSeconds, th.Seconds))
+	}
+	if r.Approved != r.Sent {
+		out = append(out, fmt.Sprintf("approved %d of %d sent taps", r.Approved, r.Sent))
+	}
 	if r.Sent != r.Planned {
 		out = append(out, fmt.Sprintf("sent %d of %d planned taps", r.Sent, r.Planned))
 	}
@@ -58,8 +70,10 @@ type Invariants struct {
 	CheckErrors int  `json:"check_errors_total"`
 }
 
-// ParseInvariants reads the ledger's metrics text. checked is false until the ledger has run its first check.
+// ParseInvariants reads the ledger's metrics text. checked is false until the ledger has run its first check, and
+// when a counter cannot be read: a misread counter would hide a rise.
 func ParseInvariants(metrics string) (inv Invariants, checked bool) {
+	unreadable := false
 	for _, line := range strings.Split(metrics, "\n") {
 		name, val, ok := strings.Cut(strings.TrimSpace(line), " ")
 		if !ok {
@@ -69,12 +83,14 @@ func ParseInvariants(metrics string) (inv Invariants, checked bool) {
 		case "ledger_invariant_ok":
 			checked, inv.OK = true, val == "1"
 		case "ledger_invariant_failures_total":
-			inv.Failures, _ = strconv.Atoi(val)
+			f, err := strconv.ParseFloat(val, 64)
+			inv.Failures, unreadable = int(f), unreadable || err != nil
 		case "ledger_invariant_check_errors_total":
-			inv.CheckErrors, _ = strconv.Atoi(val)
+			f, err := strconv.ParseFloat(val, 64)
+			inv.CheckErrors, unreadable = int(f), unreadable || err != nil
 		}
 	}
-	return inv, checked
+	return inv, checked && !unreadable
 }
 
 // JudgeInvariants returns why the ledger's invariants cannot be called intact after the run, or "". A check that could

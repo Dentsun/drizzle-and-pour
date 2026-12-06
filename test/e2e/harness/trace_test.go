@@ -34,3 +34,14 @@ func TestTraceIDOf(t *testing.T) {
 		}
 	}
 }
+
+func TestPadTraceID(t *testing.T) {
+	short := "abc123"
+	want := "00000000000000000000000000abc123"
+	if got := padTraceID(short); got != want {
+		t.Errorf("padTraceID(%q) = %q, want %q", short, got, want)
+	}
+	if got := padTraceID(want); got != want {
+		t.Errorf("padTraceID of a full ID = %q, want it unchanged", got)
+	}
+}

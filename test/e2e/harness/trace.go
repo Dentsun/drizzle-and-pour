@@ -93,10 +93,16 @@ func (s *Stack) FindTrace(t testing.TB, lifecycleID string) (traceID, rootServic
 		if status != http.StatusOK || json.Unmarshal(body, &res) != nil || len(res.Traces) == 0 {
 			return false
 		}
-		traceID, rootService = res.Traces[0].TraceID, res.Traces[0].RootServiceName
+		traceID, rootService = padTraceID(res.Traces[0].TraceID), res.Traces[0].RootServiceName
 		return true
 	})
 	return traceID, rootService
+}
+
+// padTraceID restores the leading zeros some Tempo versions trim from search results, so the ID equals the 32-hex one
+// in a traceparent header.
+func padTraceID(id string) string {
+	return strings.Repeat("0", max(0, 32-len(id))) + id
 }
 
 // WaitForServices waits until the trace holds spans from every named service and returns the services it holds.

@@ -66,7 +66,13 @@ func envInt(key string, def int) int {
 // ledgerInvariants reads the ledger's own metrics, not Prometheus, so the gate does not depend on a scrape.
 func ledgerInvariants(t *testing.T) (Invariants, bool) {
 	t.Helper()
-	resp, err := http.Get(stack.LedgerMetricsURL) //nolint:noctx // a local metrics read in a test
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stack.LedgerMetricsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +160,10 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	// Two intervals later a check has run that began after the last tap. The ledger exports no per-check success
 	// counter to wait on, so a check that could not read the database shows only as a rise in check_errors_total.
 	time.Sleep(2 * harness.InvariantInterval)
-	after, _ := ledgerInvariants(t)
+	after, readable := ledgerInvariants(t)
+	if !readable {
+		t.Fatal("the ledger's invariant metrics could not be read after the run")
+	}
 
 	rep := report{Target: th, Cards: nCards, Result: res}
 	rep.Invariants.Before, rep.Invariants.After = before, after

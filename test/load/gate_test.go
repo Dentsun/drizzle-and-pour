@@ -31,6 +31,10 @@ func TestJudge_FailsEachBreachedThreshold(t *testing.T) {
 		"short of the run": {func(r *harness.LoadResult) { r.Sent, r.Approved = 29000, 29000 }, "sent"},
 		"generator behind": {func(r *harness.LoadResult) { r.MaxLagMs = 2000 }, "behind"},
 		"run stretched":    {func(r *harness.LoadResult) { r.ElapsedMs = 302000 }, "took"},
+		"wrong plan":       {func(r *harness.LoadResult) { r.Planned, r.Sent, r.Approved = 600, 600, 600 }, "planned"},
+		"wrong rate":       {func(r *harness.LoadResult) { r.RatePerSecond = 50 }, "rate"},
+		"wrong duration":   {func(r *harness.LoadResult) { r.DurationSeconds = 150 }, "duration"},
+		"approved short":   {func(r *harness.LoadResult) { r.Approved = 29999 }, "approved"},
 	} {
 		r := good()
 		c.mutate(&r)
@@ -38,6 +42,12 @@ func TestJudge_FailsEachBreachedThreshold(t *testing.T) {
 		if len(got) == 0 || !strings.Contains(strings.Join(got, ";"), c.want) {
 			t.Errorf("%s: failures %v, want one naming %q", name, got, c.want)
 		}
+	}
+}
+
+func TestJudge_ZeroResultFails(t *testing.T) {
+	if got := Judge(harness.LoadResult{}, Target); len(got) == 0 {
+		t.Error("an all-zero result passed, want failures: the gate must not pass vacuously")
 	}
 }
 
@@ -62,6 +72,19 @@ func TestParseInvariants_ReadsTheThreeSeries(t *testing.T) {
 	}
 	if _, checked := ParseInvariants("ledger_invariant_failures_total 0"); checked {
 		t.Error("checked with no ledger_invariant_ok series, want false")
+	}
+}
+
+func TestParseInvariants_ExponentFormCounter(t *testing.T) {
+	inv, checked := ParseInvariants("ledger_invariant_ok 1\nledger_invariant_failures_total 1e+06\n")
+	if !checked || inv.Failures != 1000000 {
+		t.Errorf("got %+v checked %v, want 1000000 failures read from 1e+06", inv, checked)
+	}
+}
+
+func TestParseInvariants_UnparsableCounterIsNotChecked(t *testing.T) {
+	if _, checked := ParseInvariants("ledger_invariant_ok 1\nledger_invariant_failures_total NaNx\n"); checked {
+		t.Error("checked with an unreadable counter, want false")
 	}
 }
 

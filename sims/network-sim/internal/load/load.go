@@ -65,7 +65,7 @@ type Result struct {
 	ResponseCodes map[string]int `json:"response_codes"`
 	Latency       LatencyMs      `json:"latency_ms"`
 	ElapsedMs     int64          `json:"elapsed_ms"`
-	// MaxLagMs is how far behind its schedule the generator ever fell, measured when a tap's goroutine starts. Each tap
+	// MaxLagMs is how far behind its schedule the generator ever fell, measured when the Run loop dispatches a tap. Each tap
 	// then makes database calls before its 0100 goes out, so a late 0100 does not show here; the caller also checks
 	// ElapsedMs against the run's length.
 	MaxLagMs int64 `json:"max_lag_ms"`
