@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -37,9 +38,10 @@ type Funder struct {
 }
 
 // Credit adds amountMinor USD to the ledger account accountCode (customer:<accounts-api account id>), debiting the
-// bank_cash account. The posting's idempotency key is "fund:"+key: the same key posts once, and a repeat returns the
-// stored transaction whatever the other arguments say (the ledger does not compare bodies). reason and authorizedBy go
-// into the posting's reference, so every credit has a cause and an author.
+// bank_cash account. The posting's idempotency key is "fund:"+key: the same key posts once. The ledger returns the
+// stored transaction for a repeat without comparing bodies, so Credit does: a key that already funded a different
+// amount or account is an error, not a silent success. reason and authorizedBy go into the posting's reference, so
+// every credit has a cause and an author.
 func (f Funder) Credit(ctx context.Context, key, accountCode string, amountMinor int64, reason, authorizedBy string) (*ledgerv1.Transaction, error) {
 	switch {
 	case amountMinor <= 0:
@@ -66,5 +68,15 @@ func (f Funder) Credit(ctx context.Context, key, accountCode string, amountMinor
 	if err != nil {
 		return nil, fmt.Errorf("fund %s: %w", accountCode, err)
 	}
-	return resp.GetTransaction(), nil
+	tx := resp.GetTransaction()
+	if !hasEntry(tx, source, ledgerv1.Direction_DIRECTION_DEBIT, amountMinor) || !hasEntry(tx, accountCode, ledgerv1.Direction_DIRECTION_CREDIT, amountMinor) {
+		return nil, fmt.Errorf("fund: key %q already posted a different credit; use a new key", key)
+	}
+	return tx, nil
+}
+
+func hasEntry(tx *ledgerv1.Transaction, account string, dir ledgerv1.Direction, amountMinor int64) bool {
+	return slices.ContainsFunc(tx.GetEntries(), func(e *ledgerv1.Entry) bool {
+		return e.GetAccountCode() == account && e.GetDirection() == dir && e.GetAmountMinor() == amountMinor
+	})
 }

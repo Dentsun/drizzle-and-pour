@@ -19,7 +19,7 @@ A thin client over the public API, the simulators' control APIs and the ledger's
   | `fund --account --amount 100.00 --key [--reason] [--authorized-by]` | Operator funding: a ledger `adjustment` debiting `bank_cash` and crediting `customer:<account>` (ADR 0056) |
   | `tap --card --expiry --amount 4.50 [--merchant]` | One authorization through network-sim. The merchant sets the category (default `SIMCOFFEE000001`, MCC 5814; `SIMCASINO000001` is 7995), so there is no `--mcc` flag |
   | `status --account` | Posted, held and available in minor units, and the active holds |
-  | `scenario <name>` | Signs up a throwaway customer, issues and funds the cards, waits until `policy` knows them, plays the network-sim scenario and checks each step's expected code: `approved-tap`, `decline-matrix`, `duplicate-request`, `race-last-funds`, `reversal` |
+  | `scenario <name>` | Signs up a throwaway customer, issues and funds the cards, waits until `policy` knows them, plays the network-sim scenario and checks it: each step's expected code, plus, for `race-last-funds`, exactly one approval and `51` for the rest (INV-4), and for `duplicate-request`, the same code `00`, approval code and lifecycle on every reply (INV-5). Exits non-zero on any miss. The scenarios are `approved-tap`, `decline-matrix`, `duplicate-request`, `race-last-funds`, `reversal` |
 
   Amounts are text parsed into integer cents (`ParseAmount`): `100.00` is 10000, `4.5` is 450, and `1.005`, a sign or an exponent is refused. No float is involved.
 
@@ -32,7 +32,7 @@ One file: `session.json` in the user's config directory, holding the JWT. Delete
 
 ## Operator funding
 
-`fund` is the only way to put money on an account until `treasury` (M4) and `bank-sim` (M6) exist. The ledger idempotency key is `fund:<--key>`, and `--key` is required: the same key funds once. The ledger returns the stored posting for a repeated key whatever the amount says, so a second run with a different `--amount` and the same `--key` changes nothing. `--reason` (default "operator funding") and `--authorized-by` (default the OS user) go into the posting's reference.
+`fund` is the only way to put money on an account until `treasury` (M4) and `bank-sim` (M6) exist. The ledger idempotency key is `fund:<--key>`, and `--key` is required: the same key funds once. The ledger returns the stored posting for a repeated key without comparing bodies, so `fund` compares the returned entries itself: a repeat with the same amount and account prints the stored transaction, and a repeat with a different `--amount` or `--account` fails with "key already posted a different credit" and exits non-zero. Nothing is posted twice either way. `--reason` (default "operator funding") and `--authorized-by` (default the OS user) go into the posting's reference.
 
 Anyone who can reach the ledger's gRPC port can fund an account: the local and demo stacks publish it on `127.0.0.1` only, which is why this is acceptable there and wrong for a hosted setup. The posting code is in `fund/`, an exported package the end-to-end harness uses too.
 

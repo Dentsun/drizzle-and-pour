@@ -51,7 +51,7 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 		return err
 	}
 	a.printf("account_id %s\n", c.account)
-	params, err := c.prepare(ctx, name)
+	params, err := c.prepare(ctx, name, funding)
 	if err != nil {
 		return err
 	}
@@ -64,13 +64,10 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 	if err := a.call(ctx, "POST", a.simURL+"/v1/scenarios/"+name, "", uuid.NewString(), params, &played); err != nil {
 		return err
 	}
-	var wrong []string
 	for _, s := range played.Steps {
 		a.printf("step %s code %s expected %s approval %s lifecycle %s timed_out %v\n", s.Name, s.ResponseCode, s.ExpectedCode, s.ApprovalCode, s.LifecycleID, s.TimedOut)
-		if s.ExpectedCode != "" && s.ResponseCode != s.ExpectedCode {
-			wrong = append(wrong, fmt.Sprintf("%s answered %q, expected %q", s.Name, s.ResponseCode, s.ExpectedCode))
-		}
 	}
+	wrong := checkSteps(name, played.Steps)
 	if err := a.printStatus(ctx, c.bearer, c.account); err != nil {
 		return err
 	}
@@ -78,6 +75,43 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 		return errors.New("scenario " + name + ": " + strings.Join(wrong, "; "))
 	}
 	return nil
+}
+
+// checkSteps lists what a played scenario got wrong. Most steps carry an expected code. The race and the duplicate
+// carry none, so each has a rule over its steps as a whole: one approval in the race (INV-4) and identical replies
+// to the repeated request (INV-5).
+func checkSteps(name string, steps []step) []string {
+	if len(steps) == 0 {
+		return []string{"the scenario returned no steps"}
+	}
+	var wrong []string
+	for _, s := range steps {
+		if s.ExpectedCode != "" && s.ResponseCode != s.ExpectedCode {
+			wrong = append(wrong, fmt.Sprintf("%s answered %q, expected %q", s.Name, s.ResponseCode, s.ExpectedCode))
+		}
+	}
+	switch name {
+	case "race-last-funds":
+		approved, declined := 0, 0
+		for _, s := range steps {
+			switch s.ResponseCode {
+			case "00":
+				approved++
+			case "51":
+				declined++
+			}
+		}
+		if approved != 1 || declined != len(steps)-1 {
+			wrong = append(wrong, fmt.Sprintf("%d taps gave %d approvals and %d answers of 51, want one approval and the rest 51", len(steps), approved, declined))
+		}
+	case "duplicate-request":
+		for _, s := range steps {
+			if s.ResponseCode != "00" || s.ApprovalCode == "" || s.ApprovalCode != steps[0].ApprovalCode || s.LifecycleID != steps[0].LifecycleID {
+				wrong = append(wrong, fmt.Sprintf("%s differs from the first reply, want code 00 with the same approval code and lifecycle", s.Name))
+			}
+		}
+	}
+	return wrong
 }
 
 // newCustomer signs a customer up and logs in. The credentials are random and never shown.
@@ -107,14 +141,18 @@ func (c *customer) patchCard(ctx context.Context, id string, patch map[string]an
 func asParam(c card) map[string]string { return map[string]string{"pan": c.Number, "expiry": c.Expiry} }
 
 // prepare issues the cards a scenario needs and waits until policy knows each one's state. The waits tap the card
-// unfunded, so no hold can result.
-func (c *customer) prepare(ctx context.Context, name string) (map[string]any, error) {
+// unfunded, so no hold can result. funding is what the scenario will credit to the account.
+func (c *customer) prepare(ctx context.Context, name string, funding int64) (map[string]any, error) {
 	if name != "decline-matrix" {
 		one, err := c.a.issueCard(ctx, c.bearer, c.account)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"card": asParam(one)}, c.a.probe(ctx, one, 450, defaultMerchant, "51")
+		params := map[string]any{"card": asParam(one)}
+		if name == "race-last-funds" {
+			params["amount_minor"] = funding // every tap asks for all the funds
+		}
+		return params, c.a.probe(ctx, one, 450, defaultMerchant, "51")
 	}
 	cards := make([]card, 4)
 	for i := range cards {
@@ -151,7 +189,7 @@ func (c *customer) prepare(ctx context.Context, name string) (map[string]any, er
 	}
 	return map[string]any{
 		"plain": asParam(plain), "frozen": asParam(frozen), "blocked_category": asParam(blocked), "daily_limit": asParam(daily),
-		"available_minor": 10000, "daily_limit_minor": 5000,
+		"available_minor": funding, "daily_limit_minor": 5000,
 	}, nil
 }
 

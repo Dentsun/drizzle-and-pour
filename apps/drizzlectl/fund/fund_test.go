@@ -4,49 +4,14 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund/fundtest"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
-
-// fakeLedger follows the ledger's rule for PostTransaction: the first request for a key posts and stores the
-// transaction, and any later request with that key gets the stored one back, whatever its body says.
-type fakeLedger struct {
-	mu       sync.Mutex
-	byKey    map[string]*ledgerv1.Transaction
-	requests []*ledgerv1.PostTransactionRequest
-	err      error
-}
-
-func (f *fakeLedger) PostTransaction(_ context.Context, in *ledgerv1.PostTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.PostTransactionResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.requests = append(f.requests, in)
-	if f.err != nil {
-		return nil, f.err
-	}
-	if f.byKey == nil {
-		f.byKey = map[string]*ledgerv1.Transaction{}
-	}
-	tx, ok := f.byKey[in.GetIdempotencyKey()]
-	if !ok {
-		tx = &ledgerv1.Transaction{Id: "tx-" + in.GetIdempotencyKey(), IdempotencyKey: in.GetIdempotencyKey()}
-		f.byKey[in.GetIdempotencyKey()] = tx
-	}
-	return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil
-}
-
-func (f *fakeLedger) postings() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.byKey)
-}
 
 func newFunder(l Ledger) Funder {
 	return Funder{Ledger: l, Clock: clock.NewFake(time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC))}
@@ -60,12 +25,12 @@ func credit(f Funder, key string) func() (string, error) {
 }
 
 func TestFund_PostsABalancedAdjustmentWithItsAuditFields(t *testing.T) {
-	l := &fakeLedger{}
+	l := &fundtest.Ledger{}
 	tx, err := newFunder(l).Credit(context.Background(), "acct-1:1", "customer:acct-1", 10000, "demo funding", "operator")
 	if err != nil || tx.GetId() != "tx-fund:acct-1:1" {
 		t.Fatalf("Credit: %v, %v", tx, err)
 	}
-	in := l.requests[0]
+	in := l.Requests()[0]
 	if in.GetType() != "adjustment" || in.GetIdempotencyKey() != "fund:acct-1:1" || in.GetBusinessDate() != "2026-12-05" {
 		t.Errorf("request %v, want an adjustment keyed fund:acct-1:1 on 2026-12-05", in)
 	}
@@ -82,27 +47,27 @@ func TestFund_PostsABalancedAdjustmentWithItsAuditFields(t *testing.T) {
 }
 
 func TestFund_Duplicate(t *testing.T) {
-	l := &fakeLedger{}
+	l := &fundtest.Ledger{}
 	idempotencytest.Duplicate(t, credit(newFunder(l), "dup"))
-	if n := l.postings(); n != 1 {
+	if n := l.Postings(); n != 1 {
 		t.Errorf("%d postings after a repeated key, want 1", n)
 	}
 }
 
 func TestFund_Concurrent(t *testing.T) {
-	l := &fakeLedger{}
+	l := &fundtest.Ledger{}
 	idempotencytest.Concurrent(t, 20, credit(newFunder(l), "race"))
-	if n := l.postings(); n != 1 {
+	if n := l.Postings(); n != 1 {
 		t.Errorf("%d postings after 20 concurrent calls on one key, want 1", n)
 	}
 }
 
 func TestFund_RefusesNonPositive(t *testing.T) {
 	for _, amount := range []int64{0, -5} {
-		l := &fakeLedger{}
+		l := &fundtest.Ledger{}
 		_, err := newFunder(l).Credit(context.Background(), "k", "customer:a", amount, "r", "a")
-		if err == nil || len(l.requests) != 0 {
-			t.Errorf("amount %d: err %v, ledger calls %d; want a refusal before any call", amount, err, len(l.requests))
+		if err == nil || len(l.Requests()) != 0 {
+			t.Errorf("amount %d: err %v, ledger calls %d; want a refusal before any call", amount, err, len(l.Requests()))
 		}
 	}
 }
@@ -115,18 +80,40 @@ func TestFund_RefusesMissingKeyReasonOrAuthor(t *testing.T) {
 		{"blank reason", "k", " ", "a"},
 		{"blank author", "k", "r", ""},
 	} {
-		l := &fakeLedger{}
+		l := &fundtest.Ledger{}
 		_, err := newFunder(l).Credit(context.Background(), c.key, "customer:a", 1, c.reason, c.author)
-		if err == nil || len(l.requests) != 0 {
-			t.Errorf("%s: err %v, ledger calls %d; want a refusal before any call", c.name, err, len(l.requests))
+		if err == nil || len(l.Requests()) != 0 {
+			t.Errorf("%s: err %v, ledger calls %d; want a refusal before any call", c.name, err, len(l.Requests()))
 		}
 	}
 }
 
 func TestFund_WrapsLedgerErrors(t *testing.T) {
 	boom := errors.New("boom")
-	_, err := newFunder(&fakeLedger{err: boom}).Credit(context.Background(), "k", "customer:a", 1, "r", "a")
+	_, err := newFunder(&fundtest.Ledger{Err: boom}).Credit(context.Background(), "k", "customer:a", 1, "r", "a")
 	if !errors.Is(err, boom) {
 		t.Errorf("ledger error not wrapped: %v", err)
+	}
+}
+
+func TestFund_RefusesAKeyThatAlreadyPostedADifferentCredit(t *testing.T) {
+	f := newFunder(&fundtest.Ledger{})
+	ctx := context.Background()
+	if _, err := f.Credit(ctx, "k", "customer:acct-1", 10000, "r", "a"); err != nil {
+		t.Fatalf("first credit: %v", err)
+	}
+	for _, c := range []struct {
+		name, account string
+		amount        int64
+	}{
+		{"another amount", "customer:acct-1", 100000},
+		{"another account", "customer:acct-2", 10000},
+	} {
+		if _, err := f.Credit(ctx, "k", c.account, c.amount, "r", "a"); err == nil || !strings.Contains(err.Error(), "different credit") {
+			t.Errorf("%s: err %v, want a refusal naming the key reuse", c.name, err)
+		}
+	}
+	if _, err := f.Credit(ctx, "k", "customer:acct-1", 10000, "r", "a"); err != nil {
+		t.Errorf("an identical repeat: %v, want success", err)
 	}
 }

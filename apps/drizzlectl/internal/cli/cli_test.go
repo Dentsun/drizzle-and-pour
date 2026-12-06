@@ -18,10 +18,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/grpc"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
-	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund/fundtest"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
@@ -30,28 +29,11 @@ type seen struct {
 	body                       map[string]any
 }
 
-// fakeLedger posts once per key and hands the stored transaction back for a repeat, as the real ledger does.
-type fakeLedger struct {
-	mu       sync.Mutex
-	byKey    map[string]*ledgerv1.PostTransactionRequest
-	dialed   string
-	requests []*ledgerv1.PostTransactionRequest
-}
-
-func (l *fakeLedger) PostTransaction(_ context.Context, in *ledgerv1.PostTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.PostTransactionResponse, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.requests = append(l.requests, in)
-	if _, ok := l.byKey[in.GetIdempotencyKey()]; !ok {
-		l.byKey[in.GetIdempotencyKey()] = in
-	}
-	return &ledgerv1.PostTransactionResponse{Transaction: &ledgerv1.Transaction{Id: "tx-" + in.GetIdempotencyKey()}}, nil
-}
-
 type env struct {
 	t        *testing.T
 	srv      *httptest.Server
-	ledger   *fakeLedger
+	ledger   *fundtest.Ledger
+	dialed   string
 	dir      string
 	vars     map[string]string
 	out, err bytes.Buffer
@@ -70,7 +52,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), session: uuid.NewString(), password: uuid.NewString(), probeCode: "51",
-		ledger: &fakeLedger{byKey: map[string]*ledgerv1.PostTransactionRequest{}}}
+		ledger: &fundtest.Ledger{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
 	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL}
@@ -151,7 +133,7 @@ func (e *env) run(args ...string) int {
 		ConfigDir: e.dir,
 		Clock:     clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)),
 		DialLedger: func(target string) (fund.Ledger, func() error, error) {
-			e.ledger.dialed = target
+			e.dialed = target
 			return e.ledger, func() error { return nil }, nil
 		},
 		Poll:   time.Nanosecond,
@@ -275,22 +257,22 @@ func TestFund_PostsTheKeyedAdjustmentAndRepeatsAreOnePosting(t *testing.T) {
 			t.Errorf("output %q, want the transaction id", e.out.String())
 		}
 	}
-	if n := len(e.ledger.byKey); n != 1 {
+	if n := e.ledger.Postings(); n != 1 {
 		t.Errorf("%d postings for one --key, want 1", n)
 	}
-	in := e.ledger.requests[0]
+	in := e.ledger.Requests()[0]
 	ref := in.GetReference().AsMap()
 	if in.GetEntries()[1].GetAccountCode() != "customer:acct-1" || in.GetEntries()[1].GetAmountMinor() != 10000 ||
 		ref["reason"] == "" || ref["authorized_by"] == "" {
 		t.Errorf("request %v, want 10000 cents to customer:acct-1 with a reason and an author", in)
 	}
-	if e.ledger.dialed != "127.0.0.1:9101" {
-		t.Errorf("dialed %q, want the default ledger target", e.ledger.dialed)
+	if e.dialed != "127.0.0.1:9101" {
+		t.Errorf("dialed %q, want the default ledger target", e.dialed)
 	}
 	e.vars["DRIZZLE_LEDGER_TARGET"] = "ledger:9101"
 	e.run(append(args, "--reason", "demo money", "--authorized-by", "denton")...)
-	if e.ledger.dialed != "ledger:9101" || e.ledger.requests[2].GetReference().AsMap()["reason"] != "demo money" {
-		t.Errorf("dialed %q, request %v; want the env target and the given reason", e.ledger.dialed, e.ledger.requests[2])
+	if e.dialed != "ledger:9101" || e.ledger.Requests()[2].GetReference().AsMap()["reason"] != "demo money" {
+		t.Errorf("dialed %q, request %v; want the env target and the given reason", e.dialed, e.ledger.Requests()[2])
 	}
 }
 
@@ -308,8 +290,8 @@ func TestFund_RefusesBadInputBeforeAnyCall(t *testing.T) {
 			t.Errorf("%v exited 0, want a refusal", args)
 		}
 	}
-	if len(e.ledger.requests) != 0 || e.ledger.dialed != "" {
-		t.Errorf("the ledger was reached (%q, %d requests) for input that must be refused", e.ledger.dialed, len(e.ledger.requests))
+	if len(e.ledger.Requests()) != 0 || e.dialed != "" {
+		t.Errorf("the ledger was reached (%q, %d requests) for input that must be refused", e.dialed, len(e.ledger.Requests()))
 	}
 }
 
@@ -345,6 +327,16 @@ func TestStatus_PrintsPostedHeldAvailableAndHolds(t *testing.T) {
 	}
 }
 
+func TestFund_ReusedKeyWithAnotherAmountFails(t *testing.T) {
+	e := newEnv(t)
+	if code := e.run("fund", "--account", "acct-1", "--amount", "100.00", "--key", "demo-1"); code != 0 {
+		t.Fatalf("first fund: exit %d: %s", code, e.err.String())
+	}
+	if code := e.run("fund", "--account", "acct-1", "--amount", "1000.00", "--key", "demo-1"); code == 0 || !strings.Contains(e.err.String(), "different credit") {
+		t.Errorf("exit %d, stderr %q; want a failure for a reused key with another amount", code, e.err.String())
+	}
+}
+
 func TestScenario_ApprovedTap_PreparesAFundedCardThenPlaysIt(t *testing.T) {
 	e := newEnv(t)
 	if code := e.run("scenario", "approved-tap"); code != 0 {
@@ -353,8 +345,8 @@ func TestScenario_ApprovedTap_PreparesAFundedCardThenPlaysIt(t *testing.T) {
 	if len(e.calls("POST", "/v1/customers")) != 1 || len(e.calls("POST", "/v1/accounts/acct-1/cards")) != 1 {
 		t.Errorf("want one sign-up and one card, got %d and %d", len(e.calls("POST", "/v1/customers")), len(e.calls("POST", "/v1/accounts/acct-1/cards")))
 	}
-	if len(e.ledger.byKey) != 1 || e.ledger.requests[0].GetEntries()[1].GetAmountMinor() != 10000 {
-		t.Errorf("ledger requests %v, want one funding of 10000 cents", e.ledger.requests)
+	if e.ledger.Postings() != 1 || e.ledger.Requests()[0].GetEntries()[1].GetAmountMinor() != 10000 {
+		t.Errorf("ledger requests %v, want one funding of 10000 cents", e.ledger.Requests())
 	}
 	played := e.calls("POST", "/v1/scenarios/approved-tap")
 	card, _ := played[0].body["card"].(map[string]any)
@@ -372,8 +364,33 @@ func TestScenario_RaceLastFunds_FundsExactlyOneTap(t *testing.T) {
 	if code := e.run("scenario", "race-last-funds"); code != 0 {
 		t.Fatalf("exit %d: %s", code, e.err.String())
 	}
-	if got := e.ledger.requests[0].GetEntries()[1].GetAmountMinor(); got != 500 {
+	if got := e.ledger.Requests()[0].GetEntries()[1].GetAmountMinor(); got != 500 {
 		t.Errorf("funded %d cents, want 500", got)
+	}
+	if body := e.calls("POST", "/v1/scenarios/race-last-funds")[0].body; body["amount_minor"] != float64(500) {
+		t.Errorf("params %v, want every tap to ask for the 500 funded", body)
+	}
+}
+
+func TestScenario_RaceLastFunds_FailsWhenTwoTapsAreApproved(t *testing.T) {
+	e := newEnv(t)
+	e.scenario = func(name string, _ map[string]any) string {
+		return `{"scenario":"` + name + `","steps":[{"name":"tap_1","response_code":"00"},{"name":"tap_2","response_code":"00"},{"name":"tap_3","response_code":"51"}]}`
+	}
+	if code := e.run("scenario", "race-last-funds"); code == 0 || !strings.Contains(e.err.String(), "2 approvals") {
+		t.Errorf("exit %d, stderr %q; want a failure naming the two approvals", code, e.err.String())
+	}
+}
+
+func TestScenario_DuplicateRequest_FailsWhenRepliesDiffer(t *testing.T) {
+	e := newEnv(t)
+	e.scenario = func(name string, _ map[string]any) string {
+		return `{"scenario":"` + name + `","steps":[` +
+			`{"name":"send_1","response_code":"00","approval_code":"A1","lifecycle_id":"1"},` +
+			`{"name":"send_2","response_code":"00","approval_code":"B2","lifecycle_id":"1"}]}`
+	}
+	if code := e.run("scenario", "duplicate-request"); code == 0 || !strings.Contains(e.err.String(), "send_2") {
+		t.Errorf("exit %d, stderr %q; want a failure naming send_2", code, e.err.String())
 	}
 }
 
@@ -420,16 +437,16 @@ func TestScenario_WaitsUntilPolicyKnowsTheCard(t *testing.T) {
 	if n := taps.Load(); n != 3 {
 		t.Errorf("%d taps before the scenario, want 3 (two 14, then the 51 it waits for)", n)
 	}
-	if len(e.ledger.requests) != 1 {
-		t.Errorf("%d fundings, want 1", len(e.ledger.requests))
+	if len(e.ledger.Requests()) != 1 {
+		t.Errorf("%d fundings, want 1", len(e.ledger.Requests()))
 	}
 }
 
 func TestScenario_GivesUpWhenPolicyNeverCatchesUp(t *testing.T) {
 	e := newEnv(t)
 	e.answerFor = func(string) string { return "14" }
-	if code := e.run("scenario", "approved-tap"); code == 0 || len(e.ledger.requests) != 0 || len(e.calls("POST", "/v1/scenarios/approved-tap")) != 0 {
-		t.Errorf("exit %d, %d fundings: want a failure before any funding or scenario", code, len(e.ledger.requests))
+	if code := e.run("scenario", "approved-tap"); code == 0 || len(e.ledger.Requests()) != 0 || len(e.calls("POST", "/v1/scenarios/approved-tap")) != 0 {
+		t.Errorf("exit %d, %d fundings: want a failure before any funding or scenario", code, len(e.ledger.Requests()))
 	}
 }
 
