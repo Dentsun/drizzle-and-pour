@@ -7,24 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/inbox"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 )
-
-// Keep equal to the image in deploy/compose/compose.postgres.yml.
-const image = "postgres:18.7-trixie"
 
 const schema = `
 create table inbox (
@@ -41,28 +35,13 @@ func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
 	ctx := context.Background()
-	ctr, err := tcpostgres.Run(ctx, image,
-		tcpostgres.WithUsername("drizzle"), tcpostgres.WithPassword("drizzle"), tcpostgres.WithDatabase("inbox"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		fmt.Println("inbox test: start postgres:", err)
-		return 1
-	}
+	ctr, cfg, err := pgtest.Start(ctx, "inbox")
 	defer func() { _ = testcontainers.TerminateContainer(ctr) }()
-	host, err := ctr.Host(ctx)
 	if err != nil {
 		fmt.Println("inbox test:", err)
 		return 1
 	}
-	mapped, err := ctr.MappedPort(ctx, "5432/tcp")
-	if err != nil {
-		fmt.Println("inbox test:", err)
-		return 1
-	}
-	port, _ := strconv.Atoi(mapped.Port())
-	pool, err = pg.NewPool(ctx, pg.Config{Host: host, Port: port, User: "drizzle", Password: "drizzle", Database: "inbox"})
+	pool, err = pg.NewPool(ctx, cfg)
 	if err != nil {
 		fmt.Println("inbox test:", err)
 		return 1

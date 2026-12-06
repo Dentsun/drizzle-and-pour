@@ -23,13 +23,13 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 )
 
-// Keep equal to the images in deploy/compose/compose.postgres.yml and compose.kafka.yml.
+// Keep equal to the images in deploy/compose/compose.kafka.yml (Postgres comes from pgtest.Image).
 const (
-	postgresImage = "postgres:18.7-trixie"
-	kafkaImage    = "apache/kafka:4.3.2"
-	connectImage  = "quay.io/debezium/connect:3.7.1.Final"
+	kafkaImage   = "apache/kafka:4.3.2"
+	connectImage = "quay.io/debezium/connect:3.7.1.Final"
 )
 
 // Not the compose default, so the connector can only log in through the env vars it is given.
@@ -68,7 +68,7 @@ func StartDB(t *testing.T, database string, setup func(ctx context.Context, owne
 	}
 	t.Cleanup(func() { _ = nw.Remove(ctx) })
 
-	pgc, err := tcpostgres.Run(ctx, postgresImage,
+	pgc, err := tcpostgres.Run(ctx, pgtest.Image,
 		tcpostgres.WithUsername(pgUser), tcpostgres.WithPassword(pgPassword), tcpostgres.WithDatabase(database),
 		testcontainers.WithCmd("postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10"),
 		testcontainers.WithWaitStrategy(
