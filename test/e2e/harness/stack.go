@@ -1,5 +1,5 @@
 // Package harness starts the Drizzle services as host processes for the end-to-end tests (ADR 0048). The tests need
-// `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka and Kafka Connect are the only containers.
+// `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka, Kafka Connect and Temporal are the only containers.
 // Each service is built from source into a temporary directory and started with the same environment variables a
 // deployment would set, so what runs is what ships. With DRIZZLE_E2E_EXTERNAL=1 nothing is started: the services are the
 // containers of the services stack (ADR 0057) on their default host ports. Nothing here is imported by a service.
@@ -26,11 +26,12 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
-// ErrInfraDown means Postgres, Kafka or Kafka Connect is not reachable: the Compose stack is not up.
-var ErrInfraDown = errors.New("harness: the Compose stack is not running (make up, make migrate, make connectors)")
+// ErrInfraDown means Postgres, Kafka, Kafka Connect or Temporal is not reachable: the Compose stack is not up.
+var ErrInfraDown = errors.New("harness: the Compose stack is not running (make up STACKS=\"postgres kafka temporal obs\", make migrate, make connectors)")
 
 // Host ports of the services. They are the defaults of each service's own configuration.
 const (
@@ -40,6 +41,7 @@ const (
 	accountsAddr   = "127.0.0.1:8090"
 	cardAuthAddr   = "127.0.0.1:8583"
 	networkSimAddr = "127.0.0.1:8091"
+	pourAddr       = "127.0.0.1:9121"
 )
 
 // InvariantInterval is how often the ledger checks its invariants in a harness run (its own default; each check scans
@@ -61,6 +63,7 @@ type Stack struct {
 	// MerchantKey is Shop3's acquirer API key for this run, random like the other secrets.
 	MerchantKey string
 	Ledger      ledgerv1.LedgerServiceClient
+	Pour        pourv1.PourServiceClient
 	Funder      fund.Funder
 
 	procs []*proc
@@ -78,8 +81,8 @@ type proc struct {
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
-// Start builds and starts ledger, policy, accounts-api, card-auth and network-sim, in that order, and waits for each
-// to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack is missing.
+// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim and pour, in that order, and waits for each
+// to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect or Temporal) is missing.
 func Start(ctx context.Context) (*Stack, error) {
 	if err := checkInfra(); err != nil {
 		return nil, err
@@ -87,7 +90,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	if os.Getenv(ExternalEnv) == "1" {
 		return attach(ctx)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
 		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("harness: %s is already in use: stop the process that holds it before running the end-to-end tests", a)
@@ -124,6 +127,10 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
 			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey,
+		}},
+		{"pour", "./services/pour/cmd/pour", pourAddr, []string{
+			"DRIZZLE_POUR_ADDR=" + pourAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
+			"DRIZZLE_NETWORK_SIM_URL=http://" + networkSimAddr, "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
 		}},
 	}
 	for _, svc := range services {
@@ -163,7 +170,7 @@ func attach(ctx context.Context) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
 			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
 		}
@@ -197,6 +204,7 @@ func (s *Stack) dialClients() error {
 		set    func(*grpc.ClientConn)
 	}{
 		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
+		{pourAddr, func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
 	} {
 		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -306,6 +314,7 @@ func checkInfra() error {
 		{host, envOr("DRIZZLE_PG_PORT", "5432")},
 		{"localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")},
 		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
+		{"localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")},
 	} {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
 		if err != nil {
