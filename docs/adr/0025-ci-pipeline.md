@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by 0026 (triggers only)
 ---
 
 # CI pipeline
