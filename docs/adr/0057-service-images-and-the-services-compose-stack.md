@@ -43,4 +43,4 @@ Until now the services ran as host processes in the end-to-end tests (ADR 0048) 
 
 ## Revisit when
 
-A service needs cgo or a shell in its image, or image build time starts to slow the CI loop.
+A service needs cgo or a shell in its image, or image build time starts to slow the CI loop. Also when a rebuild must be reproducible: the base images (`golang`, `debian:bookworm-slim`, distroless `static`) are pinned by tag, not digest, so a moved tag changes what `make up` builds.

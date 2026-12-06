@@ -34,6 +34,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
+RUN test -n "$SERVICE" || { echo 'set --build-arg SERVICE=<name>' >&2; exit 1; }
 ENV CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -ldflags="-s -w" -o /out/service ./${SERVICE_DIR}/${SERVICE}/cmd/${SERVICE} && \

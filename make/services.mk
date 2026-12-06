@@ -1,13 +1,18 @@
 # The services stack (ADR 0057): images for the Drizzle services and the keys they need. The keys have no default, so
-# the first `make up` or `make down` that names the services stack writes random ones to a file Git ignores. To rotate
-# them, delete that file and run `make down`: cards issued under the old PAN key stop resolving.
+# the first `make up` that names the services stack writes random ones to a file Git ignores. To rotate them, delete
+# that file and run `make down`: cards issued under the old PAN key stop resolving.
 SERVICE_KEYS := deploy/compose/.env.services
 COMPOSE_ENV = $(if $(filter services,$(STACKS)),--env-file $(SERVICE_KEYS))
 
 # Compose builds an image only when it is missing, so naming the services stack rebuilds: what runs is what ships.
 COMPOSE_UP_FLAGS = $(if $(filter services,$(STACKS)),--build)
 
-up down: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
+up: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
+
+# Compose only needs the variables to be set to read the file, so down takes placeholders and writes no key file.
+down: COMPOSE_ENV =
+down: export DRIZZLE_PAN_HMAC_KEY ?= unused
+down: export DRIZZLE_ACCOUNTS_JWT_KEY ?= unused
 
 $(SERVICE_KEYS):
 	@umask 077; p=$$(openssl rand -hex 32) && j=$$(openssl rand -hex 32) && test -n "$$p" && test -n "$$j" && printf 'DRIZZLE_PAN_HMAC_KEY=%s\nDRIZZLE_ACCOUNTS_JWT_KEY=%s\n' "$$p" "$$j" > $@
