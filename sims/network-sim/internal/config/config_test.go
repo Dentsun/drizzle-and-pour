@@ -36,3 +36,22 @@ func TestLoad_BadValuesRefused(t *testing.T) {
 		t.Setenv(name, "")
 	}
 }
+
+func TestLoad_MerchantKeys(t *testing.T) {
+	t.Setenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", "")
+	cfg, err := Load()
+	if err != nil || len(cfg.MerchantKeys) != 1 || cfg.MerchantKeys["SHOP30000000001"] == "" {
+		t.Fatalf("default: %v %v, want the Shop3 development key only", cfg.MerchantKeys, err)
+	}
+	t.Setenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", "SHOP30000000001=aaaaaaaaaaaaaaaaaaaaaaaa, SIMGROCER000001=bbbbbbbbbbbbbbbbbbbbbbbb")
+	cfg, err = Load()
+	if err != nil || len(cfg.MerchantKeys) != 2 || cfg.MerchantKeys["SIMGROCER000001"] != "bbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Errorf("two keys: %v %v", cfg.MerchantKeys, err)
+	}
+	for _, bad := range []string{"SHOP30000000001", "=aaaaaaaaaaaaaaaaaaaaaaaa", "SHOP30000000001=short", "A=aaaaaaaaaaaaaaaaaaaaaaaa,A=bbbbbbbbbbbbbbbbbbbbbbbb", "A=aaaaaaaaaaaaaaaaaaaaaaaa,B=aaaaaaaaaaaaaaaaaaaaaaaa"} {
+		t.Setenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=%q was accepted", bad)
+		}
+	}
+}

@@ -53,6 +53,10 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/reversals", h.reverse)
 	mux.HandleFunc("POST /v1/scenarios/{name}", h.scenario)
 	mux.HandleFunc("POST /v1/load", h.load)
+	h.acquirerRoutes(mux)
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, errorReply(http.StatusNotFound, "not_found", "no such route"), false)
+	})
 	mux.HandleFunc("GET /v1/faults", h.getFaults)
 	mux.HandleFunc("PUT /v1/faults", h.putFaults)
 	return mux
@@ -145,16 +149,18 @@ func (h *Handler) idempotent(w http.ResponseWriter, r *http.Request, exec func(c
 		write(w, errorReply(http.StatusBadRequest, "invalid_request", "the body is not JSON"), false)
 		return
 	}
-	got, replayed := h.run(r.Context(), r.Method+" "+r.URL.Path, key, fp, func(ctx context.Context) reply { return exec(ctx, body) })
+	got, replayed := h.run(r.Context(), r.Method+" "+r.URL.Path, key, fp, nil, func(ctx context.Context) reply { return exec(ctx, body) })
 	write(w, got, replayed)
 }
 
 // run claims (scope, key) in a statement of its own, so no transaction stays open across the send to the issuer. The
 // owner runs exec. A concurrent duplicate polls until the owner stores its reply or drops its claim, then replays or
 // runs the request itself. Only 2xx replies are stored; for any other the claim is dropped and a repeat is evaluated again.
-func (h *Handler) run(ctx context.Context, scope, key string, fp []byte, exec func(context.Context) reply) (reply, bool) {
+// A claim with no reply is in flight whatever body it holds, so a different body waits too and gets 409 only against a
+// stored reply. expiresAt, when set, is when the stored reply must go (a token reply, which holds the token).
+func (h *Handler) run(ctx context.Context, scope, key string, fp []byte, expiresAt *time.Time, exec func(context.Context) reply) (reply, bool) {
 	for {
-		if _, err := h.q.ClaimReply(ctx, db.ClaimReplyParams{Scope: scope, Key: key, Fingerprint: fp, Now: h.clock.Now()}); err == nil {
+		if _, err := h.q.ClaimReply(ctx, db.ClaimReplyParams{Scope: scope, Key: key, Fingerprint: fp, Now: h.clock.Now(), ExpiresAt: expiresAt}); err == nil {
 			return h.own(ctx, scope, key, exec), false
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return failure(err), false
@@ -165,13 +171,13 @@ func (h *Handler) run(ctx context.Context, scope, key string, fp []byte, exec fu
 			continue // dropped between the claim and the read
 		case err != nil:
 			return failure(err), false
-		case !bytes.Equal(row.Fingerprint, fp):
+		case row.StatusCode != nil && !bytes.Equal(row.Fingerprint, fp):
 			return errorReply(http.StatusConflict, "idempotency_conflict", "this Idempotency-Key was used with a different request"), false
 		case row.StatusCode != nil:
 			return reply{int(*row.StatusCode), row.Body}, true
 		}
 		now := h.clock.Now()
-		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Now: now, Cutoff: now.Add(-h.staleFor(scope))}); err == nil {
+		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Fingerprint: fp, Now: now, Cutoff: now.Add(-h.staleFor(scope))}); err == nil {
 			return h.own(ctx, scope, key, exec), false
 		}
 		select {
