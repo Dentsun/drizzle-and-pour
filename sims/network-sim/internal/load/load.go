@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	// MaxRate and MaxSeconds bound a run. MaxSeconds stays well under the control API's stale-claim window, so a long
-	// run is never mistaken for a crashed one.
+	// MaxRate and MaxSeconds bound a run. MaxSeconds is longer than the control API's ordinary stale-claim window, so the
+	// API extends the window by MaxSeconds for a load run (Handler.staleFor): a live run is never mistaken for a crashed one.
 	MaxRate    = 1000
 	MaxSeconds = 600
 )
@@ -65,8 +65,9 @@ type Result struct {
 	ResponseCodes map[string]int `json:"response_codes"`
 	Latency       LatencyMs      `json:"latency_ms"`
 	ElapsedMs     int64          `json:"elapsed_ms"`
-	// MaxLagMs is how far behind its schedule the generator ever fell. A generator that cannot keep up would pass a
-	// latency gate at a lower rate than asked, so the caller checks this too.
+	// MaxLagMs is how far behind its schedule the generator ever fell, measured when a tap's goroutine starts. Each tap
+	// then makes database calls before its 0100 goes out, so a late 0100 does not show here; the caller also checks
+	// ElapsedMs against the run's length.
 	MaxLagMs int64 `json:"max_lag_ms"`
 }
 
@@ -117,7 +118,9 @@ func summarize(samples []Sample) Result {
 	res := Result{ResponseCodes: map[string]int{}}
 	latencies := make([]time.Duration, 0, len(samples))
 	for _, s := range samples {
-		latencies = append(latencies, s.Latency)
+		if !s.Failed {
+			latencies = append(latencies, s.Latency)
+		}
 		switch {
 		case s.Failed || s.Code == "91":
 			res.Errors++

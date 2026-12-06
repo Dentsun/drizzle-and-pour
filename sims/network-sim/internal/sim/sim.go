@@ -210,9 +210,10 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 		go func() { _, _ = s.send(context.WithoutCancel(ctx), req, s.opts.ReplyTimeout) }()
 		err = iso8583.ErrTimeout
 	} else {
-		sentAt := s.clock.Now()
+		// The service clock's readings carry no monotonic time, so a wall-clock step mid-run would skew the gate's figure.
+		sentAt := time.Now()
 		reply, err = s.send(ctx, req, s.opts.ReplyTimeout)
-		out.SendLatency = s.clock.Now().Sub(sentAt)
+		out.SendLatency = time.Since(sentAt)
 	}
 	if err != nil {
 		// Whatever went wrong, the 0100 may have reached the issuer, so the call must end in a reply the API can store: a

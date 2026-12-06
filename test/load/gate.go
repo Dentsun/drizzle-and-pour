@@ -4,6 +4,8 @@ package load
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/Dentsun/drizzle-and-pour/test/e2e/harness"
 )
@@ -31,6 +33,9 @@ func Judge(r harness.LoadResult, th Thresholds) []string {
 	if r.MaxLagMs > th.MaxGeneratorLagMs {
 		out = append(out, fmt.Sprintf("the generator fell %d ms behind its schedule (limit %d ms), so the offered rate was not held", r.MaxLagMs, th.MaxGeneratorLagMs))
 	}
+	if r.ElapsedMs > int64(r.DurationSeconds)*1000+th.MaxGeneratorLagMs {
+		out = append(out, fmt.Sprintf("the run took %d ms for a %d s schedule (slack %d ms), so taps went out late", r.ElapsedMs, r.DurationSeconds, th.MaxGeneratorLagMs))
+	}
 	if r.Errors != 0 {
 		out = append(out, fmt.Sprintf("%d errors (no reply or code 91)", r.Errors))
 	}
@@ -44,4 +49,39 @@ func Judge(r harness.LoadResult, th Thresholds) []string {
 		out = append(out, fmt.Sprintf("p50 %.1f ms is over %.0f ms", r.Latency.P50, th.P50Ms))
 	}
 	return out
+}
+
+// Invariants is what the ledger's metrics say about its invariant checks.
+type Invariants struct {
+	OK          bool `json:"ok"`
+	Failures    int  `json:"failures_total"`
+	CheckErrors int  `json:"check_errors_total"`
+}
+
+// ParseInvariants reads the ledger's metrics text. checked is false until the ledger has run its first check.
+func ParseInvariants(metrics string) (inv Invariants, checked bool) {
+	for _, line := range strings.Split(metrics, "\n") {
+		name, val, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		switch name {
+		case "ledger_invariant_ok":
+			checked, inv.OK = true, val == "1"
+		case "ledger_invariant_failures_total":
+			inv.Failures, _ = strconv.Atoi(val)
+		case "ledger_invariant_check_errors_total":
+			inv.CheckErrors, _ = strconv.Atoi(val)
+		}
+	}
+	return inv, checked
+}
+
+// JudgeInvariants returns why the ledger's invariants cannot be called intact after the run, or "". A check that could
+// not read the database leaves ledger_invariant_ok as it was, so a rise in the error count means the 1 may be stale.
+func JudgeInvariants(before, after Invariants) string {
+	if !after.OK || after.Failures != before.Failures || after.CheckErrors != before.CheckErrors {
+		return fmt.Sprintf("ledger invariants: %+v before the run, %+v after", before, after)
+	}
+	return ""
 }

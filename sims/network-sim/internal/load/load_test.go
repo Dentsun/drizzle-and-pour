@@ -31,17 +31,17 @@ func TestPercentile_NearestRank(t *testing.T) {
 func TestSummarize_CountsAndLatency(t *testing.T) {
 	samples := []Sample{
 		{Latency: ms(10), Code: "00"}, {Latency: ms(20), Code: "00"}, {Latency: ms(30), Code: "51"},
-		{Latency: ms(40), Code: "91"}, {Latency: ms(500), Failed: true},
+		{Latency: ms(40), Code: "91"}, {Latency: ms(500), Failed: true}, {Failed: true},
 	}
 	r := summarize(samples)
-	if r.Approved != 2 || r.Declined != 1 || r.Errors != 2 {
-		t.Errorf("approved %d declined %d errors %d, want 2, 1, 2 (91 and no reply are errors)", r.Approved, r.Declined, r.Errors)
+	if r.Approved != 2 || r.Declined != 1 || r.Errors != 3 {
+		t.Errorf("approved %d declined %d errors %d, want 2, 1, 3 (91 and no reply are errors)", r.Approved, r.Declined, r.Errors)
 	}
 	if r.ResponseCodes["00"] != 2 || r.ResponseCodes["51"] != 1 || r.ResponseCodes["91"] != 1 || len(r.ResponseCodes) != 3 {
 		t.Errorf("codes %v", r.ResponseCodes)
 	}
-	if r.Latency.P50 != 30 || r.Latency.Max != 500 {
-		t.Errorf("latency %+v, want p50 30 ms and max 500 ms", r.Latency)
+	if r.Latency.P50 != 20 || r.Latency.Max != 40 {
+		t.Errorf("latency %+v, want p50 20 ms and max 40 ms over the four answered taps", r.Latency)
 	}
 }
 

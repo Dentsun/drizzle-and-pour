@@ -139,7 +139,7 @@ The ledger process runs `internal/invariantjob` in a goroutine: one check at sta
 | `ledger_invariant_failures_total` | counter of checks that found a broken invariant |
 | `ledger_invariant_check_errors_total` | counter of checks that could not read the database (the gauge keeps its last value) |
 
-Alert on `ledger_invariant_ok == 0` and on `absent(ledger_invariant_ok)`. Prometheus does not scrape this yet: the Compose stack scrapes its own containers and the service runs on the host, so add the target when the ledger gets a container. Shortcut: a check scans every entry and hold event, so it costs time linear in the ledger; upgrade: check from a checkpointed balance.
+Alert on `ledger_invariant_ok == 0` and on `absent(ledger_invariant_ok)`. Prometheus scrapes it as the `ledger` job at `host.docker.internal:9102` (the ledger runs on the host in the end-to-end and load runs, so the target is down otherwise); whether a container reaches a loopback-bound listener that way on Docker Desktop for Windows is unverified (ADR 0049), and on Linux it would not. The ledger also exports OTLP traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Shortcut: a check scans every entry and hold event, so it costs time linear in the ledger; upgrade: check from a checkpointed balance.
 
 Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`.
 

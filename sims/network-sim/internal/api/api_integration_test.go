@@ -19,6 +19,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/load"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/networksimtest"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
@@ -362,5 +363,32 @@ func TestLoad_ClaimOlderThanTheOrdinaryWindow_IsNotTakenOver(t *testing.T) {
 	e.srv.ServeHTTP(httptest.NewRecorder(), req)
 	if n := e.sent("0100"); n != 0 {
 		t.Errorf("%d messages sent: the duplicate took over a claim that may belong to a live run", n)
+	}
+}
+
+// A claim older than the extended window has no live owner even for a load run, so a retry takes it over.
+func TestLoad_ClaimOlderThanTheExtendedWindow_IsTakenOver(t *testing.T) {
+	e := newEnv(t)
+	fp, err := fingerprint([]byte(loadBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.handler.staleAfter = time.Minute
+	_, err = e.db.Owner.Exec(context.Background(),
+		"insert into idempotency_replies (scope, key, fingerprint, claimed_at) values ('POST /v1/load', 'k1', $1, $2)",
+		fp, e.clock.Now().Add(-time.Minute-(load.MaxSeconds+1)*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.do(http.MethodPost, "/v1/load", "k1", loadBody); status != http.StatusOK || e.sent("0100") != 5 {
+		t.Errorf("status %d %s, %d messages; want the retry to run the load once", status, body, e.sent("0100"))
+	}
+}
+
+func TestLoad_UnknownMerchant_404AndNothingSent(t *testing.T) {
+	e := newEnv(t)
+	body := `{"cards":[{"pan":"9999420000000012","expiry":"2912"}],"rate_per_second":5,"duration_seconds":1,"merchant_id":"NOSUCHMERCHANT1"}`
+	if status, got := e.do(http.MethodPost, "/v1/load", "k1", body); status != http.StatusNotFound || e.sent("0100") != 0 {
+		t.Errorf("status %d %s, %d messages; want 404 and none sent", status, got, e.sent("0100"))
 	}
 }

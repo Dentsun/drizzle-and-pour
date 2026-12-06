@@ -4,7 +4,7 @@ status: accepted
 
 # Self-contained card events and where a trace starts
 
-Decided by Denton, 2026-12-04.
+Decided by Denton, 2026-12-04. Amended by [ADR 0049](0049-one-trace-test-load-generator-and-latency-gate.md): the test consumer lives in `test/e2e`.
 
 **Self-contained events.** `card.created` carries the account ID and the ledger account ID itself, so `policy` never waits on `account.created` from another topic (Kafka does not order events across topics). A card issued for an agent publishes only `agent.*` events and never `card.created`, which keeps one spender per card number. Events may only be added to ([ADR 0022](0022-ledger-events-through-the-outbox.md)), so the extra fields cost nothing later.
 

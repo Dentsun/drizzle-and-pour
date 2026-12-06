@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -64,13 +63,8 @@ func envInt(key string, def int) int {
 	return def
 }
 
-type invariants struct {
-	OK       bool `json:"ok"`
-	Failures int  `json:"failures_total"`
-}
-
 // ledgerInvariants reads the ledger's own metrics, not Prometheus, so the gate does not depend on a scrape.
-func ledgerInvariants(t *testing.T) (invariants, bool) {
+func ledgerInvariants(t *testing.T) (Invariants, bool) {
 	t.Helper()
 	resp, err := http.Get(stack.LedgerMetricsURL) //nolint:noctx // a local metrics read in a test
 	if err != nil {
@@ -78,18 +72,7 @@ func ledgerInvariants(t *testing.T) (invariants, bool) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	var inv invariants
-	checked := false
-	for _, line := range strings.Split(string(body), "\n") {
-		name, val, ok := strings.Cut(strings.TrimSpace(line), " ")
-		switch {
-		case ok && name == "ledger_invariant_ok":
-			checked, inv.OK = true, val == "1"
-		case ok && name == "ledger_invariant_failures_total":
-			inv.Failures, _ = strconv.Atoi(val)
-		}
-	}
-	return inv, checked
+	return ParseInvariants(string(body))
 }
 
 type report struct {
@@ -97,8 +80,8 @@ type report struct {
 	Cards      int                `json:"cards"`
 	Result     harness.LoadResult `json:"result"`
 	Invariants struct {
-		Before invariants `json:"before"`
-		After  invariants `json:"after"`
+		Before Invariants `json:"before"`
+		After  Invariants `json:"after"`
 	} `json:"invariants"`
 	Failures []string `json:"failures"`
 	Passed   bool     `json:"passed"`
@@ -110,7 +93,7 @@ func writeReport(t *testing.T, r report) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := envOr("DRIZZLE_LOAD_RESULTS", resultsFile)
+	path := resultsPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -120,11 +103,11 @@ func writeReport(t *testing.T, r report) {
 	t.Logf("load report written to %s:\n%s", path, b)
 }
 
-func envOr(key, def string) string {
-	if v := os.Getenv(key); v != "" {
+func resultsPath() string {
+	if v := os.Getenv("DRIZZLE_LOAD_RESULTS"); v != "" {
 		return v
 	}
-	return def
+	return resultsFile
 }
 
 // TestLoad_AuthorizationLatencyHoldsAtTarget runs the target load against the real services and fails on any miss: a
@@ -133,6 +116,10 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	th := Target
 	th.Rate, th.Seconds = envInt("DRIZZLE_LOAD_RATE", th.Rate), envInt("DRIZZLE_LOAD_SECONDS", th.Seconds)
 	nCards := envInt("DRIZZLE_LOAD_CARDS", 20)
+	// A run that fails before the report is written must not leave an earlier run's report to be read as this one's.
+	if err := os.Remove(resultsPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 
 	// Separate customers: one account or one card would serialise every tap on one balance row and one limit row.
 	perCard := (th.Rate*th.Seconds+warmupTaps)/nCards + 1
@@ -159,20 +146,21 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		t.Fatalf("the ledger's invariants were already broken before the run: %+v", before)
 	}
 
-	if w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor}); w.Errors != 0 {
-		t.Fatalf("the warm-up run had %d errors: %+v", w.Errors, w)
+	if w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor}); w.Approved != w.Sent {
+		t.Fatalf("the warm-up run approved %d of %d taps, so the cards are not ready: %+v", w.Approved, w.Sent, w)
 	}
 	res := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: th.Seconds, AmountMinor: tapMinor})
 
-	// Two intervals later a check has run that began after the last tap.
+	// Two intervals later a check has run that began after the last tap. The ledger exports no per-check success
+	// counter to wait on, so a check that could not read the database shows only as a rise in check_errors_total.
 	time.Sleep(2 * harness.InvariantInterval)
 	after, _ := ledgerInvariants(t)
 
 	rep := report{Target: th, Cards: nCards, Result: res}
 	rep.Invariants.Before, rep.Invariants.After = before, after
 	rep.Failures = Judge(res, th)
-	if !after.OK || after.Failures != before.Failures {
-		rep.Failures = append(rep.Failures, fmt.Sprintf("ledger invariants: %+v before the run, %+v after", before, after))
+	if f := JudgeInvariants(before, after); f != "" {
+		rep.Failures = append(rep.Failures, f)
 	}
 	rep.Passed = len(rep.Failures) == 0
 	writeReport(t, rep)

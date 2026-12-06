@@ -63,6 +63,9 @@ func (s *Sim) RunLoad(ctx context.Context, in LoadRequest) (load.Result, error) 
 	if err != nil {
 		return load.Result{}, err
 	}
+	if _, err := s.merchant(ctx, tap.MerchantID); err != nil {
+		return load.Result{}, err
+	}
 	var logFirst sync.Once
 	res, err := load.Run(ctx, load.Config{Rate: in.RatePerSecond, Seconds: in.DurationSeconds}, func(ctx context.Context, i int) load.Sample {
 		req := tap

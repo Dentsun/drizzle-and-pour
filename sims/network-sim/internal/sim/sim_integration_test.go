@@ -541,3 +541,35 @@ func TestRunLoad_DeclinesAreCountedByCode(t *testing.T) {
 		t.Errorf("result %+v, want 5 declines with code 51 and no errors", res)
 	}
 }
+
+// The gate reads these percentiles, so a run with a slow issuer must show the slowness and not 0.
+func TestRunLoad_LatencyIsTheWaitForTheReply(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	approve := networksimtest.Decline("00")
+	e.issuer.Handle = func(req *moov.Message) *moov.Message {
+		time.Sleep(50 * time.Millisecond)
+		return approve(req)
+	}
+	res, err := e.sim.RunLoad(context.Background(), sim.LoadRequest{
+		Cards: []sim.LoadCard{{PAN: testPAN, Expiry: "2912"}}, RatePerSecond: 5, DurationSeconds: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Latency.P50 < 50 || res.Latency.Max >= 2000 {
+		t.Errorf("latency %+v, want a median of at least 50 ms and a maximum under the 2 s reply timeout", res.Latency)
+	}
+}
+
+func TestRunLoad_UnknownMerchant_NothingIsSent(t *testing.T) {
+	e := newEnv(t, time.Second)
+	_, err := e.sim.RunLoad(context.Background(), sim.LoadRequest{
+		Cards: []sim.LoadCard{{PAN: testPAN, Expiry: "2912"}}, RatePerSecond: 5, DurationSeconds: 1, MerchantID: "NOSUCHMERCHANT1",
+	})
+	if !errors.Is(err, sim.ErrNotFound) {
+		t.Fatalf("err %v, want ErrNotFound", err)
+	}
+	if n := len(e.issuer.Received()); n != 0 {
+		t.Errorf("%d messages sent for an unknown merchant, want none", n)
+	}
+}
