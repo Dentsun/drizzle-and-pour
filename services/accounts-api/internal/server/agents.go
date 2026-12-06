@@ -37,11 +37,11 @@ func ledgerReason(err error) commonv1.Reason {
 }
 
 // moveBetween posts an agent_allocate or agent_return of minor from one account code to the other under key and returns
-// the ledger transaction ID.
-func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (string, error) {
+// the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
+func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (*ledgerv1.Transaction, error) {
 	ref, err := structpb.NewStruct(reference)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, ledgerTimeout)
 	defer cancel()
@@ -52,8 +52,9 @@ func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, min
 			{AccountCode: to, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: minor},
 		},
 	})
-	return resp.GetTransaction().GetId(), err
+	return resp.GetTransaction(), err
 }
+
 func agentBody(a db.Agent, balance *api.Balance) api.Agent {
 	return api.Agent{
 		Id: a.ID, AccountId: a.AccountID, Name: a.Name, ExternalRef: a.ExternalRef, Status: api.AgentStatus(a.Status),

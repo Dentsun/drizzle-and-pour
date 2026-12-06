@@ -108,6 +108,36 @@ func TestAllocateToAgent_TwoClientsWithTheSameKeyAreSeparate(t *testing.T) {
 	}
 }
 
+// The ledger refuses a key over 256 bytes, and the contract accepts request keys up to 255.
+func TestMoveMoney_LongestKeyReachesTheLedger(t *testing.T) {
+	e := newEnv(t)
+	c, a := e.botFor(t, "alice")
+	key := strings.Repeat("k", 255)
+	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), c.Token, key, allocate)
+	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "returns"), c.Token, key, `{"amount_minor":500}`)
+	if sub := e.ledger.PostedBalance(t, subCode(c, a)); sub != 3000 {
+		t.Errorf("sub-account %d, want 3000 after an allocation of 1500 and a return of 500", sub)
+	}
+}
+
+// The accounts transaction can roll back after the ledger commits. A retry then meets the ledger's first posting for the
+// key, and must not report an amount that was never moved.
+func TestAllocateToAgent_LedgerKeptAnotherAmount_IsAConflict(t *testing.T) {
+	e := newEnv(t)
+	c, a := e.botFor(t, "alice")
+	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), c.Token, "k1", allocate)
+	if _, err := e.db.Owner.Exec(t.Context(), "delete from idempotency_keys where key = 'k1'"); err != nil {
+		t.Fatal(err)
+	}
+	reply := e.mustDo(t, http.StatusConflict, "POST", movePath(a, "allocations"), c.Token, "k1", `{"amount_minor":1600}`)
+	if !strings.Contains(reply, `"idempotency_conflict"`) {
+		t.Errorf("reply = %s, want idempotency_conflict", reply)
+	}
+	if e.ledger.PostedBalance(t, subCode(c, a)) != 3500 {
+		t.Error("the conflicting retry changed the sub-account")
+	}
+}
+
 func TestAllocateToAgent_RefusedAboveTheMainBalance(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")

@@ -12,6 +12,7 @@ import (
 
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
@@ -54,6 +55,7 @@ func (s *Server) ListAgents(w http.ResponseWriter, r *http.Request, id api.Accou
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
+	// shortcut: one ledger balance read per agent in turn, so a page of 100 can outrun the 3 s timeout; batch the reads when pages grow.
 	for _, a := range rows {
 		balance, fail := s.agentBalance(ctx, a)
 		if fail != nil {
@@ -132,14 +134,17 @@ func (s *Server) moveMoney(w http.ResponseWriter, r *http.Request, id uuid.UUID,
 		if p := principalFrom(ctx); p.IsClient() {
 			who, reference["client_id"] = p.ClientID.String(), p.ClientID.String()
 		}
-		txID, err := s.moveBetween(ctx, typ, fmt.Sprintf("%s:%s:req:%s:%s", prefix, locked.ID, who, key), from, to, req.AmountMinor, reference)
+		posted, err := s.moveBetween(ctx, typ, movementLedgerKey(prefix, locked.ID, who, key), from, to, req.AmountMinor, reference)
 		if ledgerReason(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS {
 			return outcome{}, &refusal{http.StatusUnprocessableEntity, "insufficient_funds", "not enough available funds to move " + string(kind)}
 		}
 		if err != nil {
 			return outcome{}, ledgerFailure("ledger "+typ, err)
 		}
-		tid, err := uuid.Parse(txID)
+		if !movesAmount(posted, from, to, req.AmountMinor) {
+			return outcome{}, &refusal{http.StatusConflict, "idempotency_conflict", "the ledger already holds a different movement for this Idempotency-Key"}
+		}
+		tid, err := uuid.Parse(posted.GetId())
 		if err != nil {
 			return outcome{}, internalFailure("ledger transaction id", err)
 		}
@@ -149,6 +154,20 @@ func (s *Server) moveMoney(w http.ResponseWriter, r *http.Request, id uuid.UUID,
 		}
 		return outcome{status: http.StatusCreated, stored: stored}, nil
 	})
+}
+
+// movementLedgerKey holds a digest of the request key, not the key: the ledger refuses keys over 256 bytes and a request
+// key may be 255.
+func movementLedgerKey(prefix string, agent uuid.UUID, who, key string) string {
+	return fmt.Sprintf("%s:%s:req:%s:%x", prefix, agent, who, sha256.Sum256([]byte(key)))
+}
+
+// movesAmount reports whether tx is a debit of from and a credit of to, each of minor.
+func movesAmount(tx *ledgerv1.Transaction, from, to string, minor int64) bool {
+	e := tx.GetEntries()
+	return len(e) == 2 &&
+		e[0].GetAccountCode() == from && e[0].GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT && e[0].GetAmountMinor() == minor &&
+		e[1].GetAccountCode() == to && e[1].GetDirection() == ledgerv1.Direction_DIRECTION_CREDIT && e[1].GetAmountMinor() == minor
 }
 
 // ReplaceAgentCard closes the agent's open card and issues a new one in one transaction. agent.updated carries the new

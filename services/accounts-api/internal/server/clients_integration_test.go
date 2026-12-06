@@ -176,7 +176,7 @@ func TestOAuthToken_ClientTokenReachesAgentRoutesAndNamesTheClient(t *testing.T)
 	}
 }
 
-// A19: the agents scope allows nothing but the agent API and reading the account.
+// The agents scope allows nothing but the agent API and reading the account.
 func TestOAuthToken_ClientTokenIsRefusedWhereTheRouteIsNotForClients(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
