@@ -1,6 +1,6 @@
 # Compose stacks
 
-One file per part, `compose.<part>.yml`; the Makefile joins every file it finds, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone. To start only some parts, name them: `make up STACKS="postgres temporal obs"` (and the same for `make down`). Unset, `STACKS` means every file except `compose.services.yml`, which is what CI runs; the services stack is opt-in, so CI builds no images and the service ports stay free for the host-process end-to-end tests.
+One file per part, `compose.<part>.yml`; the Makefile joins every file it finds except the opt-in `compose.services.yml`, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone. To start only some parts, name them: `make up STACKS="postgres temporal obs"` (and the same for `make down`). Unset `STACKS` is what CI runs: the services stack is opt-in, so CI builds no images and the service ports stay free for the host-process end-to-end tests.
 
 | File | Services | Host ports (env var, default) |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ One file per part, `compose.<part>.yml`; the Makefile joins every file it finds,
 | `compose.obs.yml` | `otel-collector`, `prometheus`, `tempo`, `grafana` | `DRIZZLE_OTLP_GRPC_PORT` 4317, `DRIZZLE_OTLP_HTTP_PORT` 4318, `DRIZZLE_PROMETHEUS_PORT` 9090, `DRIZZLE_TEMPO_PORT` 3200, `DRIZZLE_GRAFANA_PORT` 3000 |
 | `compose.kafka.yml` | `kafka` (KRaft), `connect` (Debezium) | `DRIZZLE_KAFKA_PORT` 19092, `DRIZZLE_CONNECT_PORT` 19083 |
 | `compose.chain.yml` | `anvil` | `DRIZZLE_ANVIL_PORT` 8545 |
-| `compose.services.yml` (opt-in) | `ledger`, `policy`, `accounts-api`, `card-auth`, `network-sim`, one-shot `migrate` and `connectors` | `DRIZZLE_LEDGER_PORT` 9101, `DRIZZLE_LEDGER_METRICS_PORT` 9102, `DRIZZLE_POLICY_PORT` 9111, `DRIZZLE_ACCOUNTS_PORT` 8090, `DRIZZLE_NETWORK_SIM_PORT` 8091, `DRIZZLE_CARD_AUTH_PORT` 8583 |
+| `compose.services.yml` (opt-in) | `ledger`, `policy`, `accounts-api`, `card-auth`, `network-sim`, one-shot `migrate` and `connectors` | `DRIZZLE_LEDGER_PORT` 9101, `DRIZZLE_LEDGER_METRICS_PORT` 9102, `DRIZZLE_POLICY_PORT` 9111, `DRIZZLE_ACCOUNTS_PORT` 8090, `DRIZZLE_NETWORK_SIM_PORT` 8091, `DRIZZLE_CARD_AUTH_PORT` 8583; `DRIZZLE_SERVICES_OTLP_ENDPOINT` (traces, default `http://otel-collector:4318`) |
 
 Ports bind to 127.0.0.1. Grafana is at `http://localhost:3000` (anonymous viewer, or `admin` / `admin`) with Prometheus and Tempo already connected; the Temporal UI is at `http://localhost:8080`. Neither the Temporal UI nor Grafana's anonymous viewer needs a login: both are for local use only, which is why every port is bound to 127.0.0.1. To run two stacks side by side, set a different `COMPOSE_PROJECT_NAME` and the port variables.
 
@@ -21,6 +21,7 @@ Check the Temporal and observability stacks with `make up` then `go test -tags i
 
 - **Keys:** `DRIZZLE_PAN_HMAC_KEY` and `DRIZZLE_ACCOUNTS_JWT_KEY` have no default. The first `make up` or `make down` that names `services` writes random ones to `deploy/compose/.env.services` (Git ignores it). Delete it to rotate them, after `make down`: cards issued under the old PAN key stop resolving.
 - **Ports:** every service publishes to `127.0.0.1` on its default port, so `drizzlectl` and other repositories' tests run from the host. Inside the network they bind `0.0.0.0` and reach each other as `ledger:9101`, `policy:9111`, `card-auth:8583`.
+- **Rebuild:** `make up` with `services` in `STACKS` passes `--build`, because Compose alone builds an image only when it is missing; otherwise a code or migration change would run against the old image. BuildKit caching keeps an unchanged rebuild fast.
 - **Down:** `make down STACKS="postgres kafka temporal obs services"`, naming everything that was started, removes the containers and volumes.
 - **End-to-end:** `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` starts that stack with a random shop key and the roomy card-auth budgets, then runs the scenarios against the containers; the test binary starts no service. Host-process mode (`make test-e2e`) needs the service ports free, so run `make down` with `services` first.
 - **No shell in the images:** debug with `docker compose logs <service>` and the published ports.

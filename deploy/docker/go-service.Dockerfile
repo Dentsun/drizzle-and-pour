@@ -4,9 +4,11 @@
 # migration image instead. The service image is last, so it is what a build without --target makes.
 
 # goose needs Go 1.26 or newer (see the Makefile), which `go install` downloads when asked to.
-FROM golang:1.25.4-bookworm AS goose
+FROM --platform=$BUILDPLATFORM golang:1.25.4-bookworm AS goose
 ARG GOOSE_VERSION
-RUN --mount=type=cache,target=/go/pkg/mod GOTOOLCHAIN=auto CGO_ENABLED=0 GOBIN=/out go install github.com/pressly/goose/v3/cmd/goose@${GOOSE_VERSION}
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/go/pkg/mod GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOBIN=/out go install github.com/pressly/goose/v3/cmd/goose@${GOOSE_VERSION}
 
 # Only the migration files, so the migrate image does not carry the services' code.
 FROM debian:bookworm-slim AS migrations

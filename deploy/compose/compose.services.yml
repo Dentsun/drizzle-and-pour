@@ -7,7 +7,7 @@ x-service: &service
   mem_limit: 128m
   environment: &service-env
     DRIZZLE_PG_HOST: postgres
-    # Empty means the service's own default.
+    # Traces go to obs's collector; override with DRIZZLE_SERVICES_OTLP_ENDPOINT.
     OTEL_EXPORTER_OTLP_ENDPOINT: ${DRIZZLE_SERVICES_OTLP_ENDPOINT:-http://otel-collector:4318}
 
 x-build: &build

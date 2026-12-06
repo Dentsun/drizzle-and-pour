@@ -4,7 +4,10 @@
 SERVICE_KEYS := deploy/compose/.env.services
 COMPOSE_ENV = $(if $(filter services,$(STACKS)),--env-file $(SERVICE_KEYS))
 
+# Compose builds an image only when it is missing, so naming the services stack rebuilds: what runs is what ships.
+COMPOSE_UP_FLAGS = $(if $(filter services,$(STACKS)),--build)
+
 up down: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
 
 $(SERVICE_KEYS):
-	@umask 077; { echo "DRIZZLE_PAN_HMAC_KEY=$$(openssl rand -hex 32)"; echo "DRIZZLE_ACCOUNTS_JWT_KEY=$$(openssl rand -hex 32)"; } > $@
+	@umask 077; p=$$(openssl rand -hex 32) && j=$$(openssl rand -hex 32) && test -n "$$p" && test -n "$$j" && printf 'DRIZZLE_PAN_HMAC_KEY=%s\nDRIZZLE_ACCOUNTS_JWT_KEY=%s\n' "$$p" "$$j" > $@
