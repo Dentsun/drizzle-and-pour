@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
@@ -134,61 +135,15 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		internalFailure("hash password", err).write(w)
 		return
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		internalFailure("sign-up begin", err).write(w)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := db.New(tx)
-
-	fingerprint := s.fingerprint(email, body.Password)
-	if _, err := q.ClaimIdempotencyKey(ctx, db.ClaimIdempotencyKeyParams{Key: key, Fingerprint: fingerprint}); err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			internalFailure("claim key", err).write(w)
-			return
-		}
-		replay(ctx, w, q, key, fingerprint)
-		return
-	}
-	reply, fail := s.signUp(ctx, q, key, email, hash)
-	if fail != nil {
-		fail.write(w)
-		return
-	}
-	created := int16(http.StatusCreated)
-	if err := q.StoreIdempotentReply(ctx, db.StoreIdempotentReplyParams{Key: key, StatusCode: &created, Reply: reply}); err != nil {
-		internalFailure("store reply", err).write(w)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		internalFailure("sign-up commit", err).write(w)
-		return
-	}
-	writeJSON(w, http.StatusCreated, reply)
-}
-
-// replay answers a key that is already stored: the stored reply for the same request, 409 for a different one.
-func replay(ctx context.Context, w http.ResponseWriter, q *db.Queries, key string, fingerprint []byte) {
-	stored, err := q.GetIdempotencyKey(ctx, key)
-	if err == nil && stored.StatusCode == nil {
-		err = errors.New("stored key has no reply")
-	}
-	if err != nil {
-		internalFailure("read stored reply", err).write(w)
-		return
-	}
-	if !hmac.Equal(stored.Fingerprint, fingerprint) {
-		writeError(w, http.StatusConflict, "idempotency_conflict", "this Idempotency-Key was used with a different request")
-		return
-	}
-	w.Header().Set("Idempotent-Replayed", "true")
-	writeJSON(w, int(*stored.StatusCode), stored.Reply)
+	s.idempotent(w, r, signUpScope, key, s.fingerprint(email, body.Password), func(ctx context.Context, tx pgx.Tx, q *db.Queries) (outcome, *refusal) {
+		reply, fail := s.signUp(ctx, tx, q, key, email, hash)
+		return outcome{status: http.StatusCreated, stored: reply}, fail
+	})
 }
 
 // signUp does the work of a first request and returns the reply body. A failure leaves the transaction to roll back,
 // so a refused sign-up stores nothing and its key stays free.
-func (s *Server) signUp(ctx context.Context, q *db.Queries, key, email, hash string) ([]byte, *refusal) {
+func (s *Server) signUp(ctx context.Context, tx pgx.Tx, q *db.Queries, key, email, hash string) ([]byte, *refusal) {
 	customerID, err := q.CreateCustomer(ctx, db.CreateCustomerParams{Email: email, PasswordHash: hash})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, &refusal{http.StatusConflict, "email_taken", "an account with this email already exists"}
@@ -209,6 +164,11 @@ func (s *Server) signUp(ctx context.Context, q *db.Queries, key, email, hash str
 	}
 	if err := q.CreateAccount(ctx, db.CreateAccountParams{ID: accountID, CustomerID: customerID, LedgerAccountID: ledgerID}); err != nil {
 		return nil, internalFailure("create account", err)
+	}
+	if err := s.publish(ctx, tx, aggregateAccount, accountID.String(), "account.created", &eventsv1.AccountCreated{
+		AccountId: accountID.String(), CustomerId: customerID.String(), LedgerAccountId: ledgerID.String(), Mode: "usd",
+	}); err != nil {
+		return nil, internalFailure("publish account.created", err)
 	}
 	reply, err := json.Marshal(api.Customer{CustomerId: customerID, AccountId: accountID, Email: email})
 	if err != nil {

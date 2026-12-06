@@ -43,7 +43,7 @@ const ConnectorName = "outbox-ledger"
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
-// Stack is a running stack. Config and Pool are the database owner on the "ledger" database.
+// Stack is a running stack. Config and Pool are the database owner on the stack's one service database.
 type Stack struct {
 	Config     pg.Config
 	Pool       *pgxpool.Pool
@@ -51,9 +51,15 @@ type Stack struct {
 	ConnectURL string
 }
 
-// Start runs Postgres (logical WAL), Kafka and Kafka Connect on one network with the aliases the committed
-// connector JSON expects, then calls setup to create the schema in the "ledger" database. Everything stops with t.
+// Start runs the stack with a "ledger" database. See StartDB.
 func Start(t *testing.T, setup func(ctx context.Context, owner *pgxpool.Pool) error) Stack {
+	return StartDB(t, "ledger", setup)
+}
+
+// StartDB runs Postgres (logical WAL), Kafka and Kafka Connect on one network with the aliases the committed
+// connector JSON expects, then calls setup to create the schema in the named database, which must be the one the
+// connector file captures. Everything stops with t.
+func StartDB(t *testing.T, database string, setup func(ctx context.Context, owner *pgxpool.Pool) error) Stack {
 	ctx := context.Background()
 
 	nw, err := tcnetwork.New(ctx)
@@ -63,7 +69,7 @@ func Start(t *testing.T, setup func(ctx context.Context, owner *pgxpool.Pool) er
 	t.Cleanup(func() { _ = nw.Remove(ctx) })
 
 	pgc, err := tcpostgres.Run(ctx, postgresImage,
-		tcpostgres.WithUsername(pgUser), tcpostgres.WithPassword(pgPassword), tcpostgres.WithDatabase("ledger"),
+		tcpostgres.WithUsername(pgUser), tcpostgres.WithPassword(pgPassword), tcpostgres.WithDatabase(database),
 		testcontainers.WithCmd("postgres", "-c", "wal_level=logical", "-c", "max_wal_senders=10", "-c", "max_replication_slots=10"),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second)),
@@ -154,7 +160,7 @@ func Start(t *testing.T, setup func(ctx context.Context, owner *pgxpool.Pool) er
 		t.Fatal(err)
 	}
 	port, _ := strconv.Atoi(pport.Port())
-	cfg := pg.Config{Host: host, Port: port, User: pgUser, Password: pgPassword, Database: "ledger"}
+	cfg := pg.Config{Host: host, Port: port, User: pgUser, Password: pgPassword, Database: database}
 	pool, err := pg.NewPool(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -182,8 +188,13 @@ func (st ConnectorStatus) Running() bool {
 }
 
 func GetConnectorStatus(connectURL string) (ConnectorStatus, error) {
+	return GetConnectorStatusOf(connectURL, ConnectorName)
+}
+
+// GetConnectorStatusOf is GetConnectorStatus for the connector registered under name.
+func GetConnectorStatusOf(connectURL, name string) (ConnectorStatus, error) {
 	var st ConnectorStatus
-	r, err := httpClient.Get(connectURL + "/connectors/" + ConnectorName + "/status")
+	r, err := httpClient.Get(connectURL + "/connectors/" + name + "/status")
 	if err != nil {
 		return st, err
 	}
@@ -191,14 +202,20 @@ func GetConnectorStatus(connectURL string) (ConnectorStatus, error) {
 	return st, json.NewDecoder(r.Body).Decode(&st)
 }
 
-// RegisterConnector PUTs the committed connector config and waits until the connector and its task run.
+// RegisterConnector PUTs the committed connector config under ConnectorName and waits until the connector and its task run.
 func RegisterConnector(t *testing.T, connectURL, connectorFile string) {
+	t.Helper()
+	RegisterConnectorAs(t, connectURL, ConnectorName, connectorFile)
+}
+
+// RegisterConnectorAs is RegisterConnector under another connector name, for a service whose connector file differs.
+func RegisterConnectorAs(t *testing.T, connectURL, name, connectorFile string) {
 	t.Helper()
 	body, err := os.ReadFile(connectorFile) //nolint:gosec // a test helper: the caller names the committed connector file
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPut, connectURL+"/connectors/"+ConnectorName+"/config", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPut, connectURL+"/connectors/"+name+"/config", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +232,7 @@ func RegisterConnector(t *testing.T, connectURL, connectorFile string) {
 
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		if st, err := GetConnectorStatus(connectURL); err == nil {
+		if st, err := GetConnectorStatusOf(connectURL, name); err == nil {
 			if st.Running() {
 				return
 			}

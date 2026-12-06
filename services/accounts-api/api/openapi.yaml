@@ -5,7 +5,7 @@ info:
   description: >-
     The public REST API. JSON, JWT bearer auth except sign-up and login. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
-    email_taken, idempotency_conflict, ledger_unavailable, internal_error. The token decides the customer: an account
+    email_taken, idempotency_conflict, invalid_state, ledger_unavailable, internal_error. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -127,6 +127,207 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/cards:
+    post:
+      operationId: issueCard
+      summary: Issue a card. The full number appears only in this reply.
+      description: >-
+        Idempotency-Key is required and scoped to the customer and this account. A repeat returns the same card without
+        the number, because the number is never stored. The card starts active with the default limits.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Issued, or the stored reply of the same request (without the number).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/cards/{id}:
+    get:
+      operationId: getCard
+      summary: A card with its last four digits, status and limits.
+      description: A card that belongs to an agent is not served here; read the agent instead.
+      parameters:
+        - $ref: '#/components/parameters/CardId'
+      responses:
+        '200':
+          description: The card.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateCard
+      summary: Freeze, unfreeze, set limits or set blocked categories.
+      description: >-
+        Absent fields stay as they are, and blocked_mccs replaces the whole list. A patch that changes nothing writes no
+        event, so repeating it is safe. A card that belongs to an agent is not served here.
+      parameters:
+        - $ref: '#/components/parameters/CardId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CardPatch'
+      responses:
+        '200':
+          description: The card after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/agents:
+    post:
+      operationId: createAgent
+      summary: Create an agent with its sub-account, spender record and card.
+      description: >-
+        Keyed by the account and external_ref, not by an Idempotency-Key header (a header is accepted and ignored). A
+        repeat of a finished agent returns its stored state with 200 and no card number; the same external_ref with a
+        different body is 409 idempotency_conflict. A request that fails part way is finished by the next one. An
+        opening allocation the main balance cannot cover is not an error: the agent is created with a zero balance and
+        allocation.status says refused.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentRequest'
+      responses:
+        '200':
+          description: The agent already existed; its stored state, with no card number.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWithCard'
+        '201':
+          description: Created. The card number appears only here.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWithCard'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/agents/{id}:
+    get:
+      operationId: getAgent
+      summary: One agent with its rules, status and balance.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '200':
+          description: The agent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateAgent
+      summary: Change an agent's rules, or freeze or unfreeze it.
+      description: >-
+        Absent fields stay as they are; lists replace the whole list. expires_at can be moved but not removed. A
+        change raises the version and publishes agent.updated; a patch that changes nothing does neither. A pending,
+        closing or closed agent is 409 invalid_state.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentPatch'
+      responses:
+        '200':
+          description: The agent after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: closeAgent
+      summary: Start closing an agent.
+      description: >-
+        Marks the agent closing, which declines like frozen, and publishes agent.updated. A job then waits for its
+        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. An agent that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first.
+      parameters:
+        - $ref: '#/components/parameters/AgentId'
+      responses:
+        '202':
+          description: The agent, closing (or already closed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -142,6 +343,20 @@ components:
       schema:
         type: string
     AccountId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CardId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AgentId:
       name: id
       in: path
       required: true
@@ -278,3 +493,187 @@ components:
             $ref: '#/components/schemas/Transaction'
         next_cursor:
           type: string
+    Card:
+      type: object
+      required: [id, account_id, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs]
+      properties:
+        id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        number:
+          type: string
+          description: The 16-digit number. Present only in the reply that issued the card.
+        last4:
+          type: string
+        expiry:
+          type: string
+          description: YYMM.
+        status:
+          type: string
+          enum: [active, frozen, closed]
+        per_txn_limit_minor:
+          type: integer
+          format: int64
+        daily_limit_minor:
+          type: integer
+          format: int64
+        blocked_mccs:
+          type: array
+          items:
+            type: string
+    CardPatch:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active, frozen]
+        per_txn_limit_minor:
+          type: integer
+          format: int64
+          description: 1 to 999999999999.
+        daily_limit_minor:
+          type: integer
+          format: int64
+          description: 1 to 999999999999.
+        blocked_mccs:
+          type: array
+          description: Four-digit merchant category codes, at most 100.
+          items:
+            type: string
+    AgentRequest:
+      type: object
+      required: [name, external_ref]
+      properties:
+        name:
+          type: string
+          description: 1 to 100 characters.
+        external_ref:
+          type: string
+          description: The integrator's own ID for the agent. Printable ASCII, 1 to 255 bytes; unique within the account.
+        per_txn_limit_minor:
+          type: integer
+          format: int64
+          description: 1 to 999999999999. Default 50000.
+        daily_limit_minor:
+          type: integer
+          format: int64
+          description: 1 to 999999999999. Default 200000.
+        blocked_mccs:
+          type: array
+          items:
+            type: string
+        allowed_merchants:
+          type: array
+          description: Merchant IDs the agent may pay, at most 15 characters each. Empty means any merchant.
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+          description: Must be in the future. Absent means the agent does not expire.
+        opening_allocation_minor:
+          type: integer
+          format: int64
+          description: Moved from the main balance to the agent. 0 to 999999999999, default 0.
+    AgentPatch:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active, frozen]
+        per_txn_limit_minor:
+          type: integer
+          format: int64
+        daily_limit_minor:
+          type: integer
+          format: int64
+        blocked_mccs:
+          type: array
+          items:
+            type: string
+        allowed_merchants:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    Allocation:
+      type: object
+      required: [requested_minor, status]
+      properties:
+        requested_minor:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [none, allocated, refused]
+    Balance:
+      type: object
+      required: [posted_minor, held_minor, available_minor]
+      properties:
+        posted_minor:
+          type: integer
+          format: int64
+        held_minor:
+          type: integer
+          format: int64
+        available_minor:
+          type: integer
+          format: int64
+    Agent:
+      type: object
+      required: [id, account_id, name, external_ref, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, version, allocation]
+      properties:
+        id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        external_ref:
+          type: string
+        status:
+          type: string
+          enum: [pending, active, frozen, closing, closed]
+        per_txn_limit_minor:
+          type: integer
+          format: int64
+        daily_limit_minor:
+          type: integer
+          format: int64
+        blocked_mccs:
+          type: array
+          items:
+            type: string
+        allowed_merchants:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        allocation:
+          $ref: '#/components/schemas/Allocation'
+        balance:
+          allOf:
+            - $ref: '#/components/schemas/Balance'
+          description: The sub-account's balance. Present on GET only.
+    AgentWithCard:
+      type: object
+      required: [agent]
+      properties:
+        agent:
+          $ref: '#/components/schemas/Agent'
+        card:
+          allOf:
+            - $ref: '#/components/schemas/Card'
+          description: The agent's card. The number is present only when this request issued it.

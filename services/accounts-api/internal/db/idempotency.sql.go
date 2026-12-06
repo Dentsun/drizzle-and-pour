@@ -10,27 +10,33 @@ import (
 )
 
 const claimIdempotencyKey = `-- name: ClaimIdempotencyKey :one
-insert into idempotency_keys (key, fingerprint) values ($1, $2)
-on conflict (key) do nothing
+insert into idempotency_keys (scope, key, fingerprint) values ($1, $2, $3)
+on conflict (scope, key) do nothing
 returning key
 `
 
 type ClaimIdempotencyKeyParams struct {
+	Scope       string
 	Key         string
 	Fingerprint []byte
 }
 
 // Waits while another open transaction holds the same key. No row back means the key is already stored.
 func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyKeyParams) (string, error) {
-	row := q.db.QueryRow(ctx, claimIdempotencyKey, arg.Key, arg.Fingerprint)
+	row := q.db.QueryRow(ctx, claimIdempotencyKey, arg.Scope, arg.Key, arg.Fingerprint)
 	var key string
 	err := row.Scan(&key)
 	return key, err
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-select fingerprint, status_code, reply from idempotency_keys where key = $1
+select fingerprint, status_code, reply from idempotency_keys where scope = $1 and key = $2
 `
+
+type GetIdempotencyKeyParams struct {
+	Scope string
+	Key   string
+}
 
 type GetIdempotencyKeyRow struct {
 	Fingerprint []byte
@@ -38,24 +44,30 @@ type GetIdempotencyKeyRow struct {
 	Reply       []byte
 }
 
-func (q *Queries) GetIdempotencyKey(ctx context.Context, key string) (GetIdempotencyKeyRow, error) {
-	row := q.db.QueryRow(ctx, getIdempotencyKey, key)
+func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (GetIdempotencyKeyRow, error) {
+	row := q.db.QueryRow(ctx, getIdempotencyKey, arg.Scope, arg.Key)
 	var i GetIdempotencyKeyRow
 	err := row.Scan(&i.Fingerprint, &i.StatusCode, &i.Reply)
 	return i, err
 }
 
 const storeIdempotentReply = `-- name: StoreIdempotentReply :exec
-update idempotency_keys set status_code = $1, reply = $2 where key = $3
+update idempotency_keys set status_code = $1, reply = $2 where scope = $3 and key = $4
 `
 
 type StoreIdempotentReplyParams struct {
 	StatusCode *int16
 	Reply      []byte
+	Scope      string
 	Key        string
 }
 
 func (q *Queries) StoreIdempotentReply(ctx context.Context, arg StoreIdempotentReplyParams) error {
-	_, err := q.db.Exec(ctx, storeIdempotentReply, arg.StatusCode, arg.Reply, arg.Key)
+	_, err := q.db.Exec(ctx, storeIdempotentReply,
+		arg.StatusCode,
+		arg.Reply,
+		arg.Scope,
+		arg.Key,
+	)
 	return err
 }
