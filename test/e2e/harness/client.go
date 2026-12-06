@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 )
 
 // Customer is a signed-up customer with a session.
@@ -97,6 +99,12 @@ func call(t testing.TB, method, url, bearer string, body any, want int, into any
 
 func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string, body any, want int, into any) {
 	t.Helper()
+	callRaw(t, timeout, method, url, bearer, "", body, want, into)
+}
+
+// callRaw is call with an explicit Idempotency-Key on a POST (a new one when key is empty); it also returns the raw reply body.
+func callRaw(t testing.TB, timeout time.Duration, method, url, bearer, key string, body any, want int, into any) []byte {
+	t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -113,7 +121,10 @@ func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if method == http.MethodPost {
-		req.Header.Set("Idempotency-Key", uuid.NewString())
+		if key == "" {
+			key = uuid.NewString()
+		}
+		req.Header.Set("Idempotency-Key", key)
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -132,6 +143,7 @@ func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string,
 			t.Fatalf("%s %s: %v: %s", method, url, err, got)
 		}
 	}
+	return got
 }
 
 // NewCustomer signs a customer up and logs in.
@@ -180,6 +192,18 @@ func (s *Stack) Balance(t testing.TB, c Customer) Balance {
 	var b Balance
 	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID, c.session, nil, http.StatusOK, &b)
 	return b
+}
+
+// TrialBalance reads the whole ledger's trial balance (INV-2).
+func (s *Stack) TrialBalance(t testing.TB) *ledgerv1.TrialBalanceResponse {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	tb, err := s.Ledger.TrialBalance(ctx, &ledgerv1.TrialBalanceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tb
 }
 
 // Holds lists the account's active holds.
