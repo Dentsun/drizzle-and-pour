@@ -1,8 +1,6 @@
 # Architecture decisions
 
-Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted. Numbers are local to this repo: allowance and shop3 have their own ADRs 0001–0011 with different meanings, so cite as "drizzle ADR 0010" outside this repo.
-
-0026 is unassigned.
+Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
 
 ## Repo and project rules
 
@@ -13,8 +11,8 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0005 Where the diagrams live
 - 0006 No placeholder binaries
 - 0053 Agents load only their task brief
-- 0054 `AGENTS.md` is the shared rules file
-- 0055 Pull requests into dev are allowed when asked; main stays gated
+- 0054 AGENTS.md is the shared rules file; CLAUDE.md imports it
+- 0055 Pull requests into dev are allowed when Denton asks; main stays gated
 
 ## Libraries and tools
 
@@ -45,13 +43,14 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0024 Platform package scope
 - 0027 Agent postings and deadlock mapping
 - 0036 Lifecycle tombstones on the suspense account
+- 0037 The ledger voids each increment once
 
 ## CI and shared contracts
 
 - 0025 CI pipeline
+- 0026 CI runs only on release pull requests
 - 0028 Shared proto package `drizzle.common.v1`
 - 0035 The acquirer API contract is written first
-- 0052 One Postgres test harness in `platform/pgtest`
 
 ## Milestone 2: card authorization
 
@@ -61,7 +60,25 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0032 Agent hooks and test-only funding
 - 0033 `network-sim` owns a database and holds synthetic card numbers
 
-## Sprint 2: close-out and clearing
+## Milestone 2: continued
+
+- 0038 Acquirer API conventions and how the contract is checked
+- 0039 accounts-api REST conventions and libraries
+- 0040 REST idempotency keys and the sign-up flow
+- 0041 Ledger lists filter by account, newest first
+- 0042 Card numbers, the PAN HMAC and the accounts events
+- 0043 Agent create, update and close
+- 0044 The policy read model, the inbox, and how `hold.released` frees reservations
+- 0045 `policy.Authorize`: rule order, replay, the daily-limit statement and the lock order
+- 0046 ISO 8583 transport on `moov-io/iso8583-connection` v0.9.0, behind one profile package
+- 0047 card-auth: the dedupe row, the 91 path, the void loop and the reversal flow
+- 0048 network-sim: the control API, the named scenarios, and how the end-to-end tests run the services
+- 0049 One trace per tap, the load generator, and the latency gate
+- 0050 network-sim serves the acquirer API: merchant keys, token spend, and which failures are stored
+- 0051 accounts-api: API clients, client tokens and the rest of the agent surface
+- 0052 One Postgres test harness in `platform/pgtest`, and no copied helpers
+
+## Sprint 2 decisions
 
 - 0056 Operator funding through `drizzlectl` (amends 0032)
 - 0057 Service images and the `services` Compose stack
