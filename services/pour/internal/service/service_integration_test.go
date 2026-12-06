@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
@@ -30,11 +31,14 @@ import (
 func TestMain(m *testing.M) { os.Exit(pourtest.Main(m)) }
 
 type env struct {
-	db   *pourtest.DB
-	sim  *pourtest.NetworkSim
-	tc   client.Client
-	svc  *service.Service
-	date string
+	db     *pourtest.DB
+	sim    *pourtest.NetworkSim
+	tc     client.Client
+	svc    *service.Service
+	date   string
+	secret []byte
+	ledger *pourtest.FakeLedger
+	policy *pourtest.FakePolicy
 }
 
 // newEnv starts a worker with the real activities on its own task queue, against the Compose Temporal. The date is
@@ -43,14 +47,16 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	tc := pourtest.Temporal(t)
 	e := &env{db: pourtest.New(t), sim: pourtest.StartNetworkSim(t), tc: tc,
-		date: time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, rand.IntN(36500)).Format("2006-01-02")} //nolint:gosec // G404: spreads test dates, not a secret
+		date:   time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, rand.IntN(36500)).Format("2006-01-02"), //nolint:gosec // G404: spreads test dates, not a secret
+		secret: pourtest.HMACSecret(t), ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy()}
 	pool := e.db.AppPool(2)
 	clk := clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC))
 	queue := "pour-test-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterActivity(&dayclose.Activities{
-		Pool: pool, HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: pourtest.HMACSecret(t), Clock: clk,
+		Pool: pool, HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret, Clock: clk,
+		Ledger: e.ledger, Policy: e.policy,
 	})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
@@ -60,6 +66,8 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+// records builds a purchase, a purchase and a refund, each on its own card, registers every card with policy and its
+// ledger account, and scripts each purchase as matched, so a good file posts with no exception.
 func (e *env) records(t *testing.T) []pourtest.Record {
 	t.Helper()
 	var out []pourtest.Record
@@ -68,8 +76,13 @@ func (e *env) records(t *testing.T) []pourtest.Record {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, pourtest.Record{Seq: int32(i + 1), LifecycleID: uuid.NewString(), Kind: kind, PAN: number,
-			AmountMinor: int64(100 * (i + 1)), Currency: "USD", Final: true, MCC: "5814", Merchant: "Coffee"})
+		r := pourtest.Record{Seq: int32(i + 1), LifecycleID: uuid.NewString(), Kind: kind, PAN: number,
+			AmountMinor: int64(100 * (i + 1)), Currency: "USD", Final: true, MCC: "5814", Merchant: "Coffee"}
+		account, ledgerID := uuid.NewString(), uuid.NewString()
+		e.policy.AddCard(pan.Hash(e.secret, number), account, ledgerID)
+		e.ledger.AddAccount(ledgerID, "customer:"+account)
+		e.ledger.Reply(r.LifecycleID, ledgerv1.MatchKind_MATCH_KIND_MATCHED, &ledgerv1.Hold{Status: ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED})
+		out = append(out, r)
 	}
 	return out
 }
@@ -217,8 +230,8 @@ func TestDailyClose_RerunAfterRejectedFile_Allowed(t *testing.T) {
 		t.Fatalf("%d records listed, want %d", len(list.GetRecords()), len(recs))
 	}
 	for i, r := range list.GetRecords() {
-		if r.GetFileId() != validated || r.GetSeq() != recs[i].Seq || r.GetLifecycleId() != recs[i].LifecycleID || r.GetStatus() != "pending" {
-			t.Fatalf("record %d = %v, want seq %d of file %s, pending", i, r, recs[i].Seq, validated)
+		if r.GetFileId() != validated || r.GetSeq() != recs[i].Seq || r.GetLifecycleId() != recs[i].LifecycleID || r.GetStatus() != "posted" {
+			t.Fatalf("record %d = %v, want seq %d of file %s, posted", i, r, recs[i].Seq, validated)
 		}
 	}
 }
@@ -240,6 +253,31 @@ func TestCloseDay_CompletedRunWithBlockedBatch_NotReset(t *testing.T) {
 	}
 	if got := e.runID(t); got != run {
 		t.Fatalf("run ID %s, want %s", got, run)
+	}
+}
+
+func TestDailyClose_UnknownCard_CompletesWithBatchBlocked(t *testing.T) {
+	e := newEnv(t)
+	recs := e.records(t)
+	unknown, err := pan.Generate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs[1].PAN = unknown
+	e.sim.Serve(e.date, pourtest.File(t, e.date, recs, nil))
+	e.close(t)
+	if err := e.wait(t); err != nil {
+		t.Fatalf("run: %v, want success: an unknown card never fails the run", err)
+	}
+	run := e.runID(t)
+	if got := e.batch(t).GetStatus(); got != "blocked" {
+		t.Fatalf("batch %q, want blocked", got)
+	}
+	if got := e.close(t).GetStatus(); got != "blocked" {
+		t.Fatalf("second close replied %q, want blocked", got)
+	}
+	if got := e.runID(t); got != run {
+		t.Fatalf("run ID %s after the second close, want %s", got, run)
 	}
 }
 

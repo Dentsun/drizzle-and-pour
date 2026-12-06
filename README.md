@@ -103,13 +103,15 @@ sequenceDiagram
 sequenceDiagram
   participant PR as pour (DailyClose)
   participant N as network-sim
+  participant P as policy
   participant L as ledger
   participant T as treasury
   participant S as signer
   participant CH as chain
   participant R as recon
   PR->>N: fetch clearing file
-  PR->>L: CaptureHold per record (tips, partials, force posts, refunds)
+  PR->>P: ResolveCard per record
+  PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund
   PR->>L: ExpireHolds
   PR->>N: fetch settlement advice and compare net
   PR->>T: EnsureLiquidity (ramp from bank if short)

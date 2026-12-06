@@ -28,8 +28,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// PourService runs the day close: it fetches a business date's clearing file from the network, validates it and
-// stores its records. Ops gRPC, never public. A business date is YYYY-MM-DD.
+// PourService runs the day close: it fetches a business date's clearing file from the network, validates it, stores its
+// records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
 // ListClearingRecords: InvalidArgument for a malformed date. Internal for anything else.
@@ -87,8 +87,8 @@ func (c *pourServiceClient) ListClearingRecords(ctx context.Context, in *ListCle
 // All implementations must embed UnimplementedPourServiceServer
 // for forward compatibility.
 //
-// PourService runs the day close: it fetches a business date's clearing file from the network, validates it and
-// stores its records. Ops gRPC, never public. A business date is YYYY-MM-DD.
+// PourService runs the day close: it fetches a business date's clearing file from the network, validates it, stores its
+// records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
 // ListClearingRecords: InvalidArgument for a malformed date. Internal for anything else.

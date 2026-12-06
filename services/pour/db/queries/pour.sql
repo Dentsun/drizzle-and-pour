@@ -45,6 +45,18 @@ set status = 'running', file_id = excluded.file_id, record_count = excluded.reco
 -- name: GetBatch :one
 select * from settlement_batches where business_date = @business_date;
 
+-- name: ListPendingRecords :many
+select * from clearing_records where file_id = @file_id and status = 'pending' order by seq;
+
+-- name: MarkRecordPosted :execrows
+-- No row means another attempt already handled the record.
+update clearing_records set status = 'posted', match_kind = sqlc.narg('match_kind'), ledger_tx_id = @ledger_tx_id, updated_at = @now
+where id = @id and status = 'pending';
+
+-- name: MarkRecordUnknownCard :execrows
+update clearing_records set status = 'unknown_card', updated_at = @now
+where id = @id and status = 'pending';
+
 -- name: ListAcceptedRecords :many
 select r.* from clearing_records r
 join clearing_files f on f.id = r.file_id

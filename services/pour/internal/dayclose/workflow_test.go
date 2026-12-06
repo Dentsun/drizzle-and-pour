@@ -21,6 +21,8 @@ type standIns struct {
 	fetchFails int
 	validate   error
 	validated  dayclose.FileRef
+	postFails  int
+	posted     dayclose.FileRef
 }
 
 func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
@@ -37,6 +39,15 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		s.validated = ref
 		return s.validate
 	}, activity.RegisterOptions{Name: "ValidateFile"})
+	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+		s.calls = append(s.calls, "PostRecords")
+		s.posted = ref
+		if s.postFails > 0 {
+			s.postFails--
+			return errors.New("ledger unavailable")
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "PostRecords"})
 }
 
 func run(t *testing.T, s *standIns) error {
@@ -63,16 +74,30 @@ func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
 	}
 }
 
-func TestDailyClose_GoodFile_FetchesThenValidates(t *testing.T) {
+func TestDailyClose_GoodFile_FetchesValidatesThenPosts(t *testing.T) {
 	s := &standIns{}
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords"}; !slices.Equal(s.calls, want) {
 		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
-	if want := (dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}); s.validated != want {
+	want := dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}
+	if s.validated != want {
 		t.Fatalf("ValidateFile got %+v, want the FileRef FetchFile returned, %+v", s.validated, want)
+	}
+	if s.posted != want {
+		t.Fatalf("PostRecords got %+v, want the FileRef FetchFile returned, %+v", s.posted, want)
+	}
+}
+
+func TestDailyClose_PostingFails_RetriedUntilItSucceeds(t *testing.T) {
+	s := &standIns{postFails: 1}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "PostRecords"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
 }
 
@@ -81,7 +106,7 @@ func TestDailyClose_FileNotCutYet_RetriesUntilItExists(t *testing.T) {
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
+	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile", "PostRecords"}; !slices.Equal(s.calls, want) {
 		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
 }

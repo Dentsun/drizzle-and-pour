@@ -1,0 +1,227 @@
+package pourtest
+
+import (
+	"context"
+	"sync"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+)
+
+// FakePolicy is a policy client that resolves the cards added to it. Any other method panics.
+type FakePolicy struct {
+	policyv1.PolicyServiceClient
+
+	mu    sync.Mutex
+	cards map[string]*policyv1.ResolveCardResponse
+	calls int
+}
+
+// NewFakePolicy returns a FakePolicy that knows no card.
+func NewFakePolicy() *FakePolicy {
+	return &FakePolicy{cards: map[string]*policyv1.ResolveCardResponse{}}
+}
+
+// AddCard makes ResolveCard answer panHMAC with the two account IDs.
+func (f *FakePolicy) AddCard(panHMAC []byte, accountID, ledgerAccountID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cards[string(panHMAC)] = &policyv1.ResolveCardResponse{AccountId: accountID, LedgerAccountId: ledgerAccountID}
+}
+
+// ResolveCard answers an added card, and an unknown one as policy does: NotFound with REASON_CARD_NOT_FOUND.
+func (f *FakePolicy) ResolveCard(_ context.Context, in *policyv1.ResolveCardRequest, _ ...grpc.CallOption) (*policyv1.ResolveCardResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if r, ok := f.cards[string(in.GetPanHmac())]; ok {
+		return proto.Clone(r).(*policyv1.ResolveCardResponse), nil
+	}
+	s, err := status.New(codes.NotFound, "card not found").WithDetails(&policyv1.PolicyError{Reason: commonv1.Reason_REASON_CARD_NOT_FOUND})
+	if err != nil {
+		return nil, err
+	}
+	return nil, s.Err()
+}
+
+// Calls is how many ResolveCard calls were made.
+func (f *FakePolicy) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+type captureScript struct {
+	kind ledgerv1.MatchKind
+	hold *ledgerv1.Hold
+}
+
+// FakeLedger is a ledger client for pour's posting. It scripts CaptureHold replies instead of matching holds, keeps no
+// balances and checks no funds: the first call under a key creates a transaction and stores the reply, and a repeated
+// key returns the stored reply, as the ledger does. Any method it does not implement panics.
+type FakeLedger struct {
+	ledgerv1.LedgerServiceClient
+
+	mu       sync.Mutex
+	accounts map[string]string
+	scripts  map[string]captureScript
+	replies  map[string]proto.Message
+	effects  map[string]int
+	loseOnce map[string]bool
+	captures []*ledgerv1.CaptureHoldRequest
+	posts    []*ledgerv1.PostTransactionRequest
+	balances []*ledgerv1.GetBalanceRequest
+}
+
+// NewFakeLedger returns a FakeLedger with no accounts and no scripts.
+func NewFakeLedger() *FakeLedger {
+	return &FakeLedger{
+		accounts: map[string]string{}, scripts: map[string]captureScript{}, replies: map[string]proto.Message{},
+		effects: map[string]int{}, loseOnce: map[string]bool{},
+	}
+}
+
+// AddAccount makes GetBalance answer the account ID with its code.
+func (f *FakeLedger) AddAccount(id, code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.accounts[id] = code
+}
+
+// Reply scripts the CaptureHold reply for a lifecycle. Unscripted, the reply is FORCE_POST with no hold, as the ledger
+// answers when it holds nothing for the lifecycle.
+func (f *FakeLedger) Reply(lifecycleID string, kind ledgerv1.MatchKind, hold *ledgerv1.Hold) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scripts[lifecycleID] = captureScript{kind: kind, hold: hold}
+}
+
+// LoseReplyOnce makes the first call under key store its effect, then fail with Unavailable: a reply lost after the
+// ledger committed.
+func (f *FakeLedger) LoseReplyOnce(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loseOnce[key] = true
+}
+
+// GetBalance answers an added account with its code, and any other ID with NotFound.
+func (f *FakeLedger) GetBalance(_ context.Context, in *ledgerv1.GetBalanceRequest, _ ...grpc.CallOption) (*ledgerv1.GetBalanceResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.balances = append(f.balances, proto.Clone(in).(*ledgerv1.GetBalanceRequest))
+	code, ok := f.accounts[in.GetAccountId()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "account not found")
+	}
+	return &ledgerv1.GetBalanceResponse{Balance: &ledgerv1.Balance{AccountId: in.GetAccountId(), AccountCode: code, Currency: "USD"}}, nil
+}
+
+// CaptureHold answers with the lifecycle's script and a new clearing transaction, or replays the key's stored reply.
+func (f *FakeLedger) CaptureHold(_ context.Context, in *ledgerv1.CaptureHoldRequest, _ ...grpc.CallOption) (*ledgerv1.CaptureHoldResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.captures = append(f.captures, proto.Clone(in).(*ledgerv1.CaptureHoldRequest))
+	r, err := f.once(in.GetIdempotencyKey(), func() proto.Message {
+		s, ok := f.scripts[in.GetLifecycleId()]
+		if !ok {
+			s.kind = ledgerv1.MatchKind_MATCH_KIND_FORCE_POST
+		}
+		tx := &ledgerv1.Transaction{Id: uuid.NewString(), IdempotencyKey: in.GetIdempotencyKey(), Type: "clearing", BusinessDate: in.GetBusinessDate()}
+		return &ledgerv1.CaptureHoldResponse{Transaction: tx, Hold: s.hold, MatchKind: s.kind}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.(*ledgerv1.CaptureHoldResponse), nil
+}
+
+// PostTransaction creates a transaction with the request's entries, or replays the key's stored reply whatever the body.
+func (f *FakeLedger) PostTransaction(_ context.Context, in *ledgerv1.PostTransactionRequest, _ ...grpc.CallOption) (*ledgerv1.PostTransactionResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.posts = append(f.posts, proto.Clone(in).(*ledgerv1.PostTransactionRequest))
+	r, err := f.once(in.GetIdempotencyKey(), func() proto.Message {
+		return &ledgerv1.PostTransactionResponse{Transaction: &ledgerv1.Transaction{
+			Id: uuid.NewString(), IdempotencyKey: in.GetIdempotencyKey(), Type: in.GetType(), BusinessDate: in.GetBusinessDate(),
+			Entries: in.GetEntries(), Reference: in.GetReference(),
+		}}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.(*ledgerv1.PostTransactionResponse), nil
+}
+
+// once runs create the first time key is seen and stores its reply; f.mu must be held.
+func (f *FakeLedger) once(key string, create func() proto.Message) (proto.Message, error) {
+	r, ok := f.replies[key]
+	if !ok {
+		r = create()
+		f.replies[key] = r
+		f.effects[key]++
+	}
+	if f.loseOnce[key] {
+		delete(f.loseOnce, key)
+		return nil, status.Error(codes.Unavailable, "reply lost")
+	}
+	return proto.Clone(r), nil
+}
+
+// Captures is every CaptureHold request received, repeats included.
+func (f *FakeLedger) Captures() []*ledgerv1.CaptureHoldRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*ledgerv1.CaptureHoldRequest(nil), f.captures...)
+}
+
+// Posts is every PostTransaction request received, repeats included.
+func (f *FakeLedger) Posts() []*ledgerv1.PostTransactionRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*ledgerv1.PostTransactionRequest(nil), f.posts...)
+}
+
+// Balances is every GetBalance request received, repeats included.
+func (f *FakeLedger) Balances() []*ledgerv1.GetBalanceRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*ledgerv1.GetBalanceRequest(nil), f.balances...)
+}
+
+// Effects is how many transactions were created under key: 1 for a posted record, however many calls carried it.
+func (f *FakeLedger) Effects(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.effects[key]
+}
+
+// TxID is the ID of the transaction created under key, or "" when none was.
+func (f *FakeLedger) TxID(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r := f.replies[key].(type) {
+	case *ledgerv1.CaptureHoldResponse:
+		return r.GetTransaction().GetId()
+	case *ledgerv1.PostTransactionResponse:
+		return r.GetTransaction().GetId()
+	}
+	return ""
+}
+
+// Keys is every key a transaction was created under.
+func (f *FakeLedger) Keys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	keys := make([]string, 0, len(f.effects))
+	for k := range f.effects {
+		keys = append(keys, k)
+	}
+	return keys
+}

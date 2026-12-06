@@ -289,8 +289,8 @@ func (x *ListClearingRecordsResponse) GetRecords() []*ClearingRecord {
 type Batch struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
-	// running while the run works, blocked when it stopped on a problem an operator must see (a rejected file),
-	// computed once the day's net is known.
+	// running while the run works, blocked when it found a problem an operator must see (a rejected file, or a record
+	// whose card is unknown), computed once the day's net is known.
 	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	// The accepted clearing file; empty until one is validated.
 	FileId      string `protobuf:"bytes,3,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
@@ -378,9 +378,10 @@ type ClearingRecord struct {
 	Currency         string `protobuf:"bytes,6,opt,name=currency,proto3" json:"currency,omitempty"`
 	InterchangeMinor int64  `protobuf:"varint,7,opt,name=interchange_minor,json=interchangeMinor,proto3" json:"interchange_minor,omitempty"`
 	Final            bool   `protobuf:"varint,8,opt,name=final,proto3" json:"final,omitempty"`
-	// pending until the record is posted.
+	// pending until the close handles it, then posted, or unknown_card when no card matches and nothing was posted.
 	Status string `protobuf:"bytes,9,opt,name=status,proto3" json:"status,omitempty"`
-	// How the posting matched its authorization; empty until posted.
+	// How a posted purchase matched its authorization: matched, late or force_post. Empty for a refund, an unknown card
+	// and a record not yet posted.
 	MatchKind           string `protobuf:"bytes,10,opt,name=match_kind,json=matchKind,proto3" json:"match_kind,omitempty"`
 	LedgerTransactionId string `protobuf:"bytes,11,opt,name=ledger_transaction_id,json=ledgerTransactionId,proto3" json:"ledger_transaction_id,omitempty"`
 	unknownFields       protoimpl.UnknownFields

@@ -16,9 +16,10 @@ const TaskQueue = "pour-daily-close"
 // one failed, which makes the date the close's idempotency key.
 func WorkflowID(businessDate string) string { return "daily-close-" + businessDate }
 
-// DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file and validates it. A rejected
-// file fails the run, so a close with a corrected file can start a new one. It never continues as new: the batch row
-// matches runs by the run ID that starting the workflow returns.
+// DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file, validates it, then posts
+// each of its records to the ledger. A rejected file fails the run, so a close with a corrected file can start a new
+// one. A record-level exception (an unknown card, a force post) never fails the run. It never continues as new: the
+// batch row matches runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -30,5 +31,8 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 	if err := workflow.ExecuteActivity(ctx, a.FetchFile, businessDate).Get(ctx, &ref); err != nil {
 		return err
 	}
-	return workflow.ExecuteActivity(ctx, a.ValidateFile, ref).Get(ctx, nil)
+	if err := workflow.ExecuteActivity(ctx, a.ValidateFile, ref).Get(ctx, nil); err != nil {
+		return err
+	}
+	return workflow.ExecuteActivity(ctx, a.PostRecords, ref).Get(ctx, nil)
 }
