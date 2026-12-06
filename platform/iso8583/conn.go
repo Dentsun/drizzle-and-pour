@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	moov "github.com/moov-io/iso8583"
@@ -170,6 +171,68 @@ func (c *Client) Send(ctx context.Context, req *moov.Message) (*moov.Message, er
 
 // Close waits for pending Sends, then closes the connection.
 func (c *Client) Close() error { return c.c.Close() }
+
+// Redialer is a Client that dials on first use and again after the connection drops, so an issuer restart does not
+// need a restart of this side. It never resends: a Send that fails because the connection closed may or may not have
+// reached the issuer, so it returns ErrClosed and leaves any retry, under the same message, to the caller; only the
+// next Send uses the new connection. A dial that fails also returns ErrClosed. It is safe for concurrent use.
+type Redialer struct {
+	addr    string
+	onError func(error)
+
+	mu     sync.Mutex
+	c      *Client
+	closed bool
+}
+
+// NewRedialer returns a Redialer for addr. It does not connect until the first Send. onError may be nil.
+func NewRedialer(addr string, onError func(error)) *Redialer {
+	return &Redialer{addr: addr, onError: onError}
+}
+
+// client returns the live connection, dialling when there is none. Concurrent callers wait on one dial.
+func (r *Redialer) client(ctx context.Context) (*Client, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, ErrClosed
+	}
+	if r.c != nil {
+		select {
+		case <-r.c.c.Done():
+			r.c = nil
+		default:
+			return r.c, nil
+		}
+	}
+	c, err := Dial(ctx, r.addr, r.onError)
+	if err != nil {
+		return nil, fmt.Errorf("%w: dial %s: %w", ErrClosed, r.addr, err)
+	}
+	r.c = c
+	return c, nil
+}
+
+// Send sends req on the live connection, dialling first if the last one closed. See Client.Send for the timeout and for
+// identical requests in flight.
+func (r *Redialer) Send(ctx context.Context, req *moov.Message) (*moov.Message, error) {
+	c, err := r.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.Send(ctx, req)
+}
+
+// Close closes the current connection and refuses later Sends.
+func (r *Redialer) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	if r.c == nil {
+		return nil
+	}
+	return r.c.Close()
+}
 
 // Server accepts connections and answers each request with a Handler. A frame that
 // does not parse gets a reply with response code 30 when its MTI is a request
