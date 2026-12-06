@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads pour publishes during the day close. Each travels as the payload of an Envelope (envelope.proto), on topic
+// drizzle.clearing.v1, keyed by business_date (YYYY-MM-DD). file_id is pour's own clearing file ID.
+// Money is int64 minor units; currency is ISO 4217. The card number and its hash never appear.
+
+// ClearingException: a file or a record that needs an operator. type is bad_file for a file rejected before anything
+// posted. seq and lifecycle_id are empty for a file-level exception. detail is a short reason (checksum, record_count,
+// totals, header, record, malformed), never file content.
+message ClearingException {
+  string business_date = 1;
+  string type = 2;
+  string file_id = 3;
+  int32 seq = 4;
+  string lifecycle_id = 5;
+  string detail = 6;
+}
+
+// ClearingRecordPosted: one clearing record reached the ledger.
+message ClearingRecordPosted {
+  string business_date = 1;
+  string file_id = 2;
+  int32 seq = 3;
+  string lifecycle_id = 4;
+  // purchase or refund.
+  string kind = 5;
+  int64 amount_minor = 6;
+  int64 interchange_minor = 7;
+  string currency = 8;
+  string match_kind = 9;
+  string ledger_transaction_id = 10;
+}
+
+// ClearingFileProcessed: every record of the file posted and the day's net is known.
+message ClearingFileProcessed {
+  string business_date = 1;
+  string file_id = 2;
+  int32 record_count = 3;
+  int64 purchases_minor = 4;
+  int64 refunds_minor = 5;
+  int64 interchange_minor = 6;
+  // purchases - refunds - interchange.
+  int64 net_minor = 7;
+}
