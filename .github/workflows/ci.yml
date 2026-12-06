@@ -1,18 +1,18 @@
 name: CI
 
+# Release pull requests (dev into main) only; every task runs the same checks locally first (ADR 0026).
 on:
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened]
-  push:
-    branches: [dev, main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  # Only superseded PR runs are cancelled; every push to dev and main gets a full run.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   generated:

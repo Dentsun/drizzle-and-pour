@@ -22,8 +22,9 @@ docs/sessions/
 docs/architecture.md
 docs/deps.md
 docs/spec.md
-ROADMAP.md
+docs/drizzle-and-pour_spec.md
 Drizzle and Pour PRD and v1 Spec.md
+ROADMAP.md
 
 # Go build output
 /bin/

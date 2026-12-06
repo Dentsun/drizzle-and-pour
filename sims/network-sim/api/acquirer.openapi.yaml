@@ -1,0 +1,723 @@
+openapi: 3.0.3
+info:
+  title: network-sim acquirer API
+  version: 1.0.0
+  description: |
+    The merchant-facing API of `network-sim`. An outside merchant charges a card without ever seeing
+    the card number: the payer swaps the card for a one-time payment token, the merchant authorizes
+    the token, and later reverses, captures or refunds the charge. Drizzle and Pour owns this
+    contract (ADR 0035); Shop3 keeps a copy. Conventions are in ADR 0038.
+
+    Conventions that hold for every call:
+
+    - Money is `amount_minor`, an integer count of minor units (cents for USD), never a float. It
+      is at most 999999999999, because ISO 8583 field 4 holds twelve digits.
+    - A currency is an uppercase ISO 4217 code such as `USD`.
+    - A response code is a string of two digits, the ISO 8583 field 39 value. For example `00`
+      approved, `51` insufficient funds, `54` expired, `57` not permitted, `61` over limit, `62`
+      restricted, `91` issuer unavailable.
+    - Every error body is `{"error": "<code>", "message": "<text>"}`. The `error` value is stable
+      and meant for code; the `message` is for people.
+    - Every POST needs an `Idempotency-Key`. A key belongs to one merchant and one operation: the
+      merchant of the API key on merchant calls, and `allowance.merchant_id` on `payment_tokens`.
+      The same key on another operation, or from another merchant, is an unrelated key. The key is
+      looked up only after authentication, body validation and the merchant match, so a 400, 401
+      or 403 never touches it.
+    - Only 2xx replies are stored, a decline and the `91` timeout reply included. No 4xx or 5xx
+      reply is stored, so a repeat with the same key is evaluated again. None leaves an effect a
+      repeat could double: the only one that may have sent a card message is a reversal's 503, and
+      a reversal is safe to repeat. Repeating a stored request with the same key and the same body
+      returns the stored reply with the stored status and sends no second card message. Two bodies
+      are the same when they parse to the same field values; whitespace and key order do not
+      count. The same key with a different body is `409 idempotency_conflict`, which applies only
+      against a stored reply.
+    - A request whose key is already being processed waits for the first request and gets
+      whatever reply the first gets, a 503 included, which stays unstored. The waiting request has
+      no separate time limit and no extra reply. The first request ends at the issuer timeout at
+      the latest, because the `91` reply does not wait for the timeout reversal's `0410`. There is
+      no "request in progress" error code.
+    - Every POST accepts a W3C `traceparent` header. `network-sim` carries it into the card
+      message's span so one trace covers the payer, the merchant, the network and the issuer.
+    - Merchant calls carry `Authorization: Bearer <merchant API key>`. The merchant the key belongs
+      to is the only merchant whose lifecycle IDs and tokens the call can see.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+
+tags:
+  - name: payer
+    description: Called by the party that holds the card (a payment gateway), never by the merchant.
+  - name: merchant
+    description: Called by the merchant with its API key.
+
+paths:
+  /v1/acquirer/payment_tokens:
+    post:
+      tags: [payer]
+      operationId: createPaymentToken
+      summary: Swap a card for a one-time payment token
+      x-served-from: M2
+      description: |
+        Served by `network-sim` from milestone M2 (authorization).
+
+        Called by the payer, never by the merchant, and takes no API key: the cards are test cards.
+        The call is rate-limited when `network-sim` is hosted (429).
+
+        The token is bound to one merchant, one checkout session, a maximum amount, a currency and
+        an expiry time that is at most five minutes after the call. It is random and spent by the
+        first authorization that uses it. The token table holds only a hash of the token. The
+        stored reply used for repeats is the one other place the token is kept, and it is deleted
+        together with its key when the token's `expires_at` passes. It is kept until then even
+        after the token is spent, otherwise a repeat after spending would mint a second token. A
+        repeat within the token's life returns the same token. The card number never leaves
+        `network-sim`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentTokenRequest'
+            example:
+              card:
+                number: '4000000000000002'
+                expiry: '2812'
+              allowance:
+                merchant_id: shop3
+                checkout_session_id: cs_01JEXAMPLE
+                max_amount_minor: 3500
+                currency: USD
+                expires_at: '2026-12-05T10:05:00Z'
+      responses:
+        '201':
+          description: The token was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentToken'
+              example:
+                token: pt_example_one_time_token_00000000000
+                expires_at: '2026-12-05T10:05:00Z'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '422':
+          description: |
+            The card is not one `network-sim` knows, or the merchant is not one of its merchants
+            (`error: invalid_card` or `unknown_merchant`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: unknown_merchant
+                message: merchant_id is not a known merchant
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+
+  /v1/acquirer/authorizations:
+    post:
+      tags: [merchant]
+      operationId: authorize
+      summary: Authorize a payment token
+      x-served-from: M2
+      description: |
+        Served by `network-sim` from milestone M2 (authorization).
+
+        `network-sim` first checks the token: it exists, is unspent and unexpired, belongs to this
+        merchant and this checkout session, and `amount_minor` and `currency` are within its bounds.
+        A token that fails any check is refused with HTTP 422 `token_rejected` and no card message
+        is sent. The merchant ID in the body must match the API key (403 `merchant_mismatch`).
+
+        Otherwise `network-sim` marks the token spent, assigns the lifecycle ID, sends the `0100`
+        with the merchant's ID, name and category taken from its own record, and returns the
+        reply. A decline is HTTP 200 with `approved: false`: only the check above, a bad request or
+        an outage is an HTTP error. If the issuer's `0110` does not arrive in time, `network-sim`
+        sends a timeout reversal and replies `approved: false` with response code `91`; that reply
+        is stored, so repeating the call with the same key returns it again.
+
+        Once the `0100` has been sent, the call ends in a stored reply, which is the issuer's
+        answer or `91`. It never ends in 503, and the same key never gets `token_rejected` for the
+        token its own first attempt spent. A repeat with the same key never places a second hold.
+        The `91` reply does not wait for the timeout reversal's `0410`.
+
+        A second authorization of a spent token under a different key is `token_rejected`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizationRequest'
+            example:
+              token: pt_example_one_time_token_00000000000
+              merchant_id: shop3
+              checkout_session_id: cs_01JEXAMPLE
+              amount_minor: 3500
+              currency: USD
+      responses:
+        '200':
+          description: The card was asked. Approved and declined are both 200.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+              examples:
+                approved:
+                  value:
+                    approved: true
+                    response_code: '00'
+                    approval_code: A1B2C3
+                    lifecycle_id: '202612050000042'
+                declined:
+                  value:
+                    approved: false
+                    response_code: '51'
+                    lifecycle_id: '202612050000043'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MerchantMismatch'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '422':
+          description: |
+            The token was refused (`error: token_rejected`): unknown, already spent, expired, for
+            another merchant or checkout session, or the amount or currency is outside its bounds.
+            No card message was sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: token_rejected
+                message: the token has already been used
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+
+  /v1/acquirer/reversals:
+    post:
+      tags: [merchant]
+      operationId: reverse
+      summary: Reverse an authorization
+      x-served-from: M2
+      description: |
+        Served by `network-sim` from milestone M2 (authorization).
+
+        Sends the `0400` for an authorization that will not be captured. Reversals are always
+        accepted and safe to repeat: reversing an authorization that is already reversed, or one
+        that was declined or timed-out (nothing is held), succeeds with response code `00`.
+        Reversing an authorization that has been captured is `409 invalid_state`. A lifecycle ID
+        that is unknown, or belongs to another merchant, is `404 not_found`. If the `0410` does
+        not arrive, the reply is `503 acquirer_unavailable`, which is not stored; a repeat with
+        the same key sends the `0400` again.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReversalRequest'
+            example:
+              lifecycle_id: '202612050000042'
+      responses:
+        '200':
+          description: The reversal was sent and acknowledged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reversal'
+              example:
+                response_code: '00'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflictOrInvalidState'
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+
+  /v1/acquirer/captures:
+    post:
+      tags: [merchant]
+      operationId: capture
+      summary: Capture an authorization, in full or in part
+      x-served-from: M3
+      description: |
+        Served by `network-sim` from milestone M3 (clearing). Until then `network-sim` answers 404
+        and Shop3's mock serves it.
+
+        Queues a clearing record for the open business day; it goes out in that day's clearing
+        file. `final: true` closes the authorization to further captures. Captures of one
+        authorization may not add up to more than its authorized amount (422
+        `amount_exceeds_limit`). A capture of a reversed authorization, or after a final capture,
+        is `409 invalid_state`; so is capturing a declined or timed-out authorization.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+            example:
+              lifecycle_id: '202612050000042'
+              amount_minor: 3500
+              final: true
+      responses:
+        '201':
+          description: The clearing record was queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capture'
+              example:
+                capture_id: cap_01JEXAMPLE
+                business_date: '2026-12-05'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflictOrInvalidState'
+        '422':
+          $ref: '#/components/responses/AmountExceedsLimit'
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+
+  /v1/acquirer/refunds:
+    post:
+      tags: [merchant]
+      operationId: refund
+      summary: Refund a captured amount
+      x-served-from: M3
+      description: |
+        Served by `network-sim` from milestone M3 (clearing). Until then `network-sim` answers 404
+        and Shop3's mock serves it.
+
+        Queues a refund record for the open business day; it goes out in that day's clearing
+        file. Refunds of one authorization may not add up to more than the amount captured so far
+        (422 `amount_exceeds_limit`). Refunding an authorization with no capture is
+        `409 invalid_state`; so is refunding a declined or timed-out authorization.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+            example:
+              lifecycle_id: '202612050000042'
+              amount_minor: 1000
+      responses:
+        '201':
+          description: The refund record was queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+              example:
+                refund_id: ref_01JEXAMPLE
+                business_date: '2026-12-05'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflictOrInvalidState'
+        '422':
+          $ref: '#/components/responses/AmountExceedsLimit'
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+
+security:
+  - merchantApiKey: []
+
+components:
+  securitySchemes:
+    merchantApiKey:
+      type: http
+      scheme: bearer
+      description: The merchant's API key. It identifies the merchant; a merchant ID in a body must match it.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        Chosen by the caller, unique per intended effect. A key belongs to one merchant and one
+        operation: the merchant of the API key, or `allowance.merchant_id` on `payment_tokens`. It
+        is looked up only after authentication, body validation and the merchant match. Only 2xx
+        replies are stored; no 4xx or 5xx reply is stored, so a repeat is evaluated again. The same
+        key with the same body returns the stored reply; two bodies are the same when they parse
+        to the same field values, and whitespace and key order do not count. With a different body
+        it is 409 `idempotency_conflict`. A request whose key is already being processed waits for
+        the first request and gets whatever reply the first gets, a 503 included, with no separate
+        time limit.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+      example: 4c1f0f3a-7e63-4a53-a2f5-6f2f1d3b9a10
+    Traceparent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context. Carried into the card message's span.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+      example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+
+  responses:
+    InvalidRequest:
+      description: >-
+        The body is malformed or a field is outside its allowed values (`error: invalid_request`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: invalid_request
+            message: amount_minor must be at least 1
+    Unauthorized:
+      description: >-
+        The merchant API key is missing or unknown (`error: unauthorized`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: unauthorized
+            message: missing or unknown merchant API key
+    MerchantMismatch:
+      description: >-
+        The merchant ID in the body is not the merchant the API key belongs to (`error: merchant_mismatch`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: merchant_mismatch
+            message: merchant_id does not match the API key
+    NotFound:
+      description: >-
+        The lifecycle ID is unknown or belongs to another merchant (`error: not_found`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: not_found
+            message: no such authorization
+    IdempotencyConflict:
+      description: >-
+        The Idempotency-Key was used before with a different request body (`error: idempotency_conflict`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: idempotency_conflict
+            message: the Idempotency-Key was used with a different request
+    IdempotencyConflictOrInvalidState:
+      description: |
+        Either the Idempotency-Key was used before with a different request body
+        (`error: idempotency_conflict`), or the authorization is in a state that does not allow
+        the call (`error: invalid_state`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: invalid_state
+            message: the authorization has been reversed
+    AmountExceedsLimit:
+      description: >-
+        The amount would take the total above what the authorization allows (`error: amount_exceeds_limit`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: amount_exceeds_limit
+            message: captures would exceed the authorized amount
+    RateLimited:
+      description: >-
+        Too many calls from this caller (`error: rate_limited`). Wait for `Retry-After` seconds.
+      headers:
+        Retry-After:
+          description: Seconds to wait before calling again.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: rate_limited
+            message: too many payment token requests
+    AcquirerUnavailable:
+      description: |
+        `network-sim` could not finish the call (`error: acquirer_unavailable`). No reply was
+        recorded and the reply is not stored, so the same call can be repeated with the same
+        Idempotency-Key. For a payment token or an authorization no card message was sent: an
+        authorization whose `0100` has been sent never ends in this reply. For a reversal the
+        `0400` may have been sent but its `0410` did not arrive; repeating is safe because a
+        reversal is safe to repeat.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: acquirer_unavailable
+            message: the network is not available, try again
+
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - merchant_mismatch
+            - not_found
+            - idempotency_conflict
+            - invalid_state
+            - invalid_card
+            - unknown_merchant
+            - token_rejected
+            - amount_exceeds_limit
+            - rate_limited
+            - acquirer_unavailable
+        message:
+          type: string
+
+    Card:
+      type: object
+      additionalProperties: false
+      required: [number, expiry]
+      properties:
+        number:
+          type: string
+          pattern: '^[0-9]{12,19}$'
+          description: The card number (test cards only). It never reaches the merchant.
+        expiry:
+          type: string
+          pattern: '^[0-9]{2}(0[1-9]|1[0-2])$'
+          description: Expiry as `YYMM`, the format of ISO 8583 field 14.
+
+    TokenBounds:
+      type: object
+      additionalProperties: false
+      required: [merchant_id, checkout_session_id, max_amount_minor, currency, expires_at]
+      description: |
+        What the token may be used for; sent as `allowance` in the token request. An authorization
+        outside these bounds is refused.
+      properties:
+        merchant_id:
+          $ref: '#/components/schemas/MerchantId'
+        checkout_session_id:
+          $ref: '#/components/schemas/CheckoutSessionId'
+        max_amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+          description: The most an authorization of this token may ask for.
+        currency:
+          $ref: '#/components/schemas/Currency'
+        expires_at:
+          type: string
+          format: date-time
+          description: |
+            When the token stops working. An `expires_at` that is not in the future, or is more
+            than five minutes ahead, is `400 invalid_request`; there is no clamping, and the
+            reply's `expires_at` equals this one. A caller should ask for less than five minutes,
+            to leave room for a clock difference between the caller and `network-sim`.
+
+    PaymentTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [card, allowance]
+      properties:
+        card:
+          $ref: '#/components/schemas/Card'
+        allowance:
+          $ref: '#/components/schemas/TokenBounds'
+
+    PaymentToken:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+          minLength: 32
+          maxLength: 128
+          description: One-time, opaque and random. Give it to the merchant; it is not the card number.
+        expires_at:
+          type: string
+          format: date-time
+
+    AuthorizationRequest:
+      type: object
+      additionalProperties: false
+      required: [token, merchant_id, checkout_session_id, amount_minor, currency]
+      properties:
+        token:
+          type: string
+          minLength: 32
+          maxLength: 128
+        merchant_id:
+          $ref: '#/components/schemas/MerchantId'
+        checkout_session_id:
+          $ref: '#/components/schemas/CheckoutSessionId'
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        currency:
+          $ref: '#/components/schemas/Currency'
+
+    Authorization:
+      type: object
+      required: [approved, response_code, lifecycle_id]
+      properties:
+        approved:
+          type: boolean
+        response_code:
+          $ref: '#/components/schemas/ResponseCode'
+        approval_code:
+          type: string
+          minLength: 6
+          maxLength: 6
+          description: Present only when approved.
+        lifecycle_id:
+          $ref: '#/components/schemas/LifecycleId'
+
+    ReversalRequest:
+      type: object
+      additionalProperties: false
+      required: [lifecycle_id]
+      properties:
+        lifecycle_id:
+          $ref: '#/components/schemas/LifecycleId'
+
+    Reversal:
+      type: object
+      required: [response_code]
+      properties:
+        response_code:
+          $ref: '#/components/schemas/ResponseCode'
+
+    CaptureRequest:
+      type: object
+      additionalProperties: false
+      required: [lifecycle_id, amount_minor, final]
+      properties:
+        lifecycle_id:
+          $ref: '#/components/schemas/LifecycleId'
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+        final:
+          type: boolean
+          description: True when no further capture of this authorization will follow.
+
+    Capture:
+      type: object
+      required: [capture_id, business_date]
+      properties:
+        capture_id:
+          type: string
+        business_date:
+          type: string
+          format: date
+          description: The open business day whose clearing file will carry the record.
+
+    RefundRequest:
+      type: object
+      additionalProperties: false
+      required: [lifecycle_id, amount_minor]
+      properties:
+        lifecycle_id:
+          $ref: '#/components/schemas/LifecycleId'
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 999999999999
+
+    Refund:
+      type: object
+      required: [refund_id, business_date]
+      properties:
+        refund_id:
+          type: string
+        business_date:
+          type: string
+          format: date
+
+    MerchantId:
+      type: string
+      minLength: 1
+      maxLength: 15
+      pattern: '^\S(.*\S)?$'
+      description: >-
+        Up to 15 characters with no leading or trailing space. It is padded with spaces to 15 in
+        ISO 8583 field 42.
+      example: shop3
+
+    CheckoutSessionId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      example: cs_01JEXAMPLE
+
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: Uppercase ISO 4217 code.
+      example: USD
+
+    ResponseCode:
+      type: string
+      pattern: '^[0-9]{2}$'
+      description: ISO 8583 field 39, two digits.
+      example: '00'
+
+    LifecycleId:
+      type: string
+      pattern: '^[0-9]{15}$'
+      description: Fifteen digits assigned by `network-sim`; the match key across every message and clearing record of one card transaction.
+      example: '202612050000042'
