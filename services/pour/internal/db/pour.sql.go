@@ -57,6 +57,49 @@ func (q *Queries) BlockBatch(ctx context.Context, arg BlockBatchParams) error {
 	return err
 }
 
+const computeBatch = `-- name: ComputeBatch :execrows
+insert into settlement_batches (business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at)
+values ($1, 'computed', $2, $3, $4, $5, $6, $7,
+        $8, $9, $9)
+on conflict (business_date) do update
+set status = 'computed', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
+    purchases_minor = excluded.purchases_minor, refunds_minor = excluded.refunds_minor,
+    interchange_minor = excluded.interchange_minor, net_minor = excluded.net_minor, updated_at = excluded.updated_at
+where settlement_batches.status <> 'computed'
+`
+
+type ComputeBatchParams struct {
+	BusinessDate     time.Time
+	FileID           *uuid.UUID
+	RecordCount      int32
+	RunID            string
+	PurchasesMinor   int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+	NetMinor         int64
+	Now              time.Time
+}
+
+// No row means the batch is already computed. Writing the file and the count again makes a new run's reset batch whole,
+// as the file was accepted by an earlier run.
+func (q *Queries) ComputeBatch(ctx context.Context, arg ComputeBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, computeBatch,
+		arg.BusinessDate,
+		arg.FileID,
+		arg.RecordCount,
+		arg.RunID,
+		arg.PurchasesMinor,
+		arg.RefundsMinor,
+		arg.InterchangeMinor,
+		arg.NetMinor,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getBatch = `-- name: GetBatch :one
 select business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at from settlement_batches where business_date = $1
 `
@@ -335,4 +378,39 @@ type StartBatchParams struct {
 func (q *Queries) StartBatch(ctx context.Context, arg StartBatchParams) error {
 	_, err := q.db.Exec(ctx, startBatch, arg.BusinessDate, arg.RunID, arg.Now)
 	return err
+}
+
+const sumRecords = `-- name: SumRecords :one
+select
+  count(*)::int                                                                     as record_count,
+  count(*) filter (where status = 'pending')::int                                   as pending,
+  count(*) filter (where status = 'unknown_card')::int                              as unknown_cards,
+  coalesce(sum(amount_minor) filter (where status = 'posted' and kind = 'purchase'), 0)::bigint as purchases_minor,
+  coalesce(sum(amount_minor) filter (where status = 'posted' and kind = 'refund'), 0)::bigint   as refunds_minor,
+  coalesce(sum(interchange_minor) filter (where status = 'posted'), 0)::bigint                  as interchange_minor
+from clearing_records where file_id = $1
+`
+
+type SumRecordsRow struct {
+	RecordCount      int32
+	Pending          int32
+	UnknownCards     int32
+	PurchasesMinor   int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+}
+
+// The day's money from the records that reached the ledger, and how many records are not settled yet.
+func (q *Queries) SumRecords(ctx context.Context, fileID uuid.UUID) (SumRecordsRow, error) {
+	row := q.db.QueryRow(ctx, sumRecords, fileID)
+	var i SumRecordsRow
+	err := row.Scan(
+		&i.RecordCount,
+		&i.Pending,
+		&i.UnknownCards,
+		&i.PurchasesMinor,
+		&i.RefundsMinor,
+		&i.InterchangeMinor,
+	)
+	return i, err
 }

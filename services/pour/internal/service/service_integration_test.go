@@ -177,7 +177,13 @@ func TestDailyClose_SecondRunAfterSuccess_ReturnsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, run := e.batch(t), e.runID(t)
+	if first.GetStatus() != "computed" {
+		t.Fatalf("batch %q after the run, want computed", first.GetStatus())
+	}
 	again := e.close(t)
+	if again.GetStatus() != "computed" {
+		t.Fatalf("second close replied %q, want the computed batch as it is", again.GetStatus())
+	}
 	if again.GetFileId() == "" || again.GetFileId() != first.GetFileId() {
 		t.Fatalf("second close file %q, want the first run's %q", again.GetFileId(), first.GetFileId())
 	}

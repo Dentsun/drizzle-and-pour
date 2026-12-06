@@ -3,12 +3,14 @@ package pourtest
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -63,9 +65,11 @@ type captureScript struct {
 	hold *ledgerv1.Hold
 }
 
-// FakeLedger is a ledger client for pour's posting. It scripts CaptureHold replies instead of matching holds, keeps no
-// balances and checks no funds: the first call under a key creates a transaction and stores the reply, and a repeated
-// key returns the stored reply, as the ledger does. Any method it does not implement panics.
+// FakeLedger is a ledger client for pour's posting and expiry. It scripts CaptureHold replies instead of matching
+// holds, keeps no balances and checks no funds: the first call under a key creates a transaction and stores the reply,
+// and a repeated key returns the stored reply, as the ledger does. A hold added with AddHold is the one exception to the
+// scripts: ExpireHolds expires it at its expiry, and a capture of an expired one is LATE. Any method it does not
+// implement panics.
 type FakeLedger struct {
 	ledgerv1.LedgerServiceClient
 
@@ -78,13 +82,15 @@ type FakeLedger struct {
 	captures []*ledgerv1.CaptureHoldRequest
 	posts    []*ledgerv1.PostTransactionRequest
 	balances []*ledgerv1.GetBalanceRequest
+	holds    map[string]*ledgerv1.Hold
+	expiries []time.Time
 }
 
 // NewFakeLedger returns a FakeLedger with no accounts and no scripts.
 func NewFakeLedger() *FakeLedger {
 	return &FakeLedger{
 		accounts: map[string]string{}, scripts: map[string]captureScript{}, replies: map[string]proto.Message{},
-		effects: map[string]int{}, loseOnce: map[string]bool{},
+		effects: map[string]int{}, loseOnce: map[string]bool{}, holds: map[string]*ledgerv1.Hold{},
 	}
 }
 
@@ -101,6 +107,45 @@ func (f *FakeLedger) Reply(lifecycleID string, kind ledgerv1.MatchKind, hold *le
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.scripts[lifecycleID] = captureScript{kind: kind, hold: hold}
+}
+
+// AddHold puts an active hold for the lifecycle that the ledger expires once an ExpireHolds cut-off reaches expiresAt.
+func (f *FakeLedger) AddHold(lifecycleID string, expiresAt time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holds[lifecycleID] = &ledgerv1.Hold{
+		Id: uuid.NewString(), LifecycleId: lifecycleID, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, ExpiresAt: timestamppb.New(expiresAt),
+	}
+}
+
+// HoldStatus is the status of the lifecycle's hold added with AddHold.
+func (f *FakeLedger) HoldStatus(lifecycleID string) ledgerv1.HoldStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.holds[lifecycleID].GetStatus()
+}
+
+// ExpireCutOffs is the as_of of every ExpireHolds call received, repeats included.
+func (f *FakeLedger) ExpireCutOffs() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.expiries...)
+}
+
+// ExpireHolds expires the active holds whose expiry is at or before as_of and returns them, as the ledger does.
+func (f *FakeLedger) ExpireHolds(_ context.Context, in *ledgerv1.ExpireHoldsRequest, _ ...grpc.CallOption) (*ledgerv1.ExpireHoldsResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	asOf := in.GetAsOf().AsTime()
+	f.expiries = append(f.expiries, asOf)
+	resp := &ledgerv1.ExpireHoldsResponse{}
+	for _, h := range f.holds {
+		if h.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE && !h.GetExpiresAt().AsTime().After(asOf) {
+			h.Status = ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED
+			resp.Holds = append(resp.Holds, proto.Clone(h).(*ledgerv1.Hold))
+		}
+	}
+	return resp, nil
 }
 
 // LoseReplyOnce makes the first call under key store its effect, then fail with Unavailable: a reply lost after the
@@ -132,6 +177,13 @@ func (f *FakeLedger) CaptureHold(_ context.Context, in *ledgerv1.CaptureHoldRequ
 		s, ok := f.scripts[in.GetLifecycleId()]
 		if !ok {
 			s.kind = ledgerv1.MatchKind_MATCH_KIND_FORCE_POST
+		}
+		if h, held := f.holds[in.GetLifecycleId()]; held {
+			s = captureScript{kind: ledgerv1.MatchKind_MATCH_KIND_LATE, hold: proto.Clone(h).(*ledgerv1.Hold)}
+			if h.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE {
+				h.Status, h.CapturedMinor = ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED, in.GetAmount().GetAmountMinor()
+				s = captureScript{kind: ledgerv1.MatchKind_MATCH_KIND_MATCHED, hold: proto.Clone(h).(*ledgerv1.Hold)}
+			}
 		}
 		tx := &ledgerv1.Transaction{Id: uuid.NewString(), IdempotencyKey: in.GetIdempotencyKey(), Type: "clearing", BusinessDate: in.GetBusinessDate()}
 		return &ledgerv1.CaptureHoldResponse{Transaction: tx, Hold: s.hold, MatchKind: s.kind}
