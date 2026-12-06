@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 	"pgregory.net/rapid"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
@@ -53,7 +54,7 @@ func (e *env) requireBalances(t *testing.T, want map[string]int64) {
 func TestPosting_AgentAllocate_FundsChecked(t *testing.T) {
 	insufficient := func(t *testing.T, err error) {
 		t.Helper()
-		requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+		requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	}
 
 	t.Run("allocate moves money to the sub-account and return moves it back", func(t *testing.T) {
@@ -141,7 +142,7 @@ func TestCreateAccount_RefusesMalformedCodes(t *testing.T) {
 		"customer:agent:bot", "customer:bob ", "customer:bob:agent:m ", "customer: bob",
 	} {
 		_, err := e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: code})
-		requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	}
 	if got := e.count(t, "accounts"); got != before {
 		t.Fatalf("%d accounts, want %d: a refused code created an account", got, before)
@@ -156,7 +157,7 @@ func TestAgentPostings_CrossCustomerRefusedByService(t *testing.T) {
 	e.mustCreate(t, "customer:bob:agent:bot")
 	invalid := func(err error) {
 		t.Helper()
-		requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+		requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	}
 	before := e.count(t, "transactions")
 	_, err := e.post(ctxT(t), "x-1", "agent_allocate", nil, debit(acctAlice, 100), credit("customer:bob:agent:bot", 100))

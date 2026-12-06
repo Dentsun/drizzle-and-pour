@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/money"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/db"
@@ -64,7 +65,7 @@ func parsePost(req *ledgerv1.PostTransactionRequest) (postRequest, error) {
 	}
 	for key := range reference {
 		if strings.HasPrefix(key, reservedReferencePrefix) {
-			return in, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+			return in, refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 				"reference keys starting with "+reservedReferencePrefix+" are reserved for the ledger")
 		}
 	}
@@ -74,7 +75,7 @@ func parsePost(req *ledgerv1.PostTransactionRequest) (postRequest, error) {
 	if req.GetReverses() != "" {
 		id, err := uuid.Parse(req.GetReverses())
 		if in.typ != posting.Adjustment || err != nil {
-			return in, refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+			return in, refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 				"reverses is allowed on an adjustment only, and must be a transaction ID")
 		}
 		in.reverses = &id
@@ -123,7 +124,7 @@ func (l *Ledger) PostTransaction(ctx context.Context, req *ledgerv1.PostTransact
 	return &ledgerv1.PostTransactionResponse{Transaction: posted}, nil
 }
 
-var errReversesRefused = refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING,
+var errReversesRefused = refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING,
 	"reverses names an unknown transaction or one already corrected")
 
 // debitedCustomers lists, once each, the customer accounts the entries debit.
@@ -238,7 +239,7 @@ func loadAccounts(ctx context.Context, q *db.Queries, entries []posting.Entry) (
 	}
 	for _, code := range wanted {
 		if _, ok := accounts[code]; !ok {
-			return nil, refusal(codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND, fmt.Sprintf("no such account %q", code))
+			return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, fmt.Sprintf("no such account %q", code))
 		}
 	}
 	return accounts, nil
@@ -280,7 +281,7 @@ func applyBalances(ctx context.Context, q *db.Queries, t posting.Type, accounts 
 			return err
 		}
 		if n == 0 {
-			return refusal(codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS,
+			return refusal(codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS,
 				"a customer account would be debited beyond its available funds")
 		}
 	}

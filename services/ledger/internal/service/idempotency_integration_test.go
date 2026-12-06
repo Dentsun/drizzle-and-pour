@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
@@ -176,7 +177,7 @@ func TestPostTransaction_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
 	e.mustCreate(t, "customer:alice")
 	fix := func() error { return adjust(e, t, "adj-1", debit("customer:alice", 100), credit("suspense", 100)) }
 
-	requireRefusal(t, fix(), codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, fix(), codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	if n := e.count(t, "transactions"); n != 0 {
 		t.Fatalf("%d transactions after a refused request, want 0: the key's row must roll back", n)
 	}

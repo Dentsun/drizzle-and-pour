@@ -38,7 +38,7 @@ const (
 //
 // LedgerService is the one place money state lives: double-entry postings, holds and balances.
 // Every mutating call carries an idempotency key. A refused call returns a gRPC status whose
-// details hold one LedgerError, so callers branch on the Reason, not on message text.
+// details hold one LedgerError, so callers branch on the drizzle.common.v1.Reason, not on message text.
 type LedgerServiceClient interface {
 	// CreateAccount creates a customer account and its balance row. Only "customer:<id>" and agent sub-account
 	// "customer:<id>:agent:<agent>" codes are accepted (no empty, ':' or blank parts); the code is the idempotency key.
@@ -189,7 +189,7 @@ func (c *ledgerServiceClient) TrialBalance(ctx context.Context, in *TrialBalance
 //
 // LedgerService is the one place money state lives: double-entry postings, holds and balances.
 // Every mutating call carries an idempotency key. A refused call returns a gRPC status whose
-// details hold one LedgerError, so callers branch on the Reason, not on message text.
+// details hold one LedgerError, so callers branch on the drizzle.common.v1.Reason, not on message text.
 type LedgerServiceServer interface {
 	// CreateAccount creates a customer account and its balance row. Only "customer:<id>" and agent sub-account
 	// "customer:<id>:agent:<agent>" codes are accepted (no empty, ':' or blank parts); the code is the idempotency key.

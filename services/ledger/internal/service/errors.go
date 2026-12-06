@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/posting"
 )
@@ -28,7 +29,7 @@ const (
 )
 
 // refusal returns a status error whose details carry the typed Reason.
-func refusal(code codes.Code, reason ledgerv1.Reason, msg string) error {
+func refusal(code codes.Code, reason commonv1.Reason, msg string) error {
 	st := status.New(code, msg)
 	if withDetail, err := st.WithDetails(&ledgerv1.LedgerError{Reason: reason}); err == nil {
 		st = withDetail
@@ -37,20 +38,20 @@ func refusal(code codes.Code, reason ledgerv1.Reason, msg string) error {
 }
 
 // ReasonOf returns the Reason carried by a refusal, or REASON_UNSPECIFIED when there is none.
-func ReasonOf(err error) ledgerv1.Reason {
+func ReasonOf(err error) commonv1.Reason {
 	for _, d := range status.Convert(err).Details() {
 		if le, ok := d.(*ledgerv1.LedgerError); ok {
 			return le.GetReason()
 		}
 	}
-	return ledgerv1.Reason_REASON_UNSPECIFIED
+	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
 // postingRefusal maps a posting.Validate error to its Reason.
 func postingRefusal(err error) error {
-	reason := ledgerv1.Reason_REASON_INVALID_POSTING
+	reason := commonv1.Reason_REASON_INVALID_POSTING
 	if errors.Is(err, posting.ErrUnbalanced) {
-		reason = ledgerv1.Reason_REASON_UNBALANCED
+		reason = commonv1.Reason_REASON_UNBALANCED
 	}
 	return refusal(codes.InvalidArgument, reason, err.Error())
 }
@@ -76,10 +77,10 @@ func failed(op string, err error) error {
 		return err
 	}
 	if pgErr := pgError(err); pgErr != nil && pgErr.Code == pgCheckViolation && strings.Contains(pgErr.Message, "is unbalanced") {
-		return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_UNBALANCED, pgErr.Message)
+		return refusal(codes.InvalidArgument, commonv1.Reason_REASON_UNBALANCED, pgErr.Message)
 	}
 	if pgErr := pgError(err); pgErr != nil && pgErr.Code == pgOutOfRange {
-		return refusal(codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING, "a balance would leave the int64 range")
+		return refusal(codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING, "a balance would leave the int64 range")
 	}
 	if pgErr := pgError(err); pgErr != nil && (pgErr.Code == pgDeadlock || pgErr.Code == pgSerializationFailure) {
 		slog.Warn("ledger call aborted", "op", op, "err", err)

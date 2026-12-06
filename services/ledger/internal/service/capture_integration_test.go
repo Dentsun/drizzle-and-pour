@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
@@ -35,7 +36,7 @@ var (
 
 	// afterExpiry is a cut-off after holdExpiry, so ExpireHolds at it expires every hold placed with holdExpiry.
 	afterExpiry = holdExpiry.AsTime().Add(time.Hour)
-	invalidPost = ledgerv1.Reason_REASON_INVALID_POSTING
+	invalidPost = commonv1.Reason_REASON_INVALID_POSTING
 )
 
 func (e *env) capture(ctx context.Context, key, lifecycle, accountID string, amount, interchange int64, final bool) (*ledgerv1.CaptureHoldResponse, error) {
@@ -655,7 +656,7 @@ func TestCaptureHold_RefusesBadInput(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate func(*ledgerv1.CaptureHoldRequest)
 		code   codes.Code
-		reason ledgerv1.Reason
+		reason commonv1.Reason
 	}{
 		"empty key":          {func(r *ledgerv1.CaptureHoldRequest) { r.IdempotencyKey = "" }, codes.InvalidArgument, invalidPost},
 		"empty lifecycle":    {func(r *ledgerv1.CaptureHoldRequest) { r.LifecycleId = "" }, codes.InvalidArgument, invalidPost},
@@ -663,10 +664,10 @@ func TestCaptureHold_RefusesBadInput(t *testing.T) {
 		"zero amount":        {func(r *ledgerv1.CaptureHoldRequest) { r.Amount = usd(0); r.InterchangeMinor = 0 }, codes.InvalidArgument, invalidPost},
 		"negative amount":    {func(r *ledgerv1.CaptureHoldRequest) { r.Amount = usd(-5); r.InterchangeMinor = 0 }, codes.InvalidArgument, invalidPost},
 		"no amount":          {func(r *ledgerv1.CaptureHoldRequest) { r.Amount = nil }, codes.InvalidArgument, invalidPost},
-		"other currency":     {func(r *ledgerv1.CaptureHoldRequest) { r.Amount.Currency = "EUR" }, codes.InvalidArgument, ledgerv1.Reason_REASON_CURRENCY_NOT_SUPPORTED},
+		"other currency":     {func(r *ledgerv1.CaptureHoldRequest) { r.Amount.Currency = "EUR" }, codes.InvalidArgument, commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED},
 		"bad business date":  {func(r *ledgerv1.CaptureHoldRequest) { r.BusinessDate = "04/12/2026" }, codes.InvalidArgument, invalidPost},
 		"account not a UUID": {func(r *ledgerv1.CaptureHoldRequest) { r.AccountId = "alice" }, codes.InvalidArgument, invalidPost},
-		"unknown account":    {func(r *ledgerv1.CaptureHoldRequest) { r.AccountId = "01990000-0000-7000-8000-00000000dead" }, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND},
+		"unknown account":    {func(r *ledgerv1.CaptureHoldRequest) { r.AccountId = "01990000-0000-7000-8000-00000000dead" }, codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND},
 		"system account":     {func(r *ledgerv1.CaptureHoldRequest) { r.AccountId = treasury }, codes.InvalidArgument, invalidPost},
 	} {
 		t.Run(name, func(t *testing.T) { requireRefusal(t, capture(tc.mutate), tc.code, tc.reason) })
@@ -792,9 +793,9 @@ func TestExpireHolds_ReleasesHeldAndIsFinal(t *testing.T) {
 		t.Fatalf("a second call expired %v, want nothing", again.Holds)
 	}
 	_, err := e.increment(ctxT(t), "inc:L1:2", "L1", 100)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE)
 	_, err = e.release(ctxT(t), "rev:L1:1", "L1", 0, "")
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE)
 	requireHold(t, e.hold(t, "L1"), expired, 2500, 0)
 	e.requireBalance(t, "customer:alice", 10000, 0)
 	e.db.AssertHeldMatchesActiveHolds(t)
@@ -949,7 +950,7 @@ func TestHold_FinalStateIsFinal(t *testing.T) {
 			end(e, t, alice)
 			before := e.hold(t, "L1")
 			heldBefore := e.balance(t, "customer:alice").HeldMinor
-			notActive := ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE
+			notActive := commonv1.Reason_REASON_HOLD_NOT_ACTIVE
 
 			_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 100)
 			requireRefusal(t, err, codes.FailedPrecondition, notActive)
@@ -1062,9 +1063,9 @@ func TestHolds_ConcurrentMixedOpsWithCaptureAndExpireNoDeadlock(t *testing.T) {
 		accounts[i] = e.customer(t, n, 6000)
 	}
 	const lifecycles, workers, callsPerWorker = 24, 24, 30
-	allowed := map[ledgerv1.Reason]bool{
-		ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS: true, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE: true,
-		ledgerv1.Reason_REASON_HOLD_NOT_FOUND: true, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED: true,
+	allowed := map[commonv1.Reason]bool{
+		commonv1.Reason_REASON_INSUFFICIENT_FUNDS: true, commonv1.Reason_REASON_HOLD_NOT_ACTIVE: true,
+		commonv1.Reason_REASON_HOLD_NOT_FOUND: true, commonv1.Reason_REASON_LIFECYCLE_REVERSED: true,
 	}
 	ctx := ctxT(t)
 	var succeeded, refused, captures, expiries, refunds atomic.Int32

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
@@ -23,7 +24,7 @@ import (
 
 var holdExpiry = timestamppb.New(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 
-func usd(minor int64) *ledgerv1.Money { return &ledgerv1.Money{AmountMinor: minor, Currency: "USD"} }
+func usd(minor int64) *commonv1.Money { return &commonv1.Money{AmountMinor: minor, Currency: "USD"} }
 
 // customer creates customer:<name> funded with minor and returns its account ID.
 func (e *env) customer(t *testing.T, name string, minor int64) string {
@@ -115,7 +116,7 @@ func TestPlaceHold_InsufficientFunds(t *testing.T) {
 	alice := e.customer(t, "alice", 8000)
 
 	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 8001)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
 		t.Fatalf("a refused hold left %d holds and %d events, want none", h, ev)
 	}
@@ -128,7 +129,7 @@ func TestPlaceHold_InsufficientFunds(t *testing.T) {
 	}
 
 	_, err = e.place(ctxT(t), "hold:L2", alice, "L2", 1)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 1 || ev != 1 {
 		t.Fatalf("%d holds and %d events, want 1 and 1", h, ev)
 	}
@@ -147,21 +148,21 @@ func TestPlaceHold_RefusesBadInput(t *testing.T) {
 		_, err := e.client.PlaceHold(ctx, req)
 		return err
 	}
-	invalid := ledgerv1.Reason_REASON_INVALID_POSTING
+	invalid := commonv1.Reason_REASON_INVALID_POSTING
 	for name, tc := range map[string]struct {
 		mutate func(*ledgerv1.PlaceHoldRequest)
 		code   codes.Code
-		reason ledgerv1.Reason
+		reason commonv1.Reason
 	}{
 		"empty key":          {func(r *ledgerv1.PlaceHoldRequest) { r.IdempotencyKey = "" }, codes.InvalidArgument, invalid},
 		"empty lifecycle":    {func(r *ledgerv1.PlaceHoldRequest) { r.LifecycleId = "" }, codes.InvalidArgument, invalid},
 		"zero amount":        {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = usd(0) }, codes.InvalidArgument, invalid},
 		"negative amount":    {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = usd(-5) }, codes.InvalidArgument, invalid},
 		"no amount":          {func(r *ledgerv1.PlaceHoldRequest) { r.Amount = nil }, codes.InvalidArgument, invalid},
-		"other currency":     {func(r *ledgerv1.PlaceHoldRequest) { r.Amount.Currency = "EUR" }, codes.InvalidArgument, ledgerv1.Reason_REASON_CURRENCY_NOT_SUPPORTED},
+		"other currency":     {func(r *ledgerv1.PlaceHoldRequest) { r.Amount.Currency = "EUR" }, codes.InvalidArgument, commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED},
 		"no expiry":          {func(r *ledgerv1.PlaceHoldRequest) { r.ExpiresAt = nil }, codes.InvalidArgument, invalid},
 		"account not a UUID": {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = "alice" }, codes.InvalidArgument, invalid},
-		"unknown account":    {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = "01990000-0000-7000-8000-00000000dead" }, codes.NotFound, ledgerv1.Reason_REASON_ACCOUNT_NOT_FOUND},
+		"unknown account":    {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = "01990000-0000-7000-8000-00000000dead" }, codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND},
 		"system account":     {func(r *ledgerv1.PlaceHoldRequest) { r.AccountId = treasury }, codes.InvalidArgument, invalid},
 	} {
 		t.Run(name, func(t *testing.T) { requireRefusal(t, place(tc.mutate), tc.code, tc.reason) })
@@ -195,7 +196,7 @@ func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
 				switch {
 				case err == nil:
 					ok[a].Add(1)
-				case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
+				case service.ReasonOf(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS:
 					insufficient[a].Add(1)
 				default:
 					t.Errorf("hold %d-%d: %v", a, i, err)
@@ -222,7 +223,7 @@ func TestPlaceHold_FailedFirstRequestDoesNotBurnKey(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 100)
 	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 200)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 	e.mustPost(t, "fund-more", "deposit_usdc", debit("deposit_usdc", 100), credit("customer:alice", 100))
 	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 200), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 200, 200)
 	e.db.AssertHeldMatchesActiveHolds(t)
@@ -235,10 +236,10 @@ func TestPlaceHold_KeyAndLifecycleMismatchesAreRefused(t *testing.T) {
 	e.mustPlace(t, "hold:L1", alice, "L1", 100)
 
 	_, err := e.place(ctxT(t), "hold:other", alice, "L1", 100)
-	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING)
 
 	_, err = e.place(ctxT(t), "hold:L1", alice, "L2", 100)
-	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING)
 	if n := e.count(t, "holds"); n != 1 {
 		t.Fatalf("%d holds, want 1: the second lifecycle's row must roll back with the refused call", n)
 	}
@@ -252,12 +253,12 @@ func TestHoldKeys_ReusedForAnotherOperationAreRefused(t *testing.T) {
 	e.mustPlace(t, "k1", alice, "L1", 100)
 
 	_, err := e.release(ctxT(t), "k1", "L1", 0, "")
-	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING)
 	_, err = e.increment(ctxT(t), "k1", "L1", 100)
-	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING)
 	e.mustRelease(t, "k2", "L1", 0, "")
 	_, err = e.place(ctxT(t), "k2", alice, "L1", 100)
-	requireRefusal(t, err, codes.AlreadyExists, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.AlreadyExists, commonv1.Reason_REASON_INVALID_POSTING)
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
@@ -306,7 +307,7 @@ func TestIncrementHold_AddsToTheHold(t *testing.T) {
 	e.requireHeld(t, "customer:alice", 2500)
 
 	_, err := e.increment(ctxT(t), "inc:none:1", "none", 100)
-	requireRefusal(t, err, codes.NotFound, ledgerv1.Reason_REASON_HOLD_NOT_FOUND)
+	requireRefusal(t, err, codes.NotFound, commonv1.Reason_REASON_HOLD_NOT_FOUND)
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
@@ -316,7 +317,7 @@ func TestIncrementHold_InsufficientFundsLeavesHoldUnchanged(t *testing.T) {
 	before := e.mustPlace(t, "hold:L1", alice, "L1", 5000)
 
 	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 3001)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 
 	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 5000, 5000)
 	if got := e.hold(t, "L1"); got.UpdatedAt.AsTime() != before.UpdatedAt.AsTime() {
@@ -396,7 +397,7 @@ func TestReleaseHold_BeforePlaceLeavesTombstone(t *testing.T) {
 	}
 
 	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 100)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
 	if n := e.eventCount(t, "place"); n != 0 {
 		t.Fatalf("%d place events behind a tombstone, want 0", n)
 	}
@@ -444,7 +445,7 @@ func TestIncrementVoid_BlocksLateIncrement(t *testing.T) {
 	}
 
 	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 500)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
 	e.requireHeld(t, "customer:alice", 2000)
 	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
 
@@ -471,7 +472,7 @@ func TestIncrementVoid_NamingANonIncrementIsRefused(t *testing.T) {
 	alice := e.customer(t, "alice", 8000)
 	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
 	_, err := e.release(ctxT(t), "void:L1:1", "L1", 0, "hold:L1")
-	requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+	requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 	e.requireHeld(t, "customer:alice", 2000)
 }
 
@@ -482,7 +483,7 @@ func TestIncrementVoid_OnAReleasedHoldIsNotActive(t *testing.T) {
 	e.mustIncrement(t, "inc:L1:1", "L1", 500)
 	e.mustRelease(t, "rev:L1:1", "L1", 0, "")
 	_, err := e.release(ctxT(t), "void:L1:1", "L1", 0, "inc:L1:1")
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE)
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
@@ -509,11 +510,11 @@ func TestReleaseHold_FullIsFinal(t *testing.T) {
 	e.requireHeld(t, "customer:alice", 0)
 
 	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 100)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE)
 	_, err = e.release(ctxT(t), "rev:L1:2", "L1", 0, "")
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_HOLD_NOT_ACTIVE)
 	_, err = e.place(ctxT(t), "hold:retry", alice, "L1", 100) // a different key: a repeat of the first key replays instead
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
 
 	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 2000, 0)
 	e.requireHeld(t, "customer:alice", 0)
@@ -541,7 +542,7 @@ func TestGetBalance_ShowsHeldAndAvailable(t *testing.T) {
 		t.Fatalf("balance = %v, want posted -500, held 2000, available -2500", b)
 	}
 	_, err = e.place(ctxT(t), "hold:L2", alice, "L2", 1)
-	requireRefusal(t, err, codes.FailedPrecondition, ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
 }
 
 func TestReleaseHold_DuplicateReturnsStoredHold(t *testing.T) {
@@ -645,7 +646,7 @@ func TestReleaseHold_RacingPlaceHoldEndsReversed(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 500); err != nil && service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED {
+			if _, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 500); err != nil && service.ReasonOf(err) != commonv1.Reason_REASON_LIFECYCLE_REVERSED {
 				t.Errorf("place %s: %v", lifecycle, err)
 			}
 		}()
@@ -681,7 +682,7 @@ func TestIncrementVoid_RacingIncrementNeverLeavesItsMoneyHeld(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := e.increment(ctx, "inc:"+lifecycle+":1", lifecycle, 400); err != nil && service.ReasonOf(err) != ledgerv1.Reason_REASON_LIFECYCLE_REVERSED {
+			if _, err := e.increment(ctx, "inc:"+lifecycle+":1", lifecycle, 400); err != nil && service.ReasonOf(err) != commonv1.Reason_REASON_LIFECYCLE_REVERSED {
 				t.Errorf("increment %s: %v", lifecycle, err)
 			}
 		}()
@@ -708,9 +709,9 @@ func TestHolds_ConcurrentMixedOpsNoDeadlock(t *testing.T) {
 	e := newEnv(t)
 	accounts := []string{e.customer(t, "a", 6000), e.customer(t, "b", 6000), e.customer(t, "c", 6000)}
 	const lifecycles, workers, callsPerWorker = 24, 24, 25
-	allowed := map[ledgerv1.Reason]bool{
-		ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS: true, ledgerv1.Reason_REASON_HOLD_NOT_ACTIVE: true,
-		ledgerv1.Reason_REASON_HOLD_NOT_FOUND: true, ledgerv1.Reason_REASON_LIFECYCLE_REVERSED: true,
+	allowed := map[commonv1.Reason]bool{
+		commonv1.Reason_REASON_INSUFFICIENT_FUNDS: true, commonv1.Reason_REASON_HOLD_NOT_ACTIVE: true,
+		commonv1.Reason_REASON_HOLD_NOT_FOUND: true, commonv1.Reason_REASON_LIFECYCLE_REVERSED: true,
 	}
 	ctx := ctxT(t)
 	var succeeded, refused atomic.Int32
@@ -793,7 +794,7 @@ func TestIncrementHold_ConcurrentCannotOverspend(t *testing.T) {
 				switch {
 				case err == nil:
 					ok[a].Add(1)
-				case service.ReasonOf(err) == ledgerv1.Reason_REASON_INSUFFICIENT_FUNDS:
+				case service.ReasonOf(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS:
 					insufficient[a].Add(1)
 				default:
 					t.Errorf("increment %d-%d: %v", a, i, err)
@@ -929,13 +930,13 @@ func TestHoldCalls_RefuseOversizedAndNULText(t *testing.T) {
 	for name, bad := range map[string]string{"too long": strings.Repeat("x", 3000), "NUL byte": "a\x00b"} {
 		t.Run(name, func(t *testing.T) {
 			_, err := e.place(ctxT(t), "hold:"+bad, alice, "L1", 100)
-			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 			_, err = e.release(ctxT(t), "rev:L1", bad, 0, "")
-			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 			_, err = e.post(ctxT(t), bad, "capital", nil, debit("treasury_usdc", 100), credit("equity_capital", 100))
-			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 			_, err = e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: "customer:" + bad})
-			requireRefusal(t, err, codes.InvalidArgument, ledgerv1.Reason_REASON_INVALID_POSTING)
+			requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 		})
 	}
 }

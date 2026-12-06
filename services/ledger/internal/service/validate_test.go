@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 )
 
@@ -21,7 +22,7 @@ var badText = map[string]string{
 
 func requireBadInput(t *testing.T, err error) {
 	t.Helper()
-	if status.Code(err) != codes.InvalidArgument || ReasonOf(err) != ledgerv1.Reason_REASON_INVALID_POSTING {
+	if status.Code(err) != codes.InvalidArgument || ReasonOf(err) != commonv1.Reason_REASON_INVALID_POSTING {
 		t.Fatalf("got %v (reason %s), want InvalidArgument with INVALID_POSTING", err, ReasonOf(err))
 	}
 }
@@ -37,7 +38,7 @@ func TestCheckText(t *testing.T) {
 
 func TestValidateHoldRequestsRefuseBadText(t *testing.T) {
 	const account = "01990000-0000-7000-8000-000000000001"
-	money := &ledgerv1.Money{AmountMinor: 100, Currency: "USD"}
+	money := &commonv1.Money{AmountMinor: 100, Currency: "USD"}
 	for name, s := range badText {
 		t.Run(name, func(t *testing.T) {
 			for field, req := range map[string]*ledgerv1.PlaceHoldRequest{
