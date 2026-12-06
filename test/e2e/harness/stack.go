@@ -1,7 +1,8 @@
 // Package harness starts the Drizzle services as host processes for the end-to-end tests (ADR 0048). The tests need
 // `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka and Kafka Connect are the only containers.
 // Each service is built from source into a temporary directory and started with the same environment variables a
-// deployment would set, so what runs is what ships. Nothing here is imported by a service.
+// deployment would set, so what runs is what ships. With DRIZZLE_E2E_EXTERNAL=1 nothing is started: the services are the
+// containers of the services stack (ADR 0057) on their default host ports. Nothing here is imported by a service.
 package harness
 
 import (
@@ -46,6 +47,9 @@ const (
 // after a run, so a check that began after the last tap has finished.
 const InvariantInterval = time.Minute
 
+// shopMerchantID is Shop3's merchant, whose acquirer key a run chooses.
+const shopMerchantID = "SHOP30000000001"
+
 // Stack is the running services and clients for the ones a test talks to.
 type Stack struct {
 	AccountsURL      string
@@ -71,11 +75,17 @@ type proc struct {
 	done chan struct{}
 }
 
+// ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
+const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
+
 // Start builds and starts ledger, policy, accounts-api, card-auth and network-sim, in that order, and waits for each
 // to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack is missing.
 func Start(ctx context.Context) (*Stack, error) {
 	if err := checkInfra(); err != nil {
 		return nil, err
+	}
+	if os.Getenv(ExternalEnv) == "1" {
+		return attach(ctx)
 	}
 	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr} {
 		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
@@ -113,7 +123,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
-			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=SHOP30000000001=" + merchantKey,
+			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey,
 		}},
 	}
 	for _, svc := range services {
@@ -144,6 +154,41 @@ func Start(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// attach uses the services of the services stack. The shop's acquirer key is the one the stack was started with
+// (DRIZZLE_NETWORK_SIM_MERCHANT_KEYS, the variable Compose reads), because the harness did not generate it.
+func attach(ctx context.Context) (*Stack, error) {
+	merchantKey, err := shopKeyFrom(os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS"))
+	if err != nil {
+		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
+	}
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr} {
+		if err := waitDial(ctx, a, 30*time.Second); err != nil {
+			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
+		}
+	}
+	s := &Stack{
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey,
+		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
+		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
+		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
+	}
+	if err := s.dialClients(); err != nil {
+		s.Stop()
+		return nil, err
+	}
+	return s, nil
+}
+
+// shopKeyFrom finds Shop3's key in an `ID=key,ID=key` list.
+func shopKeyFrom(list string) (string, error) {
+	for _, pair := range strings.Split(list, ",") {
+		if id, key, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && id == shopMerchantID && key != "" {
+			return key, nil
+		}
+	}
+	return "", fmt.Errorf("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS has no %s entry (make test-e2e sets it)", shopMerchantID)
 }
 
 func (s *Stack) dialClients() error {
@@ -217,6 +262,20 @@ func (p *proc) stop() {
 	case <-time.After(15 * time.Second):
 		_ = p.cmd.Process.Kill()
 		<-p.done
+	}
+}
+
+func waitDial(ctx context.Context, addr string, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		c, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+		if err == nil {
+			return c.Close()
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

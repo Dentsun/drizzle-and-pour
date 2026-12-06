@@ -25,6 +25,15 @@ Until now the services ran as host processes in the end-to-end tests (ADR 0048) 
 - The end-to-end harness gains an external mode, `DRIZZLE_E2E_EXTERNAL=1`, that targets the default ports instead of starting host processes. The same scenarios pass against both.
 - `temporal` is listed in the stack from the start because `pour`'s worker needs it.
 
+### Details settled while building it
+
+- **Opt-in:** `compose.services.yml` is left out of the default file list (`STACKS` unset), so a plain `make up`, `make down` and CI's integration job neither build images nor take the service ports, and host-process `make test-e2e` still finds them free. `make up STACKS="postgres kafka temporal obs services"` includes it.
+- **Keys:** the PAN and JWT keys have no default (`${VAR:?}` in the file). `make` writes random ones once to a Git-ignored `deploy/compose/.env.services` and passes it to Compose, so they survive restarts and cards stay resolvable.
+- **Health checks:** the images have no shell, so the Dockerfile also builds `deploy/docker/probe` into each image as `/probe`, which Compose runs as the health check (a TCP connect, or a 200 from `/readyz` for accounts-api). No service code changed.
+- **The two one-shots:** `migrate` is a `--target migrate` stage of the same Dockerfile: `debian:bookworm-slim` (it needs bash for the existing `scripts/migrate.sh`) plus goose at the Makefile's pin, built with `GOTOOLCHAIN=auto` because goose needs Go 1.26. `connectors` reuses the pinned Kafka Connect image, which has curl, and runs `debezium/register.sh`, the script `make connectors` now runs as well. Every service waits for both: the outbox tables must exist before a connector, and a connector's slot before the first event.
+- **External mode:** `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` starts the stack with a random shop key and the roomy card-auth budgets and joins `obs`, so the trace tests run against the containers too.
+- **Base images:** `golang:1.25.4-bookworm` (build only), `gcr.io/distroless/static-debian12:nonroot` (every service) and `debian:bookworm-slim` (`migrate`).
+
 ## Consequences
 
 - Every Go service builds into a small static image with no shell; debugging a running container uses logs and the published ports.
@@ -34,4 +43,4 @@ Until now the services ran as host processes in the end-to-end tests (ADR 0048) 
 
 ## Revisit when
 
-A service needs cgo or a shell in its image, or image build time starts to slow the CI loop.
+A service needs cgo or a shell in its image, or image build time starts to slow the CI loop. Also when a rebuild must be reproducible: the base images (`golang`, `debian:bookworm-slim`, distroless `static`) are pinned by tag, not digest, so a moved tag changes what `make up` builds.

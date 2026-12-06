@@ -10,14 +10,18 @@ GOLANGCI_LINT_VERSION      := 2.15.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 OAPI_CODEGEN_VERSION       := v2.9.0
+# Compose passes it to the migrate image (compose.services.yml).
+export GOOSE_VERSION
 
 BIN := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
 
 # Every step adds its own compose.<stack>.yml, so no step edits a shared file.
-# STACKS limits up and down to some of them: make up STACKS="postgres temporal obs".
+# STACKS limits up and down to some of them: make up STACKS="postgres temporal obs". The services stack is opt-in: an
+# unset STACKS leaves it out (ADR 0057), so name it: make up STACKS="postgres kafka temporal obs services".
+SERVICES_FILE := deploy/compose/compose.services.yml
 STACKS ?=
-COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compose.,$(addsuffix .yml,$(STACKS))),$(wildcard deploy/compose/compose.*.yml)))
+COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compose.,$(addsuffix .yml,$(STACKS))),$(filter-out $(SERVICES_FILE),$(wildcard deploy/compose/compose.*.yml))))
 
 RACE ?=
 
