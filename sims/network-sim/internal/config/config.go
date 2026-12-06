@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +32,13 @@ type Config struct {
 	MerchantKeys map[string]string
 	// DevMerchantKeys is true when the variable was unset, so the public development key is in use.
 	DevMerchantKeys bool
+	// Interchange is the starting value of the interchange switch: "off" or "flat" (DRIZZLE_NETWORK_SIM_INTERCHANGE,
+	// default off). The control API flips it at run time.
+	Interchange string
+	// ChainID and SettlementAddress are where the settlement advice says to pay USDC (DRIZZLE_NETWORK_SIM_CHAIN_ID,
+	// default 84532, Base Sepolia; DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS, default a development wallet, Anvil's account 4).
+	ChainID           int64
+	SettlementAddress string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -55,6 +64,15 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.DevMerchantKeys = os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS") == ""
+	if cfg.Interchange = env("DRIZZLE_NETWORK_SIM_INTERCHANGE", "off"); cfg.Interchange != "off" && cfg.Interchange != "flat" {
+		return Config{}, fmt.Errorf(`config: DRIZZLE_NETWORK_SIM_INTERCHANGE must be "off" or "flat", got %q`, cfg.Interchange)
+	}
+	if cfg.ChainID, err = strconv.ParseInt(env("DRIZZLE_NETWORK_SIM_CHAIN_ID", "84532"), 10, 64); err != nil || cfg.ChainID < 1 {
+		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_CHAIN_ID must be a positive integer, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_CHAIN_ID"))
+	}
+	if cfg.SettlementAddress = env("DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS", defaultSettlementAddress); !walletAddress.MatchString(cfg.SettlementAddress) {
+		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS must be 0x and 40 hex digits")
+	}
 	cfg.ReplyTimeout, err = time.ParseDuration(env("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT", "2s"))
 	if err != nil || cfg.ReplyTimeout <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT must be a positive duration such as 2s, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT"))
@@ -68,6 +86,11 @@ func env(key, def string) string {
 	}
 	return def
 }
+
+// defaultSettlementAddress is Anvil's account 4, a well-known development wallet, until the chain work sets the real one.
+const defaultSettlementAddress = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+
+var walletAddress = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 
 // defaultMerchantKeys gives Shop3 the development key its own default configuration sends, so the two start together.
 const defaultMerchantKeys = "SHOP30000000001=dev-acquirer-key-not-a-secret-0000"

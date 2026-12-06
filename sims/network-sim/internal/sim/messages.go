@@ -11,12 +11,13 @@ import (
 )
 
 // authMessage builds the 0100 for a stored authorization. It reads nothing but the row and the merchant, so a
-// retransmission is the same message byte for byte: card-auth treats a new DE7 or STAN as a new message.
+// retransmission is the same message byte for byte: card-auth treats a new DE7 or STAN as a new message. DE15 is the
+// business date the row was stored under, never the current one.
 func authMessage(a db.Authorization, m db.Merchant) (*moov.Message, error) {
 	msg := moov.NewMessage(iso8583.Spec())
 	msg.MTI("0100")
 	fields := map[int]string{
-		2: a.Pan, 3: "000000", 4: strconv.FormatInt(a.AmountMinor, 10), 7: a.TransmittedAt, 11: a.Stan, 14: a.Expiry,
+		2: a.Pan, 3: "000000", 4: strconv.FormatInt(a.AmountMinor, 10), 7: a.TransmittedAt, 11: a.Stan, 14: a.Expiry, 15: a.BusinessDate.Format("0102"),
 		18: m.Mcc, 22: "071", 32: a.AcquirerID, 37: retrievalReference(a.Stan), 41: terminalID, 42: m.MerchantID, 43: m.Name,
 		48: a.AuthType, 49: a.Currency, 62: a.LifecycleID,
 	}

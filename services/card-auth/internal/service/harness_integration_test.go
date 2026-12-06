@@ -72,10 +72,16 @@ func realOptions() Options {
 
 func newEnv(t *testing.T, funds int64, opts Options) *env {
 	t.Helper()
+	return newEnvAt(t, funds, opts, clock.System())
+}
+
+// newEnvAt is newEnv on a clock the test controls.
+func newEnvAt(t *testing.T, funds int64, opts Options, clk clock.Clock) *env {
+	t.Helper()
 	database := cardauthtest.New(t)
 	policy, policyClient := cardauthtest.StartFakePolicy(t)
 	ledger, ledgerClient := cardauthtest.StartFakeLedger(t, funds)
-	h, err := New(database.AppPool(2), clock.System(), policyClient, ledgerClient, opts)
+	h, err := New(database.AppPool(2), clk, policyClient, ledgerClient, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,6 +143,7 @@ type tap struct {
 	currency  string
 	pan       string
 	drop      []int
+	de15      string // the business date, MMDD; empty leaves DE15 out
 }
 
 func (p tap) msg() *moov.Message {
@@ -155,6 +162,9 @@ func (p tap) msg() *moov.Message {
 	}
 	if p.de48 != "" {
 		fields[48] = p.de48
+	}
+	if p.de15 != "" {
+		fields[15] = p.de15
 	}
 	for _, de := range p.drop {
 		delete(fields, de)

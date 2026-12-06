@@ -186,7 +186,7 @@ func (s *Sim) duplicateRequest(ctx context.Context, params json.RawMessage) ([]S
 	steps := make([]Step, 0, copies)
 	for i := 1; i <= copies; i++ {
 		// One after the other: identical messages in flight on one connection would share a waiter.
-		o, err := s.deliver(ctx, a, m, s.lose.Load())
+		o, err := s.deliver(ctx, a, m, s.losing())
 		if err != nil {
 			return steps, err
 		}

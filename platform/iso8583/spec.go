@@ -23,7 +23,7 @@ var knownMTIs = []string{"0100", "0110", "0400", "0410", "0800", "0810"}
 
 // numericContent are the fixed or LL string fields whose content must be digits.
 // moov's Numeric would check this but drops leading zeros on read.
-var numericContent = []int{2, 3, 7, 11, 14, 18, 22, 32, 39, 49, 70, 90, 95}
+var numericContent = []int{2, 3, 7, 11, 14, 15, 18, 22, 32, 39, 49, 70, 90, 95}
 
 var spec = buildSpec()
 
@@ -45,6 +45,7 @@ func buildSpec() *moov.MessageSpec {
 			7:  fixed(10, "Transmission date and time, MMDDhhmmss"),
 			11: fixed(6, "Trace number (STAN)"),
 			14: fixed(4, "Expiry, YYMM"),
+			15: fixed(4, "Business date, MMDD"),
 			18: fixed(4, "Merchant category code"),
 			22: fixed(3, "Entry mode"),
 			32: field.NewString(&field.Spec{Length: 11, Description: "Acquirer ID", Enc: encoding.ASCII, Pref: prefix.ASCII.LL}),
