@@ -54,8 +54,10 @@ type Stack struct {
 	KafkaBrokers  []string
 	TempoURL      string
 	NetworkSimURL string
-	Ledger        ledgerv1.LedgerServiceClient
-	Funder        fund.Funder
+	// MerchantKey is Shop3's acquirer API key for this run, random like the other secrets.
+	MerchantKey string
+	Ledger      ledgerv1.LedgerServiceClient
+	Funder      fund.Funder
 
 	procs []*proc
 	conns []*grpc.ClientConn
@@ -90,9 +92,9 @@ func Start(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
-	panKey, jwtKey := randomHex(32), randomHex(32)
+	panKey, jwtKey, merchantKey := randomHex(32), randomHex(32), randomHex(16)
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, dir: dir,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey, dir: dir,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -111,6 +113,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
+			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=SHOP30000000001=" + merchantKey,
 		}},
 	}
 	for _, svc := range services {
