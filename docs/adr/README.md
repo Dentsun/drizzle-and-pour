@@ -69,6 +69,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0059 Business date, simulated time and the interchange switch
 - 0060 `pour` and `DailyClose` on Temporal from M3
 - 0061 Clearing exceptions are a record field and an event
+- 0062 `network-sim` redials card-auth and never resends what it cannot prove was lost
 
 ## Adding one
 

@@ -33,7 +33,7 @@ Its own `network_sim` database, role `network_sim_app`: the lifecycle ID and STA
 
 - A 0100 with no reply in `DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT` (default 2 s): a timeout reversal under a new STAN, up to three sends of the same 0400.
 - A repeat after a 91 must reuse the first message (same STAN and DE7); the simulator resends only stored messages.
-- The connection to card-auth is not redialled: restart network-sim after card-auth.
+- A dropped connection to card-auth is redialled on the next send, and start-up needs no card-auth: the two start in any order and card-auth can restart under a running simulator. A message in flight at the drop is never resent under a new STAN or lifecycle: the call ends in a stored `timed_out` reply, and its timeout reversal is sent again (the same 0400, up to three sends, one second apart after a closed connection) once the connection is back. A tap that races the drop can time out even though the next one succeeds.
 - A crash between spending a payment token and storing the authorization reply leaves the token spent: a retry under the same key is `token_rejected`. The payer asks for a new token.
 - A claim left by a crash is taken over by a retry after five minutes, or after fifteen for `/v1/load`, whose live run can hold its claim that long.
 - Fault switches still to come: slow replies, bad clearing totals, advice mismatch.
