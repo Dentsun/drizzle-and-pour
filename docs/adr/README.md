@@ -13,6 +13,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0053 Agents load only their task brief
 - 0054 AGENTS.md is the shared rules file; CLAUDE.md imports it
 - 0055 Pull requests into dev are allowed when Denton asks; main stays gated
+- 0068 Agent loop speed: Docker once per stream, no minor-only fix cycles, no per-task briefs
 
 ## Libraries and tools
 

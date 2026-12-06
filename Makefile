@@ -27,6 +27,9 @@ COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compo
 
 RACE ?=
 
+# Per test binary. Go's default is 10m, the same as the agent shell's cap, so a hang was cut off before Go could print where it hung (ADR 0068).
+TEST_TIMEOUT ?= 5m
+
 .PHONY: help tools lint test
 
 help:
@@ -50,6 +53,6 @@ lint:
 
 # -race needs cgo, so it is off by default and on in CI: RACE=1 make test
 test:
-	go test $(if $(filter 1,$(RACE)),-race) ./...
+	go test -timeout $(TEST_TIMEOUT) $(if $(filter 1,$(RACE)),-race) ./...
 
 -include make/*.mk
