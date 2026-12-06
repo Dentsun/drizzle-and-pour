@@ -166,6 +166,32 @@ services:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:8091"]
 
+  # The gRPC server and the DailyClose worker in one binary. It does not wait for network-sim: fetching the clearing
+  # file retries until network-sim answers.
+  pour:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: pour }
+    depends_on:
+      <<: *after-setup
+      temporal:
+        condition: service_healthy
+      temporal-namespace:
+        condition: service_completed_successfully
+    environment:
+      <<: *service-env
+      DRIZZLE_POUR_ADDR: 0.0.0.0:9121
+      DRIZZLE_POUR_PG_PASSWORD: ${DRIZZLE_POUR_PG_PASSWORD:-pour_app}
+      DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
+      DRIZZLE_TEMPORAL_TARGET: temporal:7233
+      DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+    ports:
+      - "127.0.0.1:${DRIZZLE_POUR_PORT:-9121}:9121"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:9121"]
+
   # Reads only accounts-api, over REST (ADR 0058); no database, no keys.
   dashboard:
     <<: *service
