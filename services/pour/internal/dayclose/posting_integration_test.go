@@ -63,10 +63,19 @@ func (e *env) posted(t *testing.T) []*eventsv1.ClearingRecordPosted {
 // stored lists one file's records as "seq status match_kind ledger_tx_id", by seq; NULL shows as "-".
 func (e *env) stored(t *testing.T, ref dayclose.FileRef) []string {
 	t.Helper()
+	out, err := e.storedErr(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// storedErr is stored for goroutines other than the test's, where t.Fatal is not allowed.
+func (e *env) storedErr(ref dayclose.FileRef) ([]string, error) {
 	rows, err := e.db.Owner.Query(context.Background(),
 		`select seq, status, coalesce(match_kind, '-'), coalesce(ledger_tx_id, '-') from clearing_records where file_id = $1 order by seq`, ref.FileID)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer rows.Close()
 	var out []string
@@ -74,11 +83,11 @@ func (e *env) stored(t *testing.T, ref dayclose.FileRef) []string {
 		var seq int32
 		var status, match, tx string
 		if err := rows.Scan(&seq, &status, &match, &tx); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		out = append(out, fmt.Sprintf("%d %s %s %s", seq, status, match, tx))
 	}
-	return out
+	return out, rows.Err()
 }
 
 func key(ref dayclose.FileRef, seq int32) string { return fmt.Sprintf("clr:%s:%d", ref.FileID, seq) }
@@ -223,6 +232,14 @@ func TestPostRecords_UnknownCard_NotPosted_BlocksBatch(t *testing.T) {
 			t.Fatal("the unknown card's record reached the ledger")
 		}
 	}
+	for _, p := range e.ledger.Posts() {
+		if p.GetIdempotencyKey() == key(ref, 2) {
+			t.Fatal("the unknown card's record was posted to the ledger")
+		}
+	}
+	if n := e.ledger.Effects(key(ref, 2)); n != 0 {
+		t.Fatalf("%d ledger effects under the unknown card's key, want 0", n)
+	}
 	ex := e.exceptions(t)
 	if len(ex) != 1 || ex[0].GetType() != "unknown_card" || ex[0].GetSeq() != 2 || ex[0].GetFileId() != ref.FileID || ex[0].GetLifecycleId() != "L2" {
 		t.Fatalf("exceptions %v, want one unknown_card for seq 2", ex)
@@ -231,14 +248,14 @@ func TestPostRecords_UnknownCard_NotPosted_BlocksBatch(t *testing.T) {
 		t.Fatalf("batch %s, file %s, %d records; want blocked, %s, 3", status, fileID, count, ref.FileID)
 	}
 
-	outbox, calls := e.count(t, `select count(*) from outbox`), len(e.ledger.Captures())+len(e.ledger.Posts())+e.policy.Calls()
+	outbox, calls := e.count(t, `select count(*) from outbox`), len(e.ledger.Captures())+len(e.ledger.Posts())+len(e.ledger.Balances())+e.policy.Calls()
 	if err := e.post(ref); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count(t, `select count(*) from outbox`); n != outbox {
 		t.Fatalf("second run added %d events", n-outbox)
 	}
-	if n := len(e.ledger.Captures()) + len(e.ledger.Posts()) + e.policy.Calls(); n != calls {
+	if n := len(e.ledger.Captures()) + len(e.ledger.Posts()) + len(e.ledger.Balances()) + e.policy.Calls(); n != calls {
 		t.Fatalf("second run made %d policy or ledger calls", n-calls)
 	}
 }
@@ -379,12 +396,13 @@ func TestPostRecords_InterchangeOff_TwoEntries(t *testing.T) {
 }
 
 // postCall runs PostRecords on acts and names the result by the stored records.
-func (e *env) postCall(t *testing.T, acts func() error, ref dayclose.FileRef) func() (string, error) {
+func (e *env) postCall(acts func() error, ref dayclose.FileRef) func() (string, error) {
 	return func() (string, error) {
 		if err := acts(); err != nil {
 			return "", err
 		}
-		return strings.Join(e.stored(t, ref), "|"), nil
+		out, err := e.storedErr(ref)
+		return strings.Join(out, "|"), err
 	}
 }
 
@@ -393,7 +411,7 @@ func TestPostRecords_Duplicate(t *testing.T) {
 	recs := records(t)
 	e.cards(t, recs)
 	ref := e.accept(t, day, recs)
-	idempotencytest.Duplicate(t, e.postCall(t, func() error { return e.post(ref) }, ref))
+	idempotencytest.Duplicate(t, e.postCall(func() error { return e.post(ref) }, ref))
 	e.requirePostedOnce(t, ref, recs)
 }
 
@@ -402,7 +420,7 @@ func TestPostRecords_Concurrent(t *testing.T) {
 	recs := records(t)
 	e.cards(t, recs)
 	ref := e.accept(t, day, recs)
-	idempotencytest.Concurrent(t, 4, e.postCall(t, func() error {
+	idempotencytest.Concurrent(t, 4, e.postCall(func() error {
 		_, err := newActs(e.a).ExecuteActivity("PostRecords", ref)
 		return err
 	}, ref))

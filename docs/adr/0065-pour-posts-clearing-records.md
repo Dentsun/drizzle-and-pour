@@ -48,7 +48,7 @@ ADR 0064 leaves an accepted clearing file with its records stored as `pending`. 
 ## Consequences
 
 - Each record reaches the ledger under one key and commits its events once, whatever the retries and overlaps.
-- An unknown card blocks the day's batch but never fails the run. The step that computes the net must leave a blocked batch blocked. Reopening an `unknown_card` record waits for `ResumeDay` in M5.
+- An unknown card blocks the day's batch but never fails the run. The step that computes the net must leave a blocked batch blocked. It must also derive "blocked" again from the records (any `unknown_card` record on the accepted file blocks the day), not trust the batch row alone: a new run after a failed one resets the batch to `running`, and posting skips `unknown_card` records, so nothing would block the batch again. Reopening an `unknown_card` record waits for `ResumeDay` in M5.
 - A deterministic ledger refusal (a reused key with another body, an unknown account, an invalid posting) retries until an operator steps in. This is a marked shortcut, revisited with `ResumeDay` in M5.
 - `pour` now depends on policy and the ledger at run time. Either one being down delays the close and loses nothing.
 - `pour` has a third fake ledger in the repository. Moving the fakes to a shared package is a possible follow-up.
