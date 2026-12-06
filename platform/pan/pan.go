@@ -6,9 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"os"
 	"strconv"
 )
 
@@ -54,6 +56,22 @@ func Hash(key []byte, pan string) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(pan))
 	return mac.Sum(nil)
+}
+
+// MinKeyBytes is the shortest HMAC key accepted: the size of the hash output.
+const MinKeyBytes = 32
+
+// KeyFromEnv reads the HMAC key from DRIZZLE_PAN_HMAC_KEY (required, at least MinKeyBytes). The variable's bytes are
+// the key as they are, with no hex or base64 decoding, so every service hashes alike.
+func KeyFromEnv() ([]byte, error) {
+	key := []byte(os.Getenv("DRIZZLE_PAN_HMAC_KEY"))
+	switch {
+	case len(key) == 0:
+		return nil, errors.New("config: DRIZZLE_PAN_HMAC_KEY is required")
+	case len(key) < MinKeyBytes:
+		return nil, fmt.Errorf("config: DRIZZLE_PAN_HMAC_KEY must be at least %d bytes", MinKeyBytes)
+	}
+	return key, nil
 }
 
 // Last4 is the last four digits, the only part of a number that is stored or shown after issue.
