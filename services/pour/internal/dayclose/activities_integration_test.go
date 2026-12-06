@@ -348,6 +348,16 @@ func TestValidateFile_BadRecordCount_Rejects(t *testing.T) {
 	rejectsWith(t, pourtest.File(t, day, records(t), func(tr *pourtest.Trailer) { tr.RecordCount++ }), "record_count")
 }
 
+func TestValidateFile_RecordNotUSD_Rejects(t *testing.T) {
+	for name, currency := range map[string]string{"empty": "", "other currency": "EUR"} {
+		t.Run(name, func(t *testing.T) {
+			recs := records(t)
+			recs[1].Currency = currency
+			rejectsWith(t, pourtest.File(t, day, recs, nil), "record")
+		})
+	}
+}
+
 func TestValidateFile_HeaderDateMismatch_Rejects(t *testing.T) {
 	rejectsWith(t, pourtest.File(t, "2026-12-04", records(t), nil), "header")
 }

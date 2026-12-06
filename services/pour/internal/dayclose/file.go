@@ -145,8 +145,9 @@ func validate(stored []byte, bodySHA *string, businessDate string) (records []fi
 	records = make([]fileRecord, 0, len(body))
 	for _, line := range body {
 		var r fileRecord
+		// The system is USD only, so a record in any other currency cannot be summed or posted.
 		if json.Unmarshal(line, &r) != nil || r.Type != "record" || len(r.PANHMAC) != 32 || seen[r.Seq] ||
-			r.AmountMinor <= 0 || r.InterchangeMinor < 0 || r.InterchangeMinor > r.AmountMinor {
+			r.Currency != "USD" || r.AmountMinor <= 0 || r.InterchangeMinor < 0 || r.InterchangeMinor > r.AmountMinor {
 			return nil, detailRecord
 		}
 		seen[r.Seq] = true

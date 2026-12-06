@@ -11,7 +11,7 @@ Clearing and settlement. Runs the `DailyClose` Temporal workflow; the worker is 
 The day close does its first two steps (ADR 0064):
 
 1. **`FetchFile`** downloads the date's clearing file from network-sim (`GET /v1/clearing-files/{date}`). It hashes the body as served (`sha256`, the file's identity) and the lines before the trailer (`body_sha256`, what the trailer must hold), then stores a copy in which each record's `pan` is replaced by `pan_hmac`, the HMAC under `DRIZZLE_PAN_HMAC_KEY`. The raw body is never stored. The same body fetched twice is one row; a corrected body for the same date is a new row. A body that cannot be parsed (a line that is not JSON, a record without a card number, no trailer, over 64 MiB) is stored without bytes and rejected by step 2.
-2. **`ValidateFile`** checks the header (version 1, the requested date), the checksum, the record count, each record (kind, amounts, refunds carry no interchange, unique `seq`) and the totals, with every sum checked for overflow.
+2. **`ValidateFile`** checks the header (version 1, the requested date), the checksum, the record count, each record (kind, currency USD, amounts, refunds carry no interchange, unique `seq`) and the totals, with every sum checked for overflow.
    - A good file is marked `validated`, its records are stored as `pending`, and the batch points to it. At most one accepted file exists per date.
    - A bad file is marked `rejected`, publishes one `clearing.exception` (`type` `bad_file`, `detail` the failed check), sets the batch `blocked`, and fails the run with the non-retryable `bad_file` error. A close with a corrected file can then start a new run.
 

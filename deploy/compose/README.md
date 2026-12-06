@@ -48,7 +48,7 @@ What fits: the infrastructure uses about 2.2 GiB at most of its 6.25 GiB of limi
 
 Grafana started one process for each of its 14 bundled datasources, about 25 MiB each, so it is run with only the Prometheus and Tempo datasources enabled (`GF_PLUGINS_DISABLE_PLUGINS`); that took it from about 270 MiB to about 195–225 MiB. Prometheus, Tempo and Grafana have a `GOMEMLIMIT` at about 70 percent of their limit. Prometheus and Tempo grow with retention and traffic, so these numbers are a floor for a demo load, not for the 100 TPS run; the load test measures again.
 
-The five Go services were measured the same way on 2026-12-06, in the stack above (`obs` joined) with each limited to 128 MiB. "Idle" is 40 seconds after a restart; "after use" is right after the 14 end-to-end scenarios (`DRIZZLE_E2E_EXTERNAL=1 make test-e2e`). None was killed for memory. `docker stats` reads the container's own memory, so the numbers are what each service holds, not the page cache. They are not in the table's total: no 4-hour run exists for them yet.
+Five of the six Go services were measured the same way on 2026-12-06, in the stack above (`obs` joined) with each limited to 128 MiB; pour, also limited to 128 MiB, is not measured yet. "Idle" is 40 seconds after a restart; "after use" is right after the 14 end-to-end scenarios (`DRIZZLE_E2E_EXTERNAL=1 make test-e2e`). None was killed for memory. `docker stats` reads the container's own memory, so the numbers are what each service holds, not the page cache. They are not in the table's total: no 4-hour run exists for them yet.
 
 | Container | Limit | Idle | After use |
 | --- | --- | --- | --- |
@@ -57,6 +57,5 @@ The five Go services were measured the same way on 2026-12-06, in the stack abov
 | accounts-api | 128 MiB | 23 MiB | 63 MiB |
 | card-auth | 128 MiB | 4 MiB | 11 MiB |
 | network-sim | 128 MiB | 3 MiB | 9 MiB |
-| pour | 128 MiB | not measured yet | not measured yet |
 
 accounts-api is the one to watch: each password hash takes 19 MiB for a moment, and the service caps hashes in flight (`MaxConcurrentHashes`), so a burst of sign-ups stays under the limit. The services stay far under 128 MiB each, so the 11 × 128 MiB of limits above is an upper bound, not a forecast; the load test (`make load`) measures again.
