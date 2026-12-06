@@ -21,7 +21,8 @@ func (h *Handler) acquirerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/acquirer/payment_tokens", h.createPaymentToken)
 	mux.HandleFunc("POST /v1/acquirer/authorizations", h.acquirerAuthorize)
 	mux.HandleFunc("POST /v1/acquirer/reversals", h.acquirerReverse)
-	// Captures and refunds arrive with M3; until then the catch-all answers 404 not_found, as the contract says.
+	mux.HandleFunc("POST /v1/acquirer/captures", h.acquirerCapture)
+	mux.HandleFunc("POST /v1/acquirer/refunds", h.acquirerRefund)
 }
 
 // Sweep deletes stored replies whose token has expired: such a reply holds the token itself.
@@ -54,6 +55,10 @@ func acquirerFailure(err error) reply {
 		return errorReply(http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, sim.ErrNotFound):
 		return errorReply(http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, sim.ErrInvalidState):
+		return errorReply(http.StatusConflict, "invalid_state", err.Error())
+	case errors.Is(err, sim.ErrAmountExceedsLimit):
+		return errorReply(http.StatusUnprocessableEntity, "amount_exceeds_limit", err.Error())
 	case errors.Is(err, sim.ErrTokenRejected):
 		return errorReply(http.StatusUnprocessableEntity, "token_rejected", err.Error())
 	case errors.Is(err, sim.ErrUnknownMerchant):
@@ -221,5 +226,45 @@ func (h *Handler) acquirerReverse(w http.ResponseWriter, r *http.Request) {
 			return unavailable()
 		}
 		return jsonReply(http.StatusOK, map[string]string{"response_code": out.ResponseCode})
+	})
+}
+
+// acquirerQueue is the shared front of the two routes that queue a record for the open day. The record's source is the
+// merchant, the operation and the key, so a retry that re-runs the work returns the record it made.
+func (h *Handler) acquirerQueue(w http.ResponseWriter, r *http.Request, operation string, in any, queue func(ctx context.Context, merchant, source string) (any, error)) {
+	merchant, ok := h.merchantOfKey(w, r)
+	if !ok {
+		return
+	}
+	key, body, ok := h.acquirerCall(w, r)
+	if !ok {
+		return
+	}
+	if err := decodeStrict(body, in); err != nil {
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", err.Error()), false)
+		return
+	}
+	h.acquirerRun(w, r, merchant, operation, key, body, nil, func(ctx context.Context) reply {
+		out, err := queue(ctx, merchant, "acquirer:"+merchant+":"+operation+"|"+key)
+		if err != nil {
+			return acquirerFailure(err)
+		}
+		return jsonReply(http.StatusCreated, out)
+	})
+}
+
+func (h *Handler) acquirerCapture(w http.ResponseWriter, r *http.Request) {
+	var in sim.CaptureRequest
+	h.acquirerQueue(w, r, "captures", &in, func(ctx context.Context, merchant, source string) (any, error) {
+		q, err := h.sim.QueueCapture(ctx, source, merchant, in, true)
+		return captureReply(q), err
+	})
+}
+
+func (h *Handler) acquirerRefund(w http.ResponseWriter, r *http.Request) {
+	var in sim.RefundRequest
+	h.acquirerQueue(w, r, "refunds", &in, func(ctx context.Context, merchant, source string) (any, error) {
+		q, err := h.sim.QueueRefund(ctx, source, merchant, in)
+		return refundReply(q), err
 	})
 }

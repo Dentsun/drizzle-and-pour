@@ -701,16 +701,6 @@ func TestAcquirer_Reverse_NoAnswerIs503AndNotStored(t *testing.T) {
 	}
 }
 
-func TestAcquirer_CapturesAndRefundsAre404UntilM3(t *testing.T) {
-	a := newAcq(t)
-	for _, path := range []string{"/v1/acquirer/captures", "/v1/acquirer/refunds", "/v1/acquirer/nothing"} {
-		status, body := a.post(t, path, shopKey, "k", `{}`)
-		if status != http.StatusNotFound || field(t, body, "error") != "not_found" {
-			t.Errorf("%s: %d %s, want 404 not_found", path, status, body)
-		}
-	}
-}
-
 func TestAcquirer_TraceparentIsAccepted(t *testing.T) {
 	a := newAcq(t)
 	req := httptest.NewRequest(http.MethodPost, "/v1/acquirer/payment_tokens", strings.NewReader(a.tokenBody(shopID, 3500)))

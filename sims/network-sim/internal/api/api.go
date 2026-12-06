@@ -52,6 +52,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/reversals", h.reverse)
 	mux.HandleFunc("POST /v1/scenarios/{name}", h.scenario)
 	mux.HandleFunc("POST /v1/load", h.load)
+	h.clearingRoutes(mux)
 	h.acquirerRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, errorReply(http.StatusNotFound, "not_found", "no such route"), false)
@@ -86,6 +87,12 @@ func failure(err error) reply {
 		return errorReply(http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, sim.ErrNotFound):
 		return errorReply(http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, sim.ErrInvalidState):
+		return errorReply(http.StatusConflict, "invalid_state", err.Error())
+	case errors.Is(err, sim.ErrDateNotOpen):
+		return errorReply(http.StatusConflict, "date_not_open", err.Error())
+	case errors.Is(err, sim.ErrAmountExceedsLimit):
+		return errorReply(http.StatusUnprocessableEntity, "amount_exceeds_limit", err.Error())
 	}
 	slog.Error("control API request failed", "err", err)
 	return errorReply(http.StatusInternalServerError, "internal_error", "the request failed")
@@ -245,7 +252,7 @@ func (h *Handler) getFaults(w http.ResponseWriter, _ *http.Request) {
 	write(w, jsonReply(http.StatusOK, h.sim.Faults()), false)
 }
 
-// putFaults replaces the switches, so repeating it changes nothing.
+// putFaults replaces the switches, so repeating it changes nothing. A switch left out is off.
 func (h *Handler) putFaults(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	var f sim.Faults
