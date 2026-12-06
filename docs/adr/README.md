@@ -73,6 +73,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0063 `network-sim` clearing: records, the daily file, the close request and hold expiry from the business date
 - 0064 `pour` day close: file intake, validation and batch states
 - 0065 `pour` posts each clearing record once
+- 0066 `pour` expires holds and computes the day's net
 
 ## Adding one
 

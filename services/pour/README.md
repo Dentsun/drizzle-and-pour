@@ -8,7 +8,7 @@ Clearing and settlement. Runs the `DailyClose` Temporal workflow; the worker is 
 
 ## What runs now
 
-The day close does its first three steps (ADRs 0064 and 0065):
+The day close does its first five steps (ADRs 0064, 0065 and 0066):
 
 1. **`FetchFile`** downloads the date's clearing file from network-sim (`GET /v1/clearing-files/{date}`). It hashes the body as served (`sha256`, the file's identity) and the lines before the trailer (`body_sha256`, what the trailer must hold), then stores a copy in which each record's `pan` is replaced by `pan_hmac`, the HMAC under `DRIZZLE_PAN_HMAC_KEY`. The raw body is never stored. The same body fetched twice is one row; a corrected body for the same date is a new row. A body that cannot be parsed (a line that is not JSON, a record without a card number, no trailer, over 64 MiB) is stored without bytes and rejected by step 2.
 2. **`ValidateFile`** checks the header (version 1, the requested date), the checksum, the record count, each record (kind, currency USD, amounts, refunds carry no interchange, unique `seq`) and the totals, with every sum checked for overflow.
@@ -20,11 +20,17 @@ The day close does its first three steps (ADRs 0064 and 0065):
    - The record, its `clearing.record.posted` and any `clearing.exception` commit in one transaction, behind an update that only changes a `pending` record.
    - An **unknown card** is not posted: the record becomes `unknown_card`, a `clearing.exception` (`unknown_card`) is published and the batch is `blocked`. The run goes on and completes.
 
-After posting the batch stays `running` (or `blocked`): expiry and the net come next (see Not yet).
+4. **`ExpireHolds`** asks the ledger to expire every hold whose `expires_at` is at or before the end of the business date (`platform/clock.EndOfDate`, the last microsecond of the UTC date), the same instant card-auth counts a hold's life from. A hold placed on date D with a 7-day life survives the closes of D to D+6 and expires at the close of D+7. It runs after posting, so a hold ending on the closing date can still be captured by that day's file, and a capture after expiry comes back `late` (a `late_clearing` exception, posted and linked to its ledger transaction). The ledger keys each expiry by `as_of` date and hold ID, so a retry expires nothing twice.
+5. **`ComputeNet`** sums the accepted file's `posted` records: `net = purchases - refunds - interchange`. In one transaction it moves the batch to `computed` with the three totals and the net, marks the file `processed` and publishes `clearing.file.processed`.
+   - A record still `pending` is an error and the step retries, so a partial net is never written.
+   - A file with an `unknown_card` record blocks the batch again from the records (a new run resets the row to `running`), and writes no net and no event. The batch stays `blocked`, the file `validated`.
+   - A retry or an overlapping attempt changes nothing and publishes nothing.
+
+After the net the batch is `computed` and M5 continues from there.
 
 **Record states:** `pending` until posting handles it, then `posted` (`match_kind` `matched`, `late` or `force_post` for a purchase, NULL for a refund, and the ledger transaction ID) or `unknown_card` (no match kind, no transaction).
 
-**Batch states:** `running`, `blocked`, `computed` (the last one arrives with the net). `GetBatch` is how a caller sees the outcome, because `CloseDay` does not wait for the run.
+**Batch states:** `running`, `blocked`, `computed` (the day's net is known; `net_minor` is set). `GetBatch` is how a caller sees the outcome, because `CloseDay` does not wait for the run.
 
 ## Interfaces
 
@@ -32,8 +38,8 @@ After posting the batch stays `running` (or `blocked`): expiry and the net come 
   - `CloseDay(business_date)` starts workflow `daily-close-<date>` with reuse policy `AllowDuplicateFailedOnly` and returns the batch at once. The date is the idempotency key: a running or completed run comes back as it is, and only a run after a failed one resets the batch to `running`. InvalidArgument for a malformed date, Unavailable when Temporal does not answer.
   - `GetBatch(business_date)`: NotFound when the date was never closed.
   - `ListClearingRecords(business_date)`: the accepted file's records in `seq` order, without the card.
-- **Calls:** network-sim over REST, with its own structs; policy `ResolveCard`; ledger `CaptureHold`, `PostTransaction` and `GetBalance`, all through the `gen/` gRPC clients.
-- **Events:** publishes `clearing.record.posted` and `clearing.exception` (`bad_file`, `unknown_card`, `force_post`, `late_clearing`, `over_capture`) on `drizzle.clearing.v1`, keyed by the business date, through the outbox and the `outbox-pour` Debezium connector. No event carries a card number or its hash.
+- **Calls:** network-sim over REST, with its own structs; policy `ResolveCard`; ledger `CaptureHold`, `PostTransaction`, `GetBalance` and `ExpireHolds`, all through the `gen/` gRPC clients.
+- **Events:** publishes `clearing.record.posted`, `clearing.file.processed` (the totals and the net, once per computed day) and `clearing.exception` (`bad_file`, `unknown_card`, `force_post`, `late_clearing`, `over_capture`) on `drizzle.clearing.v1`, keyed by the business date, through the outbox and the `outbox-pour` Debezium connector. No event carries a card number or its hash.
 
 ## Configuration
 
@@ -51,7 +57,7 @@ After posting the batch stays `running` (or `blocked`): expiry and the net come 
 
 - `clearing_files`: one row per distinct body per date (`unique (business_date, sha256)`), status `received`, `validated`, `rejected` or `processed`; a partial unique index allows one accepted file per date.
 - `clearing_records`: the accepted file's records, unique on `(file_id, seq)`, with `pan_hmac` instead of the card number. `status` is `pending`, `posted` or `unknown_card`; `match_kind` is `matched`, `late`, `force_post` or NULL; `ledger_tx_id` is set once posted.
-- `settlement_batches`: one row per date, with the Temporal run that last wrote it (`run_id`). The money columns stay 0 until the net is computed.
+- `settlement_batches`: one row per date, with the Temporal run that last wrote it (`run_id`). The money columns (`purchases_minor`, `refunds_minor`, `interchange_minor`, `net_minor`) stay 0 until the net is computed.
 - `outbox`: events for Debezium.
 
 ## Failure modes
@@ -64,12 +70,13 @@ After posting the batch stays `running` (or `blocked`): expiry and the net come 
 - A crash mid-file, or a ledger reply lost after the ledger committed: the record is still `pending` with no event, so the retry calls the ledger again under the same key, gets the stored transaction back and commits the record once. Posted records are skipped.
 - Two attempts at once (a timed-out attempt and its retry): both may call the ledger for one record, which the key makes one transaction; only the attempt whose update changes the `pending` row publishes.
 - Unknown card: the record is `unknown_card`, one exception, the batch `blocked`; the run completes. A rerun never retries it.
+- The ledger cannot expire some hold: it expires the others and fails the call, so `ExpireHolds` retries and the net waits; nothing is lost.
+- Unknown card on the day: the holds still expire and the net is not computed (see `ComputeNet`).
 - Policy or the ledger unreachable: posting retries; `pour` does not wait for them at start-up. Shortcut: a ledger refusal (a reused key, an unknown account, an invalid posting) also retries until an operator steps in; `ResumeDay` in M5 revisits it.
 - Card numbers: never in the stored file, the tables, the outbox, the logs, errors, spans or activity inputs and outputs. Errors name a check, never a line of the file.
 
 ## Not yet
 
-- Expiring holds, the day's net, the `computed` state and `clearing.file.processed`.
 - `ResumeDay`, the settlement advice, treasury and `recon` (M5).
 
 ## Tests
