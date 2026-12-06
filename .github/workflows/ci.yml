@@ -69,7 +69,7 @@ jobs:
           CI: "true"
       - name: Compose logs
         if: failure()
-        run: docker compose $(ls deploy/compose/compose.*.yml | sed 's/^/-f /') logs --no-color --tail=200
+        run: docker compose $(ls deploy/compose/compose.*.yml | grep -v compose.services.yml | sed 's/^/-f /') logs --no-color --tail=200
       - if: always()
         run: make down
 

@@ -1,0 +1,167 @@
+# The Drizzle services as containers (ADR 0057). Opt in: it needs postgres, kafka and kafka's connect (compose.postgres.yml,
+# compose.kafka.yml) and is left out when STACKS is unset, so a plain `make up` and CI do not build images or take the
+# service ports. Start it with: make up STACKS="postgres kafka temporal obs services". `make up` creates the two keys
+# the services need in deploy/compose/.env.services on first use; `make` also sets GOOSE_VERSION.
+x-service: &service
+  restart: "no"
+  mem_limit: 128m
+  environment: &service-env
+    DRIZZLE_PG_HOST: postgres
+    # Empty means the service's own default.
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${DRIZZLE_SERVICES_OTLP_ENDPOINT:-http://otel-collector:4318}
+
+x-build: &build
+  context: ../..
+  dockerfile: deploy/docker/go-service.Dockerfile
+  target: service
+
+services:
+  # One-shot: every service's migrations, then the connectors, in that order. The outbox tables must exist before a
+  # connector and a connector's slot before the first event, so every service waits for both to finish.
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/go-service.Dockerfile
+      target: migrate
+      args:
+        GOOSE_VERSION: ${GOOSE_VERSION:?run through make}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DRIZZLE_PG_HOST: postgres
+      DRIZZLE_PG_USER: ${DRIZZLE_PG_USER:-drizzle}
+      DRIZZLE_PG_PASSWORD: ${DRIZZLE_PG_PASSWORD:-drizzle}
+    restart: "no"
+
+  # One-shot: reuses Connect's own image, which has bash and curl.
+  connectors:
+    image: quay.io/debezium/connect:3.7.1.Final
+    depends_on:
+      connect:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      CONNECT_URL: http://connect:8083
+    volumes:
+      - ./debezium:/debezium:ro
+    entrypoint: ["bash", "/debezium/register.sh"]
+    restart: "no"
+
+  ledger:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: ledger }
+    depends_on: &after-setup
+      connectors:
+        condition: service_completed_successfully
+    environment:
+      <<: *service-env
+      DRIZZLE_LEDGER_ADDR: 0.0.0.0:9101
+      DRIZZLE_LEDGER_METRICS_ADDR: 0.0.0.0:9102
+      DRIZZLE_LEDGER_PG_PASSWORD: ${DRIZZLE_LEDGER_PG_PASSWORD:-ledger_app}
+      DRIZZLE_LEDGER_INVARIANT_INTERVAL: ${DRIZZLE_LEDGER_INVARIANT_INTERVAL:-}
+    ports:
+      - "127.0.0.1:${DRIZZLE_LEDGER_PORT:-9101}:9101"
+      - "127.0.0.1:${DRIZZLE_LEDGER_METRICS_PORT:-9102}:9102"
+    healthcheck: &probe
+      test: ["CMD", "/probe", "127.0.0.1:9101"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  policy:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: policy }
+    depends_on:
+      <<: *after-setup
+      kafka:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      DRIZZLE_POLICY_ADDR: 0.0.0.0:9111
+      DRIZZLE_POLICY_PG_PASSWORD: ${DRIZZLE_POLICY_PG_PASSWORD:-policy_app}
+      DRIZZLE_KAFKA_BROKERS: kafka:9092
+    ports:
+      - "127.0.0.1:${DRIZZLE_POLICY_PORT:-9111}:9111"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:9111"]
+
+  accounts-api:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: accounts-api }
+    depends_on:
+      <<: *after-setup
+      ledger:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      DRIZZLE_ACCOUNTS_ADDR: 0.0.0.0:8090
+      DRIZZLE_ACCOUNTS_PG_PASSWORD: ${DRIZZLE_ACCOUNTS_PG_PASSWORD:-accounts_app}
+      DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
+      DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+    ports:
+      - "127.0.0.1:${DRIZZLE_ACCOUNTS_PORT:-8090}:8090"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "http://127.0.0.1:8090/readyz"]
+
+  card-auth:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: card-auth }
+    depends_on:
+      <<: *after-setup
+      ledger:
+        condition: service_healthy
+      policy:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      DRIZZLE_CARD_AUTH_ADDR: 0.0.0.0:8583
+      DRIZZLE_CARD_AUTH_PG_PASSWORD: ${DRIZZLE_CARD_AUTH_PG_PASSWORD:-card_auth_app}
+      DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POLICY_TARGET: policy:9111
+      # The time budgets are card-auth's own defaults unless set; make test-e2e loosens them.
+      DRIZZLE_CARD_AUTH_DEADLINE: ${DRIZZLE_CARD_AUTH_DEADLINE:-}
+      DRIZZLE_CARD_AUTH_POLICY_BUDGET: ${DRIZZLE_CARD_AUTH_POLICY_BUDGET:-}
+      DRIZZLE_CARD_AUTH_LEDGER_BUDGET: ${DRIZZLE_CARD_AUTH_LEDGER_BUDGET:-}
+    ports:
+      - "127.0.0.1:${DRIZZLE_CARD_AUTH_PORT:-8583}:8583"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:8583"]
+
+  # Dials card-auth once at start and does not redial yet, so it starts after card-auth is listening.
+  network-sim:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: network-sim, SERVICE_DIR: sims }
+    depends_on:
+      <<: *after-setup
+      card-auth:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      DRIZZLE_NETWORK_SIM_ADDR: 0.0.0.0:8091
+      DRIZZLE_NETWORK_SIM_PG_PASSWORD: ${DRIZZLE_NETWORK_SIM_PG_PASSWORD:-network_sim_app}
+      DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR: card-auth:8583
+      # Empty means Shop3's public development key; make test-e2e sets a random one.
+      DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:-}
+    ports:
+      - "127.0.0.1:${DRIZZLE_NETWORK_SIM_PORT:-8091}:8091"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:8091"]
