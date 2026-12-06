@@ -75,7 +75,7 @@ flowchart TB
 Not drawn, to keep the picture readable:
 
 - **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard uses them for live updates.
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `accounts-api` only for now (v0, ADR 0058); its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
 - **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
 
 ### Drizzle: one tap
