@@ -17,3 +17,7 @@ scrape_configs:
   - job_name: temporal
     static_configs:
       - targets: [temporal:8000]
+  # The ledger runs as a host process in the end-to-end and load runs, so it is down whenever those are not running.
+  - job_name: ledger
+    static_configs:
+      - targets: [host.docker.internal:9102]

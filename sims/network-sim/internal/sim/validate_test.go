@@ -41,3 +41,30 @@ func TestAuthRequest_Validate(t *testing.T) {
 		t.Errorf("EUR: %q %v, want 978", cur, err)
 	}
 }
+
+func TestLoadRequest_Validate(t *testing.T) {
+	card := LoadCard{PAN: "9999420000000012", Expiry: "2912"}
+	ok := LoadRequest{Cards: []LoadCard{card}, RatePerSecond: 100, DurationSeconds: 300}
+	tap, err := ok.validate()
+	if err != nil || tap.AmountMinor != 100 || tap.MerchantID != "SIMCOFFEE000001" {
+		t.Fatalf("a plain request: %+v %v, want the defaults of $1.00 at the coffee shop", tap, err)
+	}
+	for name, mutate := range map[string]func(*LoadRequest){
+		"no cards":         func(r *LoadRequest) { r.Cards = nil },
+		"too many cards":   func(r *LoadRequest) { r.Cards = make([]LoadCard, maxLoadCards+1) },
+		"a bad card":       func(r *LoadRequest) { r.Cards = []LoadCard{card, {PAN: "12", Expiry: "2912"}} },
+		"no rate":          func(r *LoadRequest) { r.RatePerSecond = 0 },
+		"no duration":      func(r *LoadRequest) { r.DurationSeconds = 0 },
+		"duration too big": func(r *LoadRequest) { r.DurationSeconds = 100000 },
+		"negative amount":  func(r *LoadRequest) { r.AmountMinor = -5 },
+	} {
+		r := ok
+		mutate(&r)
+		_, err := r.validate()
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		} else if strings.Contains(err.Error(), card.PAN) {
+			t.Errorf("%s: the error repeats a card number", name)
+		}
+	}
+}

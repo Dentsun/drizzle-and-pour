@@ -1,4 +1,4 @@
 # Targets nobody owns yet. Each fails loudly so nothing silently passes; the owning step replaces its line.
-.PHONY: demo test-chaos load
-test-chaos load:; @echo "$@: not built until a later milestone"; exit 1
+.PHONY: demo test-chaos
+test-chaos:; @echo "$@: not built until a later milestone"; exit 1
 demo:; @echo "demo: not built until milestone M7"; exit 1

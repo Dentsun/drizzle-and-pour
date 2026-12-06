@@ -20,6 +20,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/load"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
 
@@ -51,6 +52,7 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("POST /v1/authorizations", h.authorize)
 	mux.HandleFunc("POST /v1/reversals", h.reverse)
 	mux.HandleFunc("POST /v1/scenarios/{name}", h.scenario)
+	mux.HandleFunc("POST /v1/load", h.load)
 	mux.HandleFunc("GET /v1/faults", h.getFaults)
 	mux.HandleFunc("PUT /v1/faults", h.putFaults)
 	return mux
@@ -169,7 +171,7 @@ func (h *Handler) run(ctx context.Context, scope, key string, fp []byte, exec fu
 			return reply{int(*row.StatusCode), row.Body}, true
 		}
 		now := h.clock.Now()
-		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Now: now, Cutoff: now.Add(-h.staleAfter)}); err == nil {
+		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Now: now, Cutoff: now.Add(-h.staleFor(scope))}); err == nil {
 			return h.own(ctx, scope, key, exec), false
 		}
 		select {
@@ -253,4 +255,27 @@ func (h *Handler) putFaults(w http.ResponseWriter, r *http.Request) {
 	}
 	h.sim.SetFaults(f)
 	write(w, jsonReply(http.StatusOK, f), false)
+}
+
+// staleFor is how old a claim with no reply must be before a retry takes it over. A load run is the one request that
+// can legitimately hold a claim for minutes, so it gets its longest run on top of the ordinary window.
+func (h *Handler) staleFor(scope string) time.Duration {
+	if scope == "POST /v1/load" {
+		return h.staleAfter + load.MaxSeconds*time.Second
+	}
+	return h.staleAfter
+}
+
+func (h *Handler) load(w http.ResponseWriter, r *http.Request) {
+	h.idempotent(w, r, func(ctx context.Context, body []byte) reply {
+		var in sim.LoadRequest
+		if err := decodeStrict(body, &in); err != nil {
+			return errorReply(http.StatusBadRequest, "invalid_request", err.Error())
+		}
+		res, err := h.sim.RunLoad(ctx, in)
+		if err != nil {
+			return failure(err)
+		}
+		return jsonReply(http.StatusOK, res)
+	})
 }

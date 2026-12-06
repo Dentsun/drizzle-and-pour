@@ -41,9 +41,17 @@ const (
 	networkSimAddr = "127.0.0.1:8091"
 )
 
+// InvariantInterval is how often the ledger checks its invariants in a harness run; the load test waits two of them
+// after a run, so a check that began after the last tap has finished.
+const InvariantInterval = 10 * time.Second
+
 // Stack is the running services and clients for the ones a test talks to.
 type Stack struct {
-	AccountsURL   string
+	AccountsURL      string
+	LedgerMetricsURL string
+	// KafkaBrokers and TempoURL are where the test reads events and traces; they follow the same DRIZZLE_* port variables Compose does.
+	KafkaBrokers  []string
+	TempoURL      string
 	NetworkSimURL string
 	Ledger        ledgerv1.LedgerServiceClient
 	Funder        fund.Funder
@@ -84,12 +92,15 @@ func Start(ctx context.Context) (*Stack, error) {
 	panKey, jwtKey := randomHex(32), randomHex(32)
 	s := &Stack{
 		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, dir: dir,
+		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
+		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
+		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
 	}
 	services := []struct {
 		name, pkg, wait string
 		env             []string
 	}{
-		{"ledger", "./services/ledger/cmd/ledger", ledgerAddr, []string{"DRIZZLE_LEDGER_ADDR=" + ledgerAddr, "DRIZZLE_LEDGER_METRICS_ADDR=" + ledgerMetrics}},
+		{"ledger", "./services/ledger/cmd/ledger", ledgerAddr, []string{"DRIZZLE_LEDGER_ADDR=" + ledgerAddr, "DRIZZLE_LEDGER_METRICS_ADDR=" + ledgerMetrics, "DRIZZLE_LEDGER_INVARIANT_INTERVAL=" + InvariantInterval.String()}},
 		{"policy", "./services/policy/cmd/policy", policyAddr, []string{"DRIZZLE_POLICY_ADDR=" + policyAddr}},
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,

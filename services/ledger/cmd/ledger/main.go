@@ -17,6 +17,7 @@ import (
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
+	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/invariantjob"
@@ -26,6 +27,7 @@ import (
 const (
 	healthPollInterval   = 2 * time.Second
 	metricsShutdownGrace = 5 * time.Second // lets an in-flight scrape finish
+	telemetryFlushGrace  = 10 * time.Second
 )
 
 func main() {
@@ -42,6 +44,16 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Without Setup the gRPC server handler records nothing, so a tap's trace would have no ledger spans.
+	shutdownTelemetry, err := otel.Setup(ctx, "ledger")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryFlushGrace)
+		defer cancel()
+		_ = shutdownTelemetry(flush)
+	}()
 	pool, err := pg.NewPool(ctx, cfg.PG)
 	if err != nil {
 		return err

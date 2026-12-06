@@ -92,6 +92,11 @@ func (s Scenario) Show(t testing.TB) {
 
 func call(t testing.TB, method, url, bearer string, body any, want int, into any) {
 	t.Helper()
+	callWithin(t, 2*time.Minute, method, url, bearer, body, want, into)
+}
+
+func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string, body any, want int, into any) {
+	t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -100,7 +105,7 @@ func call(t testing.TB, method, url, bearer string, body any, want int, into any
 		}
 		rd = bytes.NewReader(b)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
@@ -240,4 +245,46 @@ func Eventually(t testing.TB, what string, within time.Duration, cond func() boo
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// LoadCard is a card for the load generator to tap.
+type LoadCard struct {
+	PAN    string `json:"pan"`
+	Expiry string `json:"expiry"`
+}
+
+// LoadRequest is the body of network-sim's POST /v1/load.
+type LoadRequest struct {
+	Cards           []LoadCard `json:"cards"`
+	RatePerSecond   int        `json:"rate_per_second"`
+	DurationSeconds int        `json:"duration_seconds"`
+	AmountMinor     int64      `json:"amount_minor"`
+}
+
+// LoadResult is network-sim's report of a load run, as written to the results file.
+type LoadResult struct {
+	RatePerSecond   int            `json:"rate_per_second"`
+	DurationSeconds int            `json:"duration_seconds"`
+	Planned         int            `json:"planned"`
+	Sent            int            `json:"sent"`
+	Approved        int            `json:"approved"`
+	Declined        int            `json:"declined"`
+	Errors          int            `json:"errors"`
+	ResponseCodes   map[string]int `json:"response_codes"`
+	Latency         struct {
+		P50 float64 `json:"p50"`
+		P95 float64 `json:"p95"`
+		P99 float64 `json:"p99"`
+		Max float64 `json:"max"`
+	} `json:"latency_ms"`
+	ElapsedMs int64 `json:"elapsed_ms"`
+	MaxLagMs  int64 `json:"max_lag_ms"`
+}
+
+// RunLoad asks network-sim for a load run and waits for its report, which takes as long as the run.
+func (s *Stack) RunLoad(t testing.TB, req LoadRequest) LoadResult {
+	t.Helper()
+	var res LoadResult
+	callWithin(t, time.Duration(req.DurationSeconds)*time.Second+2*time.Minute, http.MethodPost, s.NetworkSimURL+"/v1/load", "", req, http.StatusOK, &res)
+	return res
 }

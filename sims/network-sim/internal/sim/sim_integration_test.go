@@ -486,3 +486,58 @@ func TestQueries_StateTransitionsAreGuarded(t *testing.T) {
 		t.Errorf("authorization %q, reversal %q after late answers, want timed_out and unanswered", auth, rev)
 	}
 }
+
+func TestRunLoad_SendsRateTimesDurationRotatingThroughTheCards(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	res, err := e.sim.RunLoad(context.Background(), sim.LoadRequest{
+		Cards:         []sim.LoadCard{{PAN: testPAN, Expiry: "2912"}, {PAN: otherCard, Expiry: "2912"}},
+		RatePerSecond: 20, DurationSeconds: 1, AmountMinor: 250,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Planned != 20 || res.Sent != 20 || res.Approved != 20 || res.Errors != 0 || res.Declined != 0 {
+		t.Fatalf("result %+v, want 20 planned, sent and approved", res)
+	}
+	for _, pan := range []string{testPAN, otherCard} {
+		var n int
+		if err := e.db.Owner.QueryRow(context.Background(),
+			"select count(*) from authorizations where pan = $1 and amount_minor = 250 and merchant_id = 'SIMCOFFEE000001'", pan).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 10 {
+			t.Errorf("%d taps on card %s, want 10 (the cards take turns)", n, pan[len(pan)-4:])
+		}
+	}
+	if got := len(e.issuer.Received()); got != 20 {
+		t.Errorf("the issuer got %d messages, want 20 0100s", got)
+	}
+}
+
+func TestRunLoad_NoReplyIsAnError(t *testing.T) {
+	e := newEnv(t, 100*time.Millisecond)
+	e.issuer.Handle = nil
+	res, err := e.sim.RunLoad(context.Background(), sim.LoadRequest{
+		Cards: []sim.LoadCard{{PAN: testPAN, Expiry: "2912"}}, RatePerSecond: 4, DurationSeconds: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sent != 4 || res.Errors != 4 || res.Approved != 0 {
+		t.Errorf("result %+v, want 4 sent and 4 errors", res)
+	}
+}
+
+func TestRunLoad_DeclinesAreCountedByCode(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	e.issuer.Handle = networksimtest.Decline("51")
+	res, err := e.sim.RunLoad(context.Background(), sim.LoadRequest{
+		Cards: []sim.LoadCard{{PAN: testPAN, Expiry: "2912"}}, RatePerSecond: 5, DurationSeconds: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Declined != 5 || res.Errors != 0 || res.ResponseCodes["51"] != 5 {
+		t.Errorf("result %+v, want 5 declines with code 51 and no errors", res)
+	}
+}

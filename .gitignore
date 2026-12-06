@@ -30,3 +30,6 @@ Drizzle and Pour PRD and v1 Spec.md
 *.test
 *.out
 coverage.*
+
+# Load run reports (make load)
+test/load/results/
