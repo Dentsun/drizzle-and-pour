@@ -8,6 +8,7 @@ These rules apply to every change, by a person or an agent.
 4. One milestone task per pull request. A task is done when its tests pass, lint and tests are green, and the component README is current.
 5. Every new mutating endpoint ships with a duplicate-request test and a concurrent-request test.
 6. No new dependency or container without an ADR in `docs/adr/`.
+7. Before writing a helper, test harness or fake, search `platform/` and the sibling packages. A second copy goes into `platform/` with the differences as parameters (`platform/pgtest` is the example); never copy another service's helper.
 
 ## Money invariants
 

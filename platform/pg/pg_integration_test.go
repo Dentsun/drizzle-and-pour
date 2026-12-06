@@ -4,47 +4,24 @@ package pg_test
 
 import (
 	"context"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 )
-
-// Keep equal to the image in deploy/compose/compose.postgres.yml.
-const image = "postgres:18.7-trixie"
 
 func startPostgres(t *testing.T) (*tcpostgres.PostgresContainer, pg.Config) {
 	t.Helper()
-	ctx := context.Background()
-	ctr, err := tcpostgres.Run(ctx, image,
-		tcpostgres.WithUsername("drizzle"),
-		tcpostgres.WithPassword("drizzle"),
-		tcpostgres.WithDatabase("ledger"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
+	ctr, cfg, err := pgtest.Start(context.Background(), "ledger")
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := ctr.Host(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := ctr.MappedPort(ctx, "5432/tcp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := strconv.Atoi(port.Port())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ctr, pg.Config{Host: host, Port: p, User: "drizzle", Password: "drizzle", Database: "ledger"}
+	return ctr, cfg
 }
 
 func TestPoolConnectsAndIsHealthy(t *testing.T) {
