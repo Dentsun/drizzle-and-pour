@@ -167,7 +167,7 @@ services:
       test: ["CMD", "/probe", "127.0.0.1:8091"]
 
   # The gRPC server and the DailyClose worker in one binary. It does not wait for network-sim: fetching the clearing
-  # file retries until network-sim answers.
+  # file retries until network-sim answers. Posting resolves cards through policy and posts to the ledger.
   pour:
     <<: *service
     build:
@@ -179,6 +179,10 @@ services:
         condition: service_healthy
       temporal-namespace:
         condition: service_completed_successfully
+      ledger:
+        condition: service_healthy
+      policy:
+        condition: service_healthy
     environment:
       <<: *service-env
       DRIZZLE_POUR_ADDR: 0.0.0.0:9121
@@ -186,6 +190,8 @@ services:
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_TEMPORAL_TARGET: temporal:7233
       DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POLICY_TARGET: policy:9111
     ports:
       - "127.0.0.1:${DRIZZLE_POUR_PORT:-9121}:9121"
     healthcheck:

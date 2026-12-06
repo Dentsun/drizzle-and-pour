@@ -22,8 +22,10 @@ const (
 )
 
 // ClearingException: a file or a record that needs an operator. type is bad_file for a file rejected before anything
-// posted. seq and lifecycle_id are empty for a file-level exception. detail is a short reason (checksum, record_count,
-// totals, header, record, malformed), never file content.
+// posted; for a record it is unknown_card (not posted, the batch is blocked), force_post (no hold for the lifecycle),
+// late_clearing (the hold had expired or been reversed) or over_capture (the hold was already captured). seq and
+// lifecycle_id are set for a record-level exception and empty for a file-level one. detail is a short reason for a
+// bad_file (checksum, record_count, totals, header, record, malformed), never file content; empty for a record.
 type ClearingException struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -108,7 +110,8 @@ func (x *ClearingException) GetDetail() string {
 	return ""
 }
 
-// ClearingRecordPosted: one clearing record reached the ledger.
+// ClearingRecordPosted: one clearing record reached the ledger. match_kind is matched, late or force_post for a
+// purchase, and empty for a refund.
 type ClearingRecordPosted struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
