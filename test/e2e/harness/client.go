@@ -166,10 +166,10 @@ func (s *Stack) PatchCard(t testing.TB, c Customer, card Card, patch map[string]
 	call(t, http.MethodPatch, s.AccountsURL+"/v1/cards/"+card.ID, c.session, patch, http.StatusOK, nil)
 }
 
-// Fund credits the customer's account through the ledger (ADR 0032).
+// Fund credits the customer's account through the ledger (ADR 0056).
 func (s *Stack) Fund(t testing.TB, c Customer, amountMinor int64) {
 	t.Helper()
-	if _, err := s.Funder.Credit(context.Background(), "e2e-fund:"+uuid.NewString(), c.LedgerKey, amountMinor); err != nil {
+	if _, err := s.Funder.Credit(context.Background(), "e2e:"+uuid.NewString(), c.LedgerKey, amountMinor, "e2e funding", "e2e harness"); err != nil {
 		t.Fatal(err)
 	}
 }
