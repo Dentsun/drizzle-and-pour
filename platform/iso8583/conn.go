@@ -237,7 +237,8 @@ func (r *Redialer) Send(ctx context.Context, req *moov.Message) (*moov.Message, 
 	return reply, err
 }
 
-// Close closes the current connection and refuses later Sends.
+// Close closes the current connection and refuses later Sends. It takes the mutex a dial in progress holds, so it can
+// wait for that dial, up to the library's 10 s connect timeout.
 func (r *Redialer) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -41,7 +41,7 @@ func TestNetworkSim_RedialsAfterCardAuthRestart(t *testing.T) {
 	}
 
 	e.issuer.Stop()
-	// A tap while card-auth is down ends in a stored timeout, and teaches the client the connection is gone.
+	// A tap while card-auth is down: the dial is refused and the tap ends in a stored timed_out reply.
 	if status, body := e.do(http.MethodPost, "/v1/authorizations", "during", tap); status != http.StatusOK || !strings.Contains(body, `"timed_out":true`) {
 		t.Fatalf("during the outage: %d %s, want 200 with timed_out", status, body)
 	}
