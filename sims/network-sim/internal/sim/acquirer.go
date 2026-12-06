@@ -95,8 +95,10 @@ func (s *Sim) CreatePaymentToken(ctx context.Context, in TokenRequest) (string, 
 	if err := in.Validate(s.clock.Now()); err != nil {
 		return "", err
 	}
-	if _, err := s.merchant(ctx, in.Allowance.MerchantID); err != nil {
+	if _, err := s.merchant(ctx, in.Allowance.MerchantID); errors.Is(err, ErrNotFound) {
 		return "", fmt.Errorf("%w: allowance.merchant_id is not a known merchant", ErrUnknownMerchant)
+	} else if err != nil {
+		return "", err
 	}
 	if !luhn(in.Card.Number) {
 		return "", fmt.Errorf("%w: card.number fails the check digit", ErrInvalidCard)

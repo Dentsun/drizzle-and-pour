@@ -420,7 +420,7 @@ func (q *Queries) StoreReply(ctx context.Context, arg StoreReplyParams) error {
 }
 
 const sweepExpiredReplies = `-- name: SweepExpiredReplies :exec
-delete from idempotency_replies where expires_at is not null and expires_at <= $1
+delete from idempotency_replies where status_code is not null and expires_at is not null and expires_at <= $1
 `
 
 func (q *Queries) SweepExpiredReplies(ctx context.Context, now *time.Time) error {

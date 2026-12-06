@@ -57,7 +57,7 @@ where scope = @scope and key = @key and status_code is null and claimed_at <= @c
 returning key;
 
 -- name: SweepExpiredReplies :exec
-delete from idempotency_replies where expires_at is not null and expires_at <= @now;
+delete from idempotency_replies where status_code is not null and expires_at is not null and expires_at <= @now;
 
 -- name: FindMerchantByKeyHash :one
 select * from merchants where api_key_hash = @key_hash;

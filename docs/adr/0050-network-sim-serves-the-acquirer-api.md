@@ -6,7 +6,7 @@ status: accepted
 
 Decided for M2 task 2.11, by the task's implementer on Denton's delegation. It builds the handlers for the three M2 operations of the contract in `sims/network-sim/api/acquirer.openapi.yaml` (payment tokens, authorizations, reversals), on the control API's listener (`DRIZZLE_NETWORK_SIM_ADDR`, default `127.0.0.1:8091`). It follows ADR 0035 (contract first), ADR 0038 (the conventions the handlers must keep) and ADR 0048 (the claim-and-store machinery, reused).
 
-**No contract change.** Every rule below fits the 2.2a contract as written, so Shop3's copy stays valid.
+**One text-only contract change.** Every rule below fits the 2.2a contract as written, except the `traceparent` sentence (below), which promised a span the ISO 8583 leg cannot carry. The contract's wording changed in two places, with no change to any schema, path, status or error code. Shop3 re-copies the YAML so its copy says the same.
 
 **Order of checks.** The contract says a 400, 401 or 403 never touches an idempotency key. The handlers therefore check, in this order: the API key (401), the `Idempotency-Key` header and the body's shape (400), the merchant in the body against the key's merchant (403), and only then claim the key. Everything that needs the database after the claim (token checks, a lifecycle's owner) can refuse too, and a refusal is never stored, so the claim is dropped. The control API's `idempotent` path claimed first and compared bodies first; it was left alone except for the one rule below.
 
@@ -26,7 +26,7 @@ Decided for M2 task 2.11, by the task's implementer on Denton's delegation. It b
 
 **What a waiting request gets.** The contract says a request whose key is in flight gets whatever the first request gets. Here it waits for the first claim to store its reply or drop it and then replays the stored reply, or evaluates the request itself after a drop. For a stored `2xx` that is the same reply. After a refusal the repeat is evaluated again and, being deterministic, gets the same refusal. After a `503` it sends its own message, which is safe because only a reversal can end in a `503` after a send.
 
-**`traceparent`.** The header is accepted and ignored. ISO 8583 has no field to carry trace context and card-auth starts the trace (ADR 0049), so the contract's "one trace covers the payer, the merchant, the network and the issuer" cannot be met on the card leg. The merchant call and the card message are tied by the lifecycle ID. This is a spec delta, not code.
+**`traceparent`.** The header is accepted and ignored. ISO 8583 has no field to carry trace context and card-auth starts the trace (ADR 0049), so the contract's earlier promise that "one trace covers the payer, the merchant, the network and the issuer" could not be kept on the card leg; the contract now says the header is not carried onto that leg. The merchant call and the card message are tied by the lifecycle ID. This is a spec delta, not code.
 
 ## Considered Options
 

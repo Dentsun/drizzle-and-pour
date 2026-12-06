@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
+	moov "github.com/moov-io/iso8583"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
@@ -474,6 +476,95 @@ func TestAcquirer_SameKeyOtherBody_409OnlyAgainstAStoredReply(t *testing.T) {
 	reordered := fmt.Sprintf(`{ "currency":"USD", "amount_minor":3500, "checkout_session_id":%q, "merchant_id":%q, "token":%q }`, sessionID, shopID, token)
 	if status, _ := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", reordered); status != http.StatusOK {
 		t.Errorf("the same fields in another order: %d, want the stored reply", status)
+	}
+}
+
+// While the first request is at the issuer, a request with the same key and another body waits: the contract allows
+// 409 only against a stored reply.
+func TestAcquirer_SameKeyOtherBody_WaitsForTheClaimInFlight(t *testing.T) {
+	a := newAcq(t)
+	token := a.newToken(t, shopID, 3500)
+	approve := a.issuer.Handle
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	a.issuer.Handle = func(req *moov.Message) *moov.Message {
+		once.Do(func() { close(entered) })
+		<-release
+		return approve(req)
+	}
+	type result struct {
+		status int
+		body   string
+	}
+	call := func(amount int64) chan result {
+		out := make(chan result, 1)
+		go func() {
+			status, body := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", authBody(token, shopID, amount))
+			out <- result{status, body}
+		}()
+		return out
+	}
+	first := call(3500)
+	<-entered
+	second := call(3000)
+	select {
+	case r := <-second:
+		t.Fatalf("the other body answered %d %s while the first request was in flight, want it to wait", r.status, r.body)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	if r := <-first; r.status != http.StatusOK {
+		t.Errorf("first request: %d %s, want 200", r.status, r.body)
+	}
+	if r := <-second; r.status != http.StatusConflict || field(t, r.body, "error") != "idempotency_conflict" {
+		t.Errorf("other body: %d %s, want 409 idempotency_conflict once the first reply is stored", r.status, r.body)
+	}
+	if n := a.sent("0100"); n != 1 {
+		t.Errorf("%d 0100 messages, want 1", n)
+	}
+}
+
+// A claim still running is not an expired reply, however short its token's life.
+func TestSweep_KeepsAClaimStillInFlight(t *testing.T) {
+	a := newAcq(t)
+	now := a.clock.Now()
+	for key, status := range map[string]any{"running": nil, "stored": 200} {
+		if _, err := a.db.Owner.Exec(context.Background(),
+			"insert into idempotency_replies (scope, key, fingerprint, status_code, claimed_at, expires_at) values ('s', $1, decode('00', 'hex'), $2, $3, $3)", key, status, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.clock.Advance(time.Second)
+	if err := a.handler.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	rows, err := a.db.Owner.Query(context.Background(), "select key from idempotency_replies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) != 1 || keys[0] != "running" {
+		t.Errorf("rows left = %v, want only the claim in flight", keys)
+	}
+}
+
+// A database failure is not the merchant's mistake: it is a retryable 503, not 422 unknown_merchant.
+func TestPaymentToken_DatabaseFailureIs503(t *testing.T) {
+	a := newAcq(t)
+	if _, err := a.db.Owner.Exec(context.Background(), "revoke select on merchants from network_sim_app"); err != nil {
+		t.Fatal(err)
+	}
+	status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 3500))
+	if status != http.StatusServiceUnavailable || field(t, body, "error") != "acquirer_unavailable" {
+		t.Errorf("%d %s, want 503 acquirer_unavailable", status, body)
 	}
 }
 

@@ -36,8 +36,9 @@ info:
       no separate time limit and no extra reply. The first request ends at the issuer timeout at
       the latest, because the `91` reply does not wait for the timeout reversal's `0410`. There is
       no "request in progress" error code.
-    - Every POST accepts a W3C `traceparent` header. `network-sim` carries it into the card
-      message's span so one trace covers the payer, the merchant, the network and the issuer.
+    - Every POST accepts a W3C `traceparent` header. `network-sim` does not carry it onto the
+      ISO 8583 leg, which has no field for it: the merchant's trace ends at `network-sim`, and the
+      lifecycle ID ties the merchant call to the card message.
     - Merchant calls carry `Authorization: Bearer <merchant API key>`. The merchant the key belongs
       to is the only merchant whose lifecycle IDs and tokens the call can see.
   license:
@@ -386,7 +387,7 @@ components:
       name: traceparent
       in: header
       required: false
-      description: W3C Trace Context. Carried into the card message's span.
+      description: W3C Trace Context. Accepted and not carried onto the ISO 8583 leg, which has no field for it.
       schema:
         type: string
         pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
