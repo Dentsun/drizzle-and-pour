@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
-	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/load"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
@@ -87,8 +86,6 @@ func failure(err error) reply {
 		return errorReply(http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, sim.ErrNotFound):
 		return errorReply(http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, iso8583.ErrClosed):
-		return errorReply(http.StatusServiceUnavailable, "issuer_unavailable", "the connection to the issuer is closed")
 	}
 	slog.Error("control API request failed", "err", err)
 	return errorReply(http.StatusInternalServerError, "internal_error", "the request failed")

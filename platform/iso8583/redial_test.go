@@ -88,6 +88,17 @@ func TestRedialer_DropWhileInFlight_IsNotResent(t *testing.T) {
 	}
 }
 
+func TestRedialer_EndedContext_DoesNotDial(t *testing.T) {
+	srv := startServer(t, approve)
+	r := iso8583.NewRedialer(srv.Addr(), nil)
+	defer func() { _ = r.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.Send(ctx, buildRequest(t)); !errors.Is(err, iso8583.ErrClosed) || !errors.Is(err, context.Canceled) {
+		t.Errorf("send with an ended context = %v, want ErrClosed wrapping context.Canceled (no dial)", err)
+	}
+}
+
 func TestRedialer_Closed_RefusesSends(t *testing.T) {
 	srv := startServer(t, approve)
 	r := iso8583.NewRedialer(srv.Addr(), nil)

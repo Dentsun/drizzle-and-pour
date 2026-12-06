@@ -190,7 +190,8 @@ func NewRedialer(addr string, onError func(error)) *Redialer {
 	return &Redialer{addr: addr, onError: onError}
 }
 
-// client returns the live connection, dialling when there is none. Concurrent callers wait on one dial.
+// client returns the live connection, dialling when there is none. Concurrent callers queue on the mutex: one that
+// finds the dial done uses it, and after a failed dial each waiting caller dials in turn unless its ctx has ended.
 func (r *Redialer) client(ctx context.Context) (*Client, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -204,6 +205,10 @@ func (r *Redialer) client(ctx context.Context) (*Client, error) {
 		default:
 			return r.c, nil
 		}
+	}
+	// Dial ignores ctx, so a caller that waited out its deadline on the mutex must not start another 10 s dial.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: dial %s: %w", ErrClosed, r.addr, err)
 	}
 	c, err := Dial(ctx, r.addr, r.onError)
 	if err != nil {
@@ -220,7 +225,16 @@ func (r *Redialer) Send(ctx context.Context, req *moov.Message) (*moov.Message, 
 	if err != nil {
 		return nil, err
 	}
-	return c.Send(ctx, req)
+	reply, err := c.Send(ctx, req)
+	if errors.Is(err, ErrClosed) {
+		// The library marks a connection closing before its Done channel closes, so client() could hand it out again.
+		r.mu.Lock()
+		if r.c == c {
+			r.c = nil
+		}
+		r.mu.Unlock()
+	}
+	return reply, err
 }
 
 // Close closes the current connection and refuses later Sends.
