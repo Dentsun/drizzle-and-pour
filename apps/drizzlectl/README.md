@@ -42,9 +42,9 @@ Anyone who can reach the ledger's gRPC port can fund an account: the local and d
 
 - A tap right after `card issue` can answer `14` until `policy` has seen the card through Kafka. `scenario` waits for that (up to 240 taps, a minute); `tap` by hand does not, so repeat it.
 - The session lasts 15 minutes. A `401` prints "run drizzlectl login again".
-- `card issue` and `scenario` use a fresh `Idempotency-Key` per run, so a retry after a lost reply issues a second card.
+- `card issue`, `scenario` and `capture` use a fresh `Idempotency-Key` per run, so a retry after a lost reply issues a second card or queues a second clearing record, which `pour` then posts as a second purchase.
 - Every acceptance scenario is meant to be a `drizzlectl scenario <name>` command; the five card scenarios are there, the rest arrive with their milestones.
-- `close-day` closes whichever date network-sim has open and takes no date, so running it again after a lost network-sim reply closes the next day: check `GET /v1/clearing-files/{date}` first. A blocked day is not retried by the command. A rejected file is corrected at network-sim (the fault switched off) and `pour`'s `CloseDay` called again for that date.
+- `close-day` closes whichever date network-sim has open and takes no date, so running it again after a lost network-sim reply closes the next day: check `GET /v1/clearing-files/{date}` first. A blocked day is not retried by the command. Running `pour`'s `CloseDay` again for a date whose file was rejected is not exposed by the command yet (the end-to-end harness does it directly, `ReSettle`).
 - Errors never repeat the request body, which could hold a password or a card number.
 
 ## Layout

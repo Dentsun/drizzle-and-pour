@@ -154,6 +154,7 @@ func (s *Stack) SettlementAdviceNet(t testing.TB, date string) int64 {
 // Increment sends an incremental 0100 (DE48 INC) for an approved lifecycle straight to card-auth and returns its
 // response code. network-sim's control API cannot send one: it sends only a first authorization on a new lifecycle.
 // The increment is on the lifecycle network-sim opened, so a capture against it is still queued through network-sim.
+// shortcut: the 0100 goes straight to card-auth, not through network-sim; move it into network-sim when Shop3 or Allowance need incrementals (ADR 0067).
 func (s *Stack) Increment(t testing.TB, lifecycleID string, c Card, amountMinor int64, merchantID, mcc string) string {
 	t.Helper()
 	var stanBytes [4]byte

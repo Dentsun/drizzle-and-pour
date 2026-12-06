@@ -23,7 +23,7 @@ The harness starts the services as host processes (ADR 0048), so `pour` and Temp
 - **Leave the incremental scenario out:** rejected. The plan names it, and it is the only scenario where a hold has been raised before it is cleared.
 
 **How scenarios share a stack and a business date**
-- **Each test funds its own customer and asserts only that customer's balance, holds and records; the interchange switch and the fault switches are put back in `t.Cleanup`:** chosen. A close takes every queued record of the open date, but the tests run one after another and each closes what it queued.
+- **Each test funds its own customer and asserts that customer's balance, holds and records; the interchange switch and the fault switches are put back in `t.Cleanup`:** chosen. A close takes every queued record of the open date, but the tests run one after another and each closes what it queued. The checks of a whole day's net (`_Refund` and `_InterchangeOn`) assume nothing else is queued on the open date, so they fail on a long-lived stack where someone queued a capture and did not close the day.
 - **A test that proves order independence by moving the date itself:** chosen for `TestScenario_SplitShipment_AfterSevenDayAdvance`, which closes seven empty days before it runs. It does not rely on `TestScenario_HoldExpiry` having run first, so `-run` on it alone proves the same.
 - **One stack per test:** rejected. A stack takes minutes to start.
 
