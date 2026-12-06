@@ -1,0 +1,83 @@
+# Architecture decisions
+
+Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
+
+## Repo and project rules
+
+- 0001 Service-centric monorepo layout
+- 0002 Apache-2.0 licence
+- 0003 The design spec stays private
+- 0004 Git hooks stay local
+- 0005 Where the diagrams live
+- 0006 No placeholder binaries
+- 0053 Agents load only their task brief
+- 0054 AGENTS.md is the shared rules file; CLAUDE.md imports it
+- 0055 Pull requests into dev are allowed when Denton asks; main stays gated
+
+## Libraries and tools
+
+- 0007 Go libraries
+- 0009 golangci-lint
+- 0010 Pinned tool binaries in `./bin`
+- 0011 Import boundaries checked with depguard
+- 0016 Temporal and the observability stack
+- 0034 Public API auth libraries (`golang-jwt/jwt/v5`, argon2id)
+
+## Images and infrastructure
+
+- 0008 Tempo as the trace store
+- 0012 Signer on debian-slim, cgo behind a build tag
+- 0013 Postgres 18.7 image
+- 0014 Outbox, Debezium and Kafka images
+- 0015 Anvil and HSM test images
+
+## Ledger
+
+- 0017 Ledger design
+- 0018 Hold voids, tombstones and expiry
+- 0019 Treasury posts deposits and sweeps
+- 0020 Adjustments, point-in-time balances and paging
+- 0021 Capture claim order and reserved reference keys
+- 0022 Ledger events through the outbox
+- 0023 Point-in-time reads, paging and the invariant job
+- 0024 Platform package scope
+- 0027 Agent postings and deadlock mapping
+- 0036 Lifecycle tombstones on the suspense account
+- 0037 The ledger voids each increment once
+
+## CI and shared contracts
+
+- 0025 CI pipeline
+- 0026 CI runs only on release pull requests
+- 0028 Shared proto package `drizzle.common.v1`
+- 0035 The acquirer API contract is written first
+
+## Milestone 2: card authorization
+
+- 0029 Authorization limit reservation, atomic funds hold and decline handling
+- 0030 ISO 8583 profile conventions
+- 0031 Self-contained card events and where a trace starts
+- 0032 Agent hooks and test-only funding
+- 0033 `network-sim` owns a database and holds synthetic card numbers
+
+## Milestone 2: continued
+
+- 0038 Acquirer API conventions and how the contract is checked
+- 0039 accounts-api REST conventions and libraries
+- 0040 REST idempotency keys and the sign-up flow
+- 0041 Ledger lists filter by account, newest first
+- 0042 Card numbers, the PAN HMAC and the accounts events
+- 0043 Agent create, update and close
+- 0044 The policy read model, the inbox, and how `hold.released` frees reservations
+- 0045 `policy.Authorize`: rule order, replay, the daily-limit statement and the lock order
+- 0046 ISO 8583 transport on `moov-io/iso8583-connection` v0.9.0, behind one profile package
+- 0047 card-auth: the dedupe row, the 91 path, the void loop and the reversal flow
+- 0048 network-sim: the control API, the named scenarios, and how the end-to-end tests run the services
+- 0049 One trace per tap, the load generator, and the latency gate
+- 0050 network-sim serves the acquirer API: merchant keys, token spend, and which failures are stored
+- 0051 accounts-api: API clients, client tokens and the rest of the agent surface
+- 0052 One Postgres test harness in `platform/pgtest`, and no copied helpers
+
+## Adding one
+
+Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
