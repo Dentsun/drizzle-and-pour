@@ -39,7 +39,8 @@ func (a *Activities) ExpireHolds(ctx context.Context, businessDate string) error
 // A day with an unknown_card record is derived blocked again here from the records, not from the batch row: a new run
 // resets the row to running and posting skips settled records. A blocked day gets no net and no event. A record still
 // pending is an error, so the step retries and never reports a partial net. A retry after the commit changes nothing and
-// publishes nothing.
+// publishes nothing. A new run after a reset refills the batch but publishes nothing: the event goes out when the file
+// first moves from validated to processed, which no run undoes.
 func (a *Activities) ComputeNet(ctx context.Context, ref FileRef) error {
 	date, err := time.Parse(dateLayout, ref.BusinessDate)
 	if err != nil {
@@ -77,11 +78,18 @@ func (a *Activities) ComputeNet(ctx context.Context, ref FileRef) error {
 		BusinessDate: date, FileID: &fileID, RecordCount: sums.RecordCount, RunID: runID, PurchasesMinor: sums.PurchasesMinor,
 		RefundsMinor: sums.RefundsMinor, InterchangeMinor: sums.InterchangeMinor, NetMinor: net, Now: now,
 	})
-	if err != nil || n == 0 {
+	if err != nil {
 		return err
 	}
-	if err := q.SetFileStatus(ctx, db.SetFileStatusParams{ID: fileID, Status: "processed", Now: now}); err != nil {
+	if n == 0 { // an earlier attempt already computed the batch and published
+		return nil
+	}
+	first, err := q.MarkFileProcessed(ctx, db.MarkFileProcessedParams{ID: fileID, Now: now})
+	if err != nil {
 		return err
+	}
+	if first == 0 { // a new run refilled the batch of a file an earlier run already processed: the event is out
+		return tx.Commit(ctx)
 	}
 	ev, err := outbox.Enveloped("clearing", ref.BusinessDate, "clearing.file.processed", now, otel.Traceparent(ctx), &eventsv1.ClearingFileProcessed{
 		BusinessDate: ref.BusinessDate, FileId: ref.FileID, RecordCount: sums.RecordCount, PurchasesMinor: sums.PurchasesMinor,

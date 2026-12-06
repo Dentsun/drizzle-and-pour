@@ -81,7 +81,7 @@ type ComputeBatchParams struct {
 }
 
 // No row means the batch is already computed. Writing the file and the count again makes a new run's reset batch whole,
-// as the file was accepted by an earlier run.
+// as the file was accepted by an earlier run. It says nothing about whether the event went out: MarkFileProcessed does.
 func (q *Queries) ComputeBatch(ctx context.Context, arg ComputeBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, computeBatch,
 		arg.BusinessDate,
@@ -298,6 +298,25 @@ func (q *Queries) LockFile(ctx context.Context, arg LockFileParams) (ClearingFil
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const markFileProcessed = `-- name: MarkFileProcessed :execrows
+update clearing_files set status = 'processed', updated_at = $1 where id = $2 and status = 'validated'
+`
+
+type MarkFileProcessedParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+// Validated to processed happens once and no run resets it, so one row back means this call is the file's first
+// processing: the only one that publishes clearing.file.processed.
+func (q *Queries) MarkFileProcessed(ctx context.Context, arg MarkFileProcessedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markFileProcessed, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markRecordPosted = `-- name: MarkRecordPosted :execrows

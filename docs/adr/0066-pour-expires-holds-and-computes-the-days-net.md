@@ -45,7 +45,7 @@ ADR 0065 also says the net step has to keep a day with an unknown card blocked, 
    - sums the file's records; a record still `pending` is an error, so the step retries and never reports a partial net;
    - any `unknown_card` record blocks the batch (an upsert with this run's ID) and stops there: no totals, no event;
    - otherwise one upsert moves the batch to `computed` with the file, the record count, the three totals and the net, only while it is not `computed` already. It also writes the file and the count, which makes a batch reset by a new run whole, since the file was accepted by the earlier run;
-   - only when that upsert changed a row, the file becomes `processed` and `clearing.file.processed` is inserted. A retry or an overlapping attempt changes nothing and publishes nothing.
+   - only when that upsert changed a row, the file moves from `validated` to `processed`, and only when that update changed a row too is `clearing.file.processed` inserted. No run resets the file's status, so the event goes out once even if a new run refills a reset batch. A retry or an overlapping attempt changes nothing and publishes nothing.
 4. Migration `00003_net.sql` grants `pour_app` update on the four money columns of `settlement_batches`.
 5. `FakeLedger` gains `AddHold` and an `ExpireHolds` that applies the ledger's rule, and a capture of an expired hold is `LATE` with the hold `expired`. The tests state the expiry as card-auth sets it, so a change to either side of the shared instant fails them.
 

@@ -19,8 +19,8 @@ func WorkflowID(businessDate string) string { return "daily-close-" + businessDa
 // DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file, validates it, posts each of
 // its records to the ledger, expires the holds that ended by the close of the date, and computes the day's net. A
 // rejected file fails the run, so a close with a corrected file can start a new one. A record-level exception (an
-// unknown card, a force post) never fails the run. It never continues as new: the
-// batch row matches runs by the run ID that starting the workflow returns.
+// unknown card, a force post) never fails the run. It never continues as new: the batch row matches runs by the run ID
+// that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,

@@ -14,6 +14,11 @@ select * from clearing_files where id = @id and business_date = @business_date f
 -- name: SetFileStatus :exec
 update clearing_files set status = @status, updated_at = @now where id = @id;
 
+-- name: MarkFileProcessed :execrows
+-- Validated to processed happens once and no run resets it, so one row back means this call is the file's first
+-- processing: the only one that publishes clearing.file.processed.
+update clearing_files set status = 'processed', updated_at = @now where id = @id and status = 'validated';
+
 -- name: InsertRecords :copyfrom
 insert into clearing_records (file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency, interchange_minor, final,
                               mcc, merchant, approval_code, status, created_at, updated_at)
@@ -76,7 +81,7 @@ from clearing_records where file_id = @file_id;
 
 -- name: ComputeBatch :execrows
 -- No row means the batch is already computed. Writing the file and the count again makes a new run's reset batch whole,
--- as the file was accepted by an earlier run.
+-- as the file was accepted by an earlier run. It says nothing about whether the event went out: MarkFileProcessed does.
 insert into settlement_batches (business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at)
 values (@business_date, 'computed', @file_id, @record_count, @run_id, @purchases_minor, @refunds_minor, @interchange_minor,
         @net_minor, @now, @now)

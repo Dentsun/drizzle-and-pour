@@ -96,7 +96,7 @@ func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
 	}
 }
 
-func TestDailyClose_GoodFile_FetchesValidatesThenPosts(t *testing.T) {
+func TestDailyClose_GoodFile_RunsEveryStepInOrder(t *testing.T) {
 	s := &standIns{}
 	if err := run(t, s); err != nil {
 		t.Fatal(err)

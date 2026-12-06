@@ -197,6 +197,9 @@ func TestComputeNet_RecordsStillPending_FailsAndChangesNothing(t *testing.T) {
 func TestComputeNet_AfterRunReset_FillsTheBatchAgain(t *testing.T) {
 	e := newEnv(t)
 	ref := e.settled(t, day, records(t))
+	if err := e.computeNet(ref); err != nil {
+		t.Fatal(err)
+	}
 	// StartBatch of a new run clears the file and the count; the file is already validated, so ValidateFile does not set them again.
 	if _, err := e.db.Owner.Exec(context.Background(),
 		`update settlement_batches set status = 'running', file_id = null, record_count = 0 where business_date = $1`, day); err != nil {
@@ -207,6 +210,9 @@ func TestComputeNet_AfterRunReset_FillsTheBatchAgain(t *testing.T) {
 	}
 	if status, fileID, count := e.batch(t, day); status != "computed" || fileID != ref.FileID || count != 3 {
 		t.Fatalf("batch %s, file %s, %d records; want computed, %s, 3", status, fileID, count, ref.FileID)
+	}
+	if got := len(e.processed(t)); got != 1 {
+		t.Fatalf("%d clearing.file.processed events, want exactly 1 across both runs", got)
 	}
 }
 
