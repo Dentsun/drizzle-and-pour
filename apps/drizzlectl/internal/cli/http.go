@@ -17,11 +17,12 @@ const maxReply = 1 << 20
 type apiError struct {
 	status        int
 	code, message string
+	hadSession    bool
 }
 
 func (e *apiError) Error() string {
 	s := fmt.Sprintf("%s: %s (HTTP %d)", e.code, e.message, e.status)
-	if e.status == http.StatusUnauthorized {
+	if e.status == http.StatusUnauthorized && e.hadSession {
 		s += "; run drizzlectl login again"
 	}
 	return s
@@ -68,7 +69,7 @@ func (a *app) call(ctx context.Context, method, url, bearer, idemKey string, in,
 		if code == "" {
 			code = http.StatusText(resp.StatusCode)
 		}
-		return &apiError{status: resp.StatusCode, code: code, message: refusal.Message}
+		return &apiError{status: resp.StatusCode, code: code, message: refusal.Message, hadSession: bearer != ""}
 	}
 	if out == nil {
 		return nil

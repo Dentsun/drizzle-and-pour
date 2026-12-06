@@ -56,14 +56,15 @@ type env struct {
 	vars     map[string]string
 	out, err bytes.Buffer
 
-	mu        sync.Mutex
-	requests  []seen
-	session   string // the bearer the fake login hands out
-	password  string
-	cards     int
-	answerFor func(pan string) string                         // overrides probeCode per card number
-	probeCode string                                          // what a bare authorization answers
-	scenario  func(name string, params map[string]any) string // the scenario reply body
+	mu          sync.Mutex
+	requests    []seen
+	session     string // the bearer the fake login hands out
+	password    string
+	cards       int
+	refuseLogin bool
+	answerFor   func(pan string) string                         // overrides probeCode per card number
+	probeCode   string                                          // what a bare authorization answers
+	scenario    func(name string, params map[string]any) string // the scenario reply body
 }
 
 func newEnv(t *testing.T) *env {
@@ -91,6 +92,8 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/customers":
 		reply(201, map[string]any{"customer_id": "cust-1", "account_id": "acct-1", "email": body["email"]})
+	case r.URL.Path == "/v1/sessions" && e.refuseLogin:
+		reply(401, map[string]any{"reason": "invalid_credentials", "message": "no"})
 	case r.URL.Path == "/v1/sessions":
 		reply(200, map[string]any{"access_token": e.session, "token_type": "Bearer", "expires_in": 900})
 	case !strings.HasPrefix(r.URL.Path, "/v1/accounts") && !strings.HasPrefix(r.URL.Path, "/v1/cards"):
@@ -469,5 +472,16 @@ func TestRun_APIRefusalIsShownWithoutTheRequestBody(t *testing.T) {
 	}
 	if !strings.Contains(e.err.String(), "unauthorized") || !strings.Contains(e.err.String(), "drizzlectl login") {
 		t.Errorf("stderr %q, want the reason and a hint to log in again", e.err.String())
+	}
+}
+
+func TestLogin_WrongPasswordDoesNotAskToLogInAgain(t *testing.T) {
+	e := newEnv(t)
+	e.refuseLogin = true
+	if code := e.run("login", "--email", "a@example.test", "--password", e.password); code == 0 {
+		t.Fatal("exit 0 on a 401")
+	}
+	if strings.Contains(e.err.String(), "login again") || !strings.Contains(e.err.String(), "invalid_credentials") {
+		t.Errorf("stderr %q, want the reason and no hint to log in again", e.err.String())
 	}
 }

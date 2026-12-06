@@ -6,6 +6,9 @@ import (
 )
 
 func TestParseAmount_Cents(t *testing.T) {
+	if got, err := ParseAmount("1.005"); err == nil {
+		t.Errorf("ParseAmount(%q) = %d; want a refusal, a third decimal is not a cent", "1.005", got)
+	}
 	for _, tt := range []struct {
 		in   string
 		want int64
@@ -25,7 +28,7 @@ func TestParseAmount_Cents(t *testing.T) {
 	}
 }
 
-func TestParseAmount_Refuses(t *testing.T) {
+func TestParseAmount_Cents_Refuses(t *testing.T) {
 	for _, in := range []string{
 		"1.005", "", " ", "-1", "+1", "1.", ".5", "1.2.3", "1e3", "abc", "1,000.00", " 4.50", "4.50 ", "$4.50",
 		"92233720368547758.08", "99999999999999999999",
