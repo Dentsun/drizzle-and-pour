@@ -26,3 +26,6 @@ on conflict (kind, source_id) do update
        blocked_mccs = excluded.blocked_mccs, allowed_merchants = excluded.allowed_merchants, expires_at = excluded.expires_at,
        version = excluded.version, updated_at = now()
  where spenders.version < excluded.version;
+
+-- name: GetSpenderByHmac :one
+select * from spenders where pan_hmac = @pan_hmac::bytea;
