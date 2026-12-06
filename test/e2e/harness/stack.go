@@ -41,9 +41,10 @@ const (
 	networkSimAddr = "127.0.0.1:8091"
 )
 
-// InvariantInterval is how often the ledger checks its invariants in a harness run; the load test waits two of them
+// InvariantInterval is how often the ledger checks its invariants in a harness run (its own default; each check scans
+// the whole ledger, so a shorter one would compete with a load run for the database); the load test waits two of them
 // after a run, so a check that began after the last tap has finished.
-const InvariantInterval = 10 * time.Second
+const InvariantInterval = time.Minute
 
 // Stack is the running services and clients for the ones a test talks to.
 type Stack struct {
