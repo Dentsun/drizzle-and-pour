@@ -70,6 +70,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0060 `pour` and `DailyClose` on Temporal from M3
 - 0061 Clearing exceptions are a record field and an event
 - 0062 `network-sim` redials card-auth and never resends what it cannot prove was lost
+- 0063 `network-sim` clearing: records, the daily file, the close request and hold expiry from the business date
 
 ## Adding one
 
