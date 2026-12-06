@@ -3,9 +3,9 @@ info:
   title: Drizzle accounts-api
   version: 0.1.0
   description: >-
-    The public REST API. JSON, JWT bearer auth except sign-up and login. Amounts are integer minor units. A refusal is
+    The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the agents scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
-    email_taken, idempotency_conflict, invalid_state, ledger_unavailable, internal_error. The token decides the customer: an account
+    email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -328,12 +328,135 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: The customer and the accounts behind the token. Also open to a client token.
+      responses:
+        '200':
+          description: Who the token speaks for.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/api-clients:
+    post:
+      operationId: createApiClient
+      summary: Create an API client. The secret appears only in this reply.
+      description: >-
+        Customer token only: a client token gets 403. Idempotency-Key is required and scoped to the customer; a repeat
+        returns the same client without the secret, because only a hash of it is kept. The one scope is agents: it
+        allows the agent API and reading the account, and nothing else.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiClientRequest'
+      responses:
+        '201':
+          description: Created, or the stored reply of the same request (without the secret).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiClient'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: listApiClients
+      summary: The customer's API clients, newest first, revoked ones included. Never returns a secret.
+      responses:
+        '200':
+          description: The clients.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiClientList'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/api-clients/{id}:
+    delete:
+      operationId: revokeApiClient
+      summary: Revoke a client.
+      description: >-
+        A revoked client gets no new tokens, and a token it already holds stops working within 15 minutes (its expiry).
+        Repeating the call changes nothing.
+      parameters:
+        - $ref: '#/components/parameters/ApiClientId'
+      responses:
+        '200':
+          description: The client, revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiClient'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/oauth/token:
+    post:
+      operationId: createOauthToken
+      summary: Exchange a client ID and secret for a 15-minute token (the client-credentials grant).
+      description: >-
+        The client ID and secret go in HTTP Basic, the body is grant_type=client_credentials as a form. The token's
+        subject is the client's customer; it also names the client and its scopes. A wrong secret, an unknown client and
+        a revoked client are the same 401 invalid_client. Needs no bearer token, writes only the client's last use, and
+        so takes no Idempotency-Key. A scope parameter is not supported: the token carries the client's scopes.
+      security:
+        - clientBasic: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OauthTokenRequest'
+      responses:
+        '200':
+          description: A token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OauthToken'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    clientBasic:
+      type: http
+      scheme: basic
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -350,6 +473,13 @@ components:
         type: string
         format: uuid
     CardId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ApiClientId:
       name: id
       in: path
       required: true
@@ -677,3 +807,94 @@ components:
           allOf:
             - $ref: '#/components/schemas/Card'
           description: The agent's card. The number is present only when this request issued it.
+    Me:
+      type: object
+      required: [customer_id, account_ids]
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        account_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        client_id:
+          type: string
+          format: uuid
+          description: Present when the token is an API client's.
+        scopes:
+          type: array
+          description: Present when the token is an API client's.
+          items:
+            type: string
+    ApiClientRequest:
+      type: object
+      required: [name, scopes]
+      properties:
+        name:
+          type: string
+          description: 1 to 100 characters.
+        scopes:
+          type: array
+          description: At least one. The only scope is agents.
+          items:
+            type: string
+            enum: [agents]
+    ApiClient:
+      type: object
+      required: [id, name, scopes, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The client ID.
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [active, revoked]
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          description: When the client last got a token. Absent if it never has.
+        secret:
+          type: string
+          description: Present only in the reply that created the client.
+    ApiClientList:
+      type: object
+      required: [clients]
+      properties:
+        clients:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiClient'
+    OauthTokenRequest:
+      type: object
+      required: [grant_type]
+      properties:
+        grant_type:
+          type: string
+          enum: [client_credentials]
+    OauthToken:
+      type: object
+      required: [access_token, token_type, expires_in, scope]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          description: Always Bearer.
+        expires_in:
+          type: integer
+          description: Seconds.
+        scope:
+          type: string
+          description: The client's scopes, separated by spaces.

@@ -14,7 +14,7 @@ import (
 
 const activateAgent = `-- name: ActivateAgent :one
 update agents set status = 'active', updated_at = now() where id = $1 and status = 'pending'
-returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at
+returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id
 `
 
 // Only a pending agent activates, so a concurrent or repeated finish publishes agent.created once.
@@ -39,13 +39,14 @@ func (q *Queries) ActivateAgent(ctx context.Context, id uuid.UUID) (Agent, error
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
 
 const finishClosingAgent = `-- name: FinishClosingAgent :one
 update agents set status = 'closed', version = version + 1, updated_at = now() where id = $1 and status = 'closing'
-returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at
+returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id
 `
 
 func (q *Queries) FinishClosingAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -69,12 +70,13 @@ func (q *Queries) FinishClosingAgent(ctx context.Context, id uuid.UUID) (Agent, 
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
 
 const getAgentByRef = `-- name: GetAgentByRef :one
-select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at from agents where account_id = $1 and external_ref = $2
+select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id from agents where account_id = $1 and external_ref = $2
 `
 
 type GetAgentByRefParams struct {
@@ -103,12 +105,13 @@ func (q *Queries) GetAgentByRef(ctx context.Context, arg GetAgentByRefParams) (A
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
 
 const getAgentForCustomer = `-- name: GetAgentForCustomer :one
-select ag.id, ag.account_id, ag.name, ag.external_ref, ag.ledger_account_id, ag.status, ag.per_txn_limit_minor, ag.daily_limit_minor, ag.blocked_mccs, ag.allowed_merchants, ag.expires_at, ag.version, ag.create_fingerprint, ag.opening_allocation_minor, ag.opening_allocation_status, ag.created_at, ag.updated_at from agents ag join accounts a on a.id = ag.account_id
+select ag.id, ag.account_id, ag.name, ag.external_ref, ag.ledger_account_id, ag.status, ag.per_txn_limit_minor, ag.daily_limit_minor, ag.blocked_mccs, ag.allowed_merchants, ag.expires_at, ag.version, ag.create_fingerprint, ag.opening_allocation_minor, ag.opening_allocation_status, ag.created_at, ag.updated_at, ag.created_by_client_id from agents ag join accounts a on a.id = ag.account_id
  where ag.id = $1 and a.customer_id = $2
 `
 
@@ -139,6 +142,7 @@ func (q *Queries) GetAgentForCustomer(ctx context.Context, arg GetAgentForCustom
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
@@ -215,7 +219,7 @@ func (q *Queries) ListClosingAgentIDs(ctx context.Context, arg ListClosingAgentI
 }
 
 const lockAgent = `-- name: LockAgent :one
-select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at from agents where id = $1 for update
+select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id from agents where id = $1 for update
 `
 
 func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
@@ -239,12 +243,13 @@ func (q *Queries) LockAgent(ctx context.Context, id uuid.UUID) (Agent, error) {
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
 
 const lockAgentForCustomer = `-- name: LockAgentForCustomer :one
-select ag.id, ag.account_id, ag.name, ag.external_ref, ag.ledger_account_id, ag.status, ag.per_txn_limit_minor, ag.daily_limit_minor, ag.blocked_mccs, ag.allowed_merchants, ag.expires_at, ag.version, ag.create_fingerprint, ag.opening_allocation_minor, ag.opening_allocation_status, ag.created_at, ag.updated_at from agents ag join accounts a on a.id = ag.account_id
+select ag.id, ag.account_id, ag.name, ag.external_ref, ag.ledger_account_id, ag.status, ag.per_txn_limit_minor, ag.daily_limit_minor, ag.blocked_mccs, ag.allowed_merchants, ag.expires_at, ag.version, ag.create_fingerprint, ag.opening_allocation_minor, ag.opening_allocation_status, ag.created_at, ag.updated_at, ag.created_by_client_id from agents ag join accounts a on a.id = ag.account_id
  where ag.id = $1 and a.customer_id = $2
    for update of ag
 `
@@ -275,12 +280,13 @@ func (q *Queries) LockAgentForCustomer(ctx context.Context, arg LockAgentForCust
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
 
 const lockClosingAgent = `-- name: LockClosingAgent :one
-select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at from agents where id = $1 and status = 'closing' for update skip locked
+select id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id from agents where id = $1 and status = 'closing' for update skip locked
 `
 
 // Skips an agent another replica is closing.
@@ -305,6 +311,7 @@ func (q *Queries) LockClosingAgent(ctx context.Context, id uuid.UUID) (Agent, er
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }
@@ -343,7 +350,7 @@ update agents
        blocked_mccs = $4, allowed_merchants = $5, expires_at = $6,
        version = version + 1, updated_at = now()
  where id = $7
-returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at
+returning id, account_id, name, external_ref, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id
 `
 
 type UpdateAgentParams struct {
@@ -386,6 +393,7 @@ func (q *Queries) UpdateAgent(ctx context.Context, arg UpdateAgentParams) (Agent
 		&i.OpeningAllocationStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByClientID,
 	)
 	return i, err
 }

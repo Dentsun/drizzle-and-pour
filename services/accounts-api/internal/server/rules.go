@@ -81,7 +81,8 @@ func sortedUnique(in []string) []string {
 	return out
 }
 
-func validAgentName(name string) bool {
+// validName is the rule for the names of agents and API clients: 1 to 100 characters, no control characters.
+func validName(name string) bool {
 	n := utf8.RuneCountInString(name)
 	return n >= 1 && n <= maxAgentNameRunes && strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
 }

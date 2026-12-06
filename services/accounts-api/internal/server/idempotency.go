@@ -29,9 +29,14 @@ type outcome struct {
 type work func(ctx context.Context, tx pgx.Tx, q *db.Queries) (outcome, *refusal)
 
 // customerScope scopes an authenticated route's keys to the token's customer, the route and the resource it names, so
-// one customer's key never meets another's (ADR 0042).
+// one customer's key never meets another's (ADR 0042). An API client's keys are its own: two clients of one customer
+// with the same key do not share a reply (ADR 0051). A customer's own scope is unchanged.
 func customerScope(r *http.Request, resource uuid.UUID) string {
-	return fmt.Sprintf("%s %s %s %s", customerFrom(r.Context()), r.Method, chi.RouteContext(r.Context()).RoutePattern(), resource)
+	who := customerFrom(r.Context()).String()
+	if p := principalFrom(r.Context()); p.IsClient() {
+		who += " client:" + p.ClientID.String()
+	}
+	return fmt.Sprintf("%s %s %s %s", who, r.Method, chi.RouteContext(r.Context()).RoutePattern(), resource)
 }
 
 // idempotent claims the key, runs do and stores its reply in one transaction, and writes the HTTP reply only after the

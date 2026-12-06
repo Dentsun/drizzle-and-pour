@@ -157,9 +157,12 @@ func writeError(w http.ResponseWriter, status int, reason, message string) {
 	writeValue(w, status, api.Error{Reason: reason, Message: message})
 }
 
-type customerKey struct{}
+type principalKey struct{}
 
-func customerFrom(ctx context.Context) uuid.UUID {
-	id, _ := ctx.Value(customerKey{}).(uuid.UUID)
-	return id
+func principalFrom(ctx context.Context) auth.Principal {
+	p, _ := ctx.Value(principalKey{}).(auth.Principal)
+	return p
 }
+
+// customerFrom is the customer the token speaks for: the customer's own, or the owner of the API client.
+func customerFrom(ctx context.Context) uuid.UUID { return principalFrom(ctx).CustomerID }

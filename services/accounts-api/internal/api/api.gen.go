@@ -134,6 +134,39 @@ func (e AllocationStatus) Valid() bool {
 	}
 }
 
+// Defines values for ApiClientStatus.
+const (
+	ApiClientStatusActive  ApiClientStatus = "active"
+	ApiClientStatusRevoked ApiClientStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the ApiClientStatus enum.
+func (e ApiClientStatus) Valid() bool {
+	switch e {
+	case ApiClientStatusActive:
+		return true
+	case ApiClientStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ApiClientRequestScopes.
+const (
+	Agents ApiClientRequestScopes = "agents"
+)
+
+// Valid indicates whether the value is a known member of the ApiClientRequestScopes enum.
+func (e ApiClientRequestScopes) Valid() bool {
+	switch e {
+	case Agents:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CardStatus.
 const (
 	CardStatusActive CardStatus = "active"
@@ -167,6 +200,21 @@ func (e CardPatchStatus) Valid() bool {
 	case CardPatchStatusActive:
 		return true
 	case CardPatchStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OauthTokenRequestGrantType.
+const (
+	ClientCredentials OauthTokenRequestGrantType = "client_credentials"
+)
+
+// Valid indicates whether the value is a known member of the OauthTokenRequestGrantType enum.
+func (e OauthTokenRequestGrantType) Valid() bool {
+	switch e {
+	case ClientCredentials:
 		return true
 	default:
 		return false
@@ -279,6 +327,43 @@ type Allocation struct {
 // AllocationStatus defines model for Allocation.Status.
 type AllocationStatus string
 
+// ApiClient defines model for ApiClient.
+type ApiClient struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The client ID.
+	Id openapi_types.UUID `json:"id"`
+
+	// LastUsedAt When the client last got a token. Absent if it never has.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Name       string     `json:"name"`
+	Scopes     []string   `json:"scopes"`
+
+	// Secret Present only in the reply that created the client.
+	Secret *string         `json:"secret,omitempty"`
+	Status ApiClientStatus `json:"status"`
+}
+
+// ApiClientStatus defines model for ApiClient.Status.
+type ApiClientStatus string
+
+// ApiClientList defines model for ApiClientList.
+type ApiClientList struct {
+	Clients []ApiClient `json:"clients"`
+}
+
+// ApiClientRequest defines model for ApiClientRequest.
+type ApiClientRequest struct {
+	// Name 1 to 100 characters.
+	Name string `json:"name"`
+
+	// Scopes At least one. The only scope is agents.
+	Scopes []ApiClientRequestScopes `json:"scopes"`
+}
+
+// ApiClientRequestScopes defines model for ApiClientRequest.Scopes.
+type ApiClientRequestScopes string
+
 // Balance defines model for Balance.
 type Balance struct {
 	AvailableMinor int64 `json:"available_minor"`
@@ -352,6 +437,40 @@ type Hold struct {
 	LifecycleId string             `json:"lifecycle_id"`
 }
 
+// Me defines model for Me.
+type Me struct {
+	AccountIds []openapi_types.UUID `json:"account_ids"`
+
+	// ClientId Present when the token is an API client's.
+	ClientId   *openapi_types.UUID `json:"client_id,omitempty"`
+	CustomerId openapi_types.UUID  `json:"customer_id"`
+
+	// Scopes Present when the token is an API client's.
+	Scopes *[]string `json:"scopes,omitempty"`
+}
+
+// OauthToken defines model for OauthToken.
+type OauthToken struct {
+	AccessToken string `json:"access_token"`
+
+	// ExpiresIn Seconds.
+	ExpiresIn int `json:"expires_in"`
+
+	// Scope The client's scopes, separated by spaces.
+	Scope string `json:"scope"`
+
+	// TokenType Always Bearer.
+	TokenType string `json:"token_type"`
+}
+
+// OauthTokenRequest defines model for OauthTokenRequest.
+type OauthTokenRequest struct {
+	GrantType OauthTokenRequestGrantType `json:"grant_type"`
+}
+
+// OauthTokenRequestGrantType defines model for OauthTokenRequest.GrantType.
+type OauthTokenRequestGrantType string
+
 // Session defines model for Session.
 type Session struct {
 	AccessToken string `json:"access_token"`
@@ -381,6 +500,9 @@ type AccountId = openapi_types.UUID
 // AgentId defines model for AgentId.
 type AgentId = openapi_types.UUID
 
+// ApiClientId defines model for ApiClientId.
+type ApiClientId = openapi_types.UUID
+
 // CardId defines model for CardId.
 type CardId = openapi_types.UUID
 
@@ -400,6 +522,12 @@ type ListAccountTransactionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// CreateApiClientParams defines parameters for CreateApiClient.
+type CreateApiClientParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateCustomerParams defines parameters for CreateCustomer.
 type CreateCustomerParams struct {
 	// IdempotencyKey 1 to 255 characters.
@@ -412,11 +540,17 @@ type CreateAgentJSONRequestBody = AgentRequest
 // UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
 type UpdateAgentJSONRequestBody = AgentPatch
 
+// CreateApiClientJSONRequestBody defines body for CreateApiClient for application/json ContentType.
+type CreateApiClientJSONRequestBody = ApiClientRequest
+
 // UpdateCardJSONRequestBody defines body for UpdateCard for application/json ContentType.
 type UpdateCardJSONRequestBody = CardPatch
 
 // CreateCustomerJSONRequestBody defines body for CreateCustomer for application/json ContentType.
 type CreateCustomerJSONRequestBody = Credentials
+
+// CreateOauthTokenFormdataRequestBody defines body for CreateOauthToken for application/x-www-form-urlencoded ContentType.
+type CreateOauthTokenFormdataRequestBody = OauthTokenRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = Credentials
@@ -444,6 +578,15 @@ type ServerInterface interface {
 	// UpdateAgent Change an agent's rules, or freeze or unfreeze it.
 	// (PATCH /v1/agents/{id})
 	UpdateAgent(w http.ResponseWriter, r *http.Request, id AgentId)
+	// ListApiClients The customer's API clients, newest first, revoked ones included. Never returns a secret.
+	// (GET /v1/api-clients)
+	ListApiClients(w http.ResponseWriter, r *http.Request)
+	// CreateApiClient Create an API client. The secret appears only in this reply.
+	// (POST /v1/api-clients)
+	CreateApiClient(w http.ResponseWriter, r *http.Request, params CreateApiClientParams)
+	// RevokeApiClient Revoke a client.
+	// (DELETE /v1/api-clients/{id})
+	RevokeApiClient(w http.ResponseWriter, r *http.Request, id ApiClientId)
 	// GetCard A card with its last four digits, status and limits.
 	// (GET /v1/cards/{id})
 	GetCard(w http.ResponseWriter, r *http.Request, id CardId)
@@ -453,6 +596,12 @@ type ServerInterface interface {
 	// CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 	// (POST /v1/customers)
 	CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams)
+	// GetMe The customer and the accounts behind the token. Also open to a client token.
+	// (GET /v1/me)
+	GetMe(w http.ResponseWriter, r *http.Request)
+	// CreateOauthToken Exchange a client ID and secret for a 15-minute token (the client-credentials grant).
+	// (POST /v1/oauth/token)
+	CreateOauthToken(w http.ResponseWriter, r *http.Request)
 	// CreateSession Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
 	// (POST /v1/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request)
@@ -503,6 +652,24 @@ func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id Ag
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListApiClients The customer's API clients, newest first, revoked ones included. Never returns a secret.
+// (GET /v1/api-clients)
+func (_ Unimplemented) ListApiClients(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateApiClient Create an API client. The secret appears only in this reply.
+// (POST /v1/api-clients)
+func (_ Unimplemented) CreateApiClient(w http.ResponseWriter, r *http.Request, params CreateApiClientParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokeApiClient Revoke a client.
+// (DELETE /v1/api-clients/{id})
+func (_ Unimplemented) RevokeApiClient(w http.ResponseWriter, r *http.Request, id ApiClientId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // GetCard A card with its last four digits, status and limits.
 // (GET /v1/cards/{id})
 func (_ Unimplemented) GetCard(w http.ResponseWriter, r *http.Request, id CardId) {
@@ -518,6 +685,18 @@ func (_ Unimplemented) UpdateCard(w http.ResponseWriter, r *http.Request, id Car
 // CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 // (POST /v1/customers)
 func (_ Unimplemented) CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetMe The customer and the accounts behind the token. Also open to a client token.
+// (GET /v1/me)
+func (_ Unimplemented) GetMe(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateOauthToken Exchange a client ID and secret for a 15-minute token (the client-credentials grant).
+// (POST /v1/oauth/token)
+func (_ Unimplemented) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -775,6 +954,91 @@ func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// ListApiClients operation middleware
+func (siw *ServerInterfaceWrapper) ListApiClients(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListApiClients(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateApiClient operation middleware
+func (siw *ServerInterfaceWrapper) CreateApiClient(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateApiClientParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateApiClient(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeApiClient operation middleware
+func (siw *ServerInterfaceWrapper) RevokeApiClient(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ApiClientId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeApiClient(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetCard operation middleware
 func (siw *ServerInterfaceWrapper) GetCard(w http.ResponseWriter, r *http.Request) {
 
@@ -863,6 +1127,34 @@ func (siw *ServerInterfaceWrapper) CreateCustomer(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateCustomer(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMe operation middleware
+func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateOauthToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateOauthToken(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1032,6 +1324,21 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/v1/agents/{id}", wrapper.UpdateAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/me", wrapper.GetMe)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/api-clients", wrapper.ListApiClients)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/api-clients", wrapper.CreateApiClient)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/v1/api-clients/{id}", wrapper.RevokeApiClient)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/oauth/token", wrapper.CreateOauthToken)
 	})
 
 	return r

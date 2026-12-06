@@ -33,7 +33,7 @@ func TestGuard_DeniesEveryV1RouteExceptSignUpAndLogin(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if public := publicRoutes[method+" "+route]; public == (rec.Code == http.StatusUnauthorized) {
+			if public := publicRoutes[method+" "+route]; public == guardRefused(rec) {
 				t.Errorf("%s %s (%s): status %d, public=%v", method, route, name, rec.Code, public)
 			}
 		}
@@ -45,4 +45,10 @@ func TestGuard_DeniesEveryV1RouteExceptSignUpAndLogin(t *testing.T) {
 	if seen < 4 {
 		t.Fatalf("walked %d /v1 routes, want at least 4: the walk is not seeing the generated routes", seen)
 	}
+}
+
+// guardRefused reports whether the guard itself answered: a 401 with reason unauthorized. A public route may still
+// answer 401 for its own reasons, such as the token exchange's invalid_client.
+func guardRefused(rec *httptest.ResponseRecorder) bool {
+	return rec.Code == http.StatusUnauthorized && strings.Contains(rec.Body.String(), `"reason":"unauthorized"`)
 }

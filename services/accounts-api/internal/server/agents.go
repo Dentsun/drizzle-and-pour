@@ -90,7 +90,7 @@ func (s *Server) parseAgentSpec(req api.AgentRequest) (agentSpec, string) {
 	spec := agentSpec{
 		Name: req.Name, ExternalRef: req.ExternalRef, PerTxnLimitMinor: defaultPerTxnLimitMinor, DailyLimitMinor: defaultDailyLimitMinor,
 	}
-	if !validAgentName(spec.Name) {
+	if !validName(spec.Name) {
 		return spec, "name must be 1 to 100 characters with no control characters"
 	}
 	if !validIdempotencyKey(spec.ExternalRef) {
