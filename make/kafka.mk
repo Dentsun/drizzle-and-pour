@@ -12,8 +12,6 @@ connector:
 	curl -fsS --retry 10 --retry-connrefused --retry-delay 3 -X PUT -H 'Content-Type: application/json' \
 		--data @$(CONNECTOR_FILE) http://localhost:$(DRIZZLE_CONNECT_PORT)/connectors/$(CONNECTOR_NAME)/config
 
-# Every service that publishes events.
+# Every service that publishes events: the list is in register.sh, which the services stack's `connectors` job runs too.
 connectors:
-	$(MAKE) connector CONNECTOR_NAME=outbox-ledger CONNECTOR_FILE=deploy/compose/debezium/outbox.json
-	$(MAKE) connector CONNECTOR_NAME=outbox-accounts CONNECTOR_FILE=deploy/compose/debezium/outbox-accounts.json
-	$(MAKE) connector CONNECTOR_NAME=outbox-card-auth CONNECTOR_FILE=deploy/compose/debezium/outbox-card-auth.json
+	CONNECT_URL=http://localhost:$(DRIZZLE_CONNECT_PORT) bash deploy/compose/debezium/register.sh

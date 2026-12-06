@@ -1,0 +1,207 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+const maxReply = 1 << 20
+
+// apiError is a refusal from accounts-api ({"reason","message"}).
+type apiError struct {
+	status int
+	reason string
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("accounts-api: %s (HTTP %d)", e.reason, e.status)
+}
+
+func isStatus(err error, status int) bool {
+	var e *apiError
+	return errors.As(err, &e) && e.status == status
+}
+
+func reasonOf(err error) string {
+	var e *apiError
+	if errors.As(err, &e) {
+		return e.reason
+	}
+	return ""
+}
+
+// The JSON the pages read. They are local structs: an app never imports a service's generated code.
+type (
+	session struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	me struct {
+		AccountIDs []string `json:"account_ids"`
+	}
+	balance struct {
+		Posted    int64 `json:"posted_minor"`
+		Held      int64 `json:"held_minor"`
+		Available int64 `json:"available_minor"`
+	}
+	account struct {
+		ID       string `json:"id"`
+		Currency string `json:"currency"`
+		balance
+	}
+	agent struct {
+		ID      string   `json:"id"`
+		Name    string   `json:"name"`
+		Status  string   `json:"status"`
+		Balance *balance `json:"balance"`
+	}
+	agentPage struct {
+		Agents     []agent `json:"agents"`
+		NextCursor string  `json:"next_cursor"`
+	}
+	hold struct {
+		LifecycleID string    `json:"lifecycle_id"`
+		Held        int64     `json:"held_minor"`
+		ExpiresAt   time.Time `json:"expires_at"`
+		CreatedAt   time.Time `json:"created_at"`
+	}
+	posting struct {
+		ID           string    `json:"id"`
+		Type         string    `json:"type"`
+		BusinessDate string    `json:"business_date"`
+		Amount       int64     `json:"amount_minor"`
+		CreatedAt    time.Time `json:"created_at"`
+	}
+	activity struct {
+		Holds        []hold    `json:"holds"`
+		Transactions []posting `json:"transactions"`
+	}
+)
+
+type credentials struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+// client is the dashboard's only dependency: accounts-api over REST.
+type client struct {
+	base string
+	http *http.Client
+}
+
+// call sends one JSON request and decodes a 2xx reply into out. An error never repeats the request body, which holds a
+// password on sign-up and log-in.
+func (c *client) call(ctx context.Context, method, path, bearer, idemKey string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body) //nolint:gosec // G704: base is the operator-set accounts-api URL and ids in path are escaped
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if idemKey != "" {
+		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	resp, err := c.http.Do(req) //nolint:gosec // G704: see above
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, req.URL.Path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		var refusal struct{ Reason string }
+		_ = json.Unmarshal(raw, &refusal)
+		return &apiError{status: resp.StatusCode, reason: refusal.Reason}
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("%s %s: the reply is not the expected JSON", method, req.URL.Path)
+	}
+	return nil
+}
+
+func (c *client) signUp(ctx context.Context, cr credentials, idemKey string) error {
+	return c.call(ctx, http.MethodPost, "/v1/customers", "", idemKey, cr, nil)
+}
+
+func (c *client) logIn(ctx context.Context, cr credentials) (session, error) {
+	var s session
+	err := c.call(ctx, http.MethodPost, "/v1/sessions", "", "", cr, &s)
+	return s, err
+}
+
+// accountID is the customer's account. A customer has one USD account in v1.
+func (c *client) accountID(ctx context.Context, bearer string) (string, error) {
+	var m me
+	if err := c.call(ctx, http.MethodGet, "/v1/me", bearer, "", nil, &m); err != nil {
+		return "", err
+	}
+	if len(m.AccountIDs) == 0 {
+		return "", errors.New("accounts-api: the customer has no account")
+	}
+	return m.AccountIDs[0], nil
+}
+
+func (c *client) account(ctx context.Context, bearer, id string) (account, error) {
+	var a account
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id), bearer, "", nil, &a)
+	return a, err
+}
+
+// maxAgentPages bounds one page view; more agents than this many pages hold are cut off and the page says so.
+// shortcut: no paging in the UI and one ledger read per agent behind each call, so a customer with hundreds of agents
+// shows the newest ones only. Add paging when the agents page is built for real.
+const (
+	agentPageSize = 50
+	maxAgentPages = 4
+)
+
+// agents lists the account's agents, newest first, following next_cursor up to maxAgentPages pages. more is true when
+// it stopped with pages left.
+func (c *client) agents(ctx context.Context, bearer, accountID string) (all []agent, more bool, err error) {
+	cursor := ""
+	for range maxAgentPages {
+		q := url.Values{"limit": {fmt.Sprint(agentPageSize)}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		var p agentPage
+		if err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/agents?"+q.Encode(), bearer, "", nil, &p); err != nil {
+			return nil, false, err
+		}
+		all = append(all, p.Agents...)
+		if p.NextCursor == "" {
+			return all, false, nil
+		}
+		cursor = p.NextCursor
+	}
+	return all, true, nil
+}
+
+// activity is the first page of holds and postings. shortcut: no cursor paging, so older postings are not shown.
+func (c *client) activity(ctx context.Context, bearer, accountID string) (activity, error) {
+	var a activity
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/transactions?limit=50", bearer, "", nil, &a)
+	return a, err
+}

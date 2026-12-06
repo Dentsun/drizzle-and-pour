@@ -1,7 +1,7 @@
 .git
 bin
 .claude
-.env*
+**/.env*
 CLAUDE.md
 ROADMAP.md
 lefthook.yml

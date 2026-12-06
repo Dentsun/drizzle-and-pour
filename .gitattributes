@@ -6,3 +6,4 @@
 gen/** linguist-generated=true
 *.gen.go linguist-generated=true
 **/internal/db/*.go linguist-generated=true
+**/internal/web/*_templ.go linguist-generated=true

@@ -48,6 +48,14 @@ type Options struct {
 	AcquirerID string
 	// ReplyTimeout is how long a 0100 waits for its 0110.
 	ReplyTimeout time.Duration
+	// RetryPause is how long a reversal waits before it is sent again after the connection to the issuer closed, so a
+	// restarted issuer can be reached. Zero means one second.
+	RetryPause time.Duration
+	// Interchange is the starting value of the interchange switch, "off" (the default) or "flat".
+	Interchange string
+	// ChainID, SettlementAddress: where the settlement advice says to pay. The asset is USDC.
+	ChainID           int64
+	SettlementAddress string
 }
 
 // Faults are switches a test or a demo flips. They are process state: a restart clears them.
@@ -55,6 +63,10 @@ type Faults struct {
 	// LoseReplies makes every 0100 behave as if its 0110 never arrived: the network counts a timeout and sends a
 	// timeout reversal. The 0100 is still sent.
 	LoseReplies bool `json:"lose_replies"`
+	// BadControlTotal serves each clearing file with its trailer totals changed (the hash still matches the lines).
+	BadControlTotal bool `json:"bad_control_total"`
+	// BadChecksum serves each clearing file with a wrong sha256 in its trailer.
+	BadChecksum bool `json:"bad_checksum"`
 }
 
 // Sim is the simulator. It is safe for concurrent use.
@@ -64,7 +76,8 @@ type Sim struct {
 	clock  clock.Clock
 	issuer Issuer
 	opts   Options
-	lose   atomic.Bool
+	faults atomic.Pointer[Faults]
+	flat   atomic.Bool
 }
 
 // New builds a Sim over pool (the network_sim_app role) and an issuer.
@@ -72,14 +85,27 @@ func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim
 	if opts.AcquirerID == "" || opts.ReplyTimeout <= 0 {
 		return nil, errors.New("sim: AcquirerID and ReplyTimeout are required")
 	}
-	return &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}, nil
+	if opts.RetryPause <= 0 {
+		opts.RetryPause = time.Second
+	}
+	s := &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}
+	s.faults.Store(&Faults{})
+	if opts.Interchange == "" {
+		opts.Interchange = "off"
+	}
+	if err := s.SetInterchange(opts.Interchange); err != nil {
+		return nil, fmt.Errorf("sim: Interchange: %w", err)
+	}
+	return s, nil
 }
 
 // Faults returns the current switches.
-func (s *Sim) Faults() Faults { return Faults{LoseReplies: s.lose.Load()} }
+func (s *Sim) Faults() Faults { return *s.faults.Load() }
 
 // SetFaults replaces the switches.
-func (s *Sim) SetFaults(f Faults) { s.lose.Store(f.LoseReplies) }
+func (s *Sim) SetFaults(f Faults) { s.faults.Store(&f) }
+
+func (s *Sim) losing() bool { return s.faults.Load().LoseReplies }
 
 // AuthRequest asks for one authorization on a fresh lifecycle.
 type AuthRequest struct {
@@ -162,7 +188,7 @@ func (s *Sim) authorize(ctx context.Context, in AuthRequest, lose bool) (Outcome
 	if err != nil {
 		return Outcome{}, err
 	}
-	return s.deliver(ctx, a, m, lose || s.lose.Load())
+	return s.deliver(ctx, a, m, lose || s.losing())
 }
 
 func (s *Sim) newAuthorization(ctx context.Context, in AuthRequest) (db.Authorization, db.Merchant, error) {
@@ -187,11 +213,15 @@ func (s *Sim) insertAuthorization(ctx context.Context, q *db.Queries, in AuthReq
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
+	date, err := s.openDate(ctx, q)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
 	now := s.clock.Now()
 	p := db.InsertAuthorizationParams{
 		LifecycleID: fmt.Sprintf("%015d", lifecycle), Pan: in.PAN, Expiry: in.Expiry, MerchantID: m.MerchantID,
 		AmountMinor: in.AmountMinor, Currency: currency, AuthType: authType, AcquirerID: s.opts.AcquirerID,
-		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), Now: now,
+		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), BusinessDate: date, Now: now,
 	}
 	// The row is stored before the send, so a crash after it leaves a record of what may be in flight.
 	if err := q.InsertAuthorization(ctx, p); err != nil {
@@ -301,13 +331,20 @@ func (s *Sim) reverse(ctx context.Context, a db.Authorization, m db.Merchant, ne
 	out := Outcome{LifecycleID: a.LifecycleID, STAN: r.Stan}
 	timeout := max(s.opts.ReplyTimeout, minReversalTimeout)
 	var reply *moov.Message
-	for range reversalAttempts {
-		// Sequential retries of one message: the client keeps one waiter per message identity.
-		if reply, err = s.send(ctx, req, timeout); !errors.Is(err, iso8583.ErrTimeout) {
+	for attempt := range reversalAttempts {
+		if attempt > 0 && errors.Is(err, iso8583.ErrClosed) {
+			select {
+			case <-time.After(s.opts.RetryPause):
+			case <-ctx.Done():
+			}
+		}
+		// Sequential retries of one message: the client keeps one waiter per message identity. A closed connection is
+		// retried like a timeout: the 0400 is idempotent at the issuer, and the redialled connection carries it.
+		if reply, err = s.send(ctx, req, timeout); !errors.Is(err, iso8583.ErrTimeout) && !errors.Is(err, iso8583.ErrClosed) {
 			break
 		}
 	}
-	if errors.Is(err, iso8583.ErrTimeout) {
+	if errors.Is(err, iso8583.ErrTimeout) || errors.Is(err, iso8583.ErrClosed) {
 		out.TimedOut = true
 		slog.Warn("reversal unanswered", "lifecycle_id", a.LifecycleID, "stan", r.Stan, "attempts", reversalAttempts)
 		return out, s.q.LeaveReversalUnanswered(ctx, db.LeaveReversalUnansweredParams{Now: s.clock.Now(), LifecycleID: r.LifecycleID, Stan: r.Stan})

@@ -47,3 +47,10 @@ func (f *Fake) Advance(d time.Duration) {
 	defer f.mu.Unlock()
 	f.now = f.now.Add(d)
 }
+
+// EndOfDate is the last microsecond of t's UTC date. card-auth sets a hold's expiry from it and pour passes it as the
+// day's cut-off, so both must use this one instant; microseconds are what Postgres stores.
+func EndOfDate(t time.Time) time.Time {
+	y, m, d := t.UTC().Date()
+	return time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC).Add(-time.Microsecond)
+}

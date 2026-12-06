@@ -24,6 +24,43 @@ type Authorization struct {
 	ApprovalCode  *string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+	BusinessDate  time.Time
+}
+
+type BusinessDate struct {
+	ID       bool
+	OpenDate time.Time
+	NextSeq  int32
+}
+
+type ClearingFile struct {
+	BusinessDate     time.Time
+	Source           string
+	Bytes            []byte
+	Sha256           string
+	RecordCount      int32
+	PurchasesMinor   int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+	NetMinor         int64
+	CreatedAt        time.Time
+}
+
+type ClearingRecord struct {
+	ID           int64
+	BusinessDate time.Time
+	Seq          int32
+	Source       string
+	LifecycleID  string
+	Kind         string
+	Pan          string
+	AmountMinor  int64
+	Currency     string
+	Final        bool
+	Mcc          string
+	Merchant     string
+	ApprovalCode *string
+	CreatedAt    time.Time
 }
 
 type IdempotencyReply struct {

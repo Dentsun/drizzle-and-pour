@@ -1,0 +1,508 @@
+package web_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/web"
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+)
+
+const (
+	testEmail    = "ada@example.com"
+	testPassword = "correct horse battery"
+	accountID    = "11111111-1111-1111-1111-111111111111"
+	cookieName   = "drizzle_session"
+)
+
+// fakeAccounts is an accounts-api stand-in. It checks the bearer, counts the customers it creates by Idempotency-Key and
+// serves whatever pages the test sets.
+type fakeAccounts struct {
+	mu       sync.Mutex
+	bearer   string // the one token it accepts
+	expired  bool   // answers every authenticated call 401
+	logInErr bool   // answers log-in 503
+	created  int    // customers created
+	keys     map[string]bool
+	calls    []string
+	account  string // JSON of GET /v1/accounts/{id}
+	agents   map[string]string
+	activity string
+}
+
+func newFake() *fakeAccounts {
+	return &fakeAccounts{ //nolint:gosec // G101: a made-up token for the fake
+		bearer:   "jwt-for-ada",
+		keys:     map[string]bool{},
+		account:  `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
+		agents:   map[string]string{"": `{"agents":[]}`},
+		activity: `{"holds":[],"transactions":[]}`,
+	}
+}
+
+func (f *fakeAccounts) record(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, r.Method+" "+r.URL.RequestURI())
+}
+
+func (f *fakeAccounts) authed(w http.ResponseWriter, r *http.Request) bool {
+	f.record(r)
+	f.mu.Lock()
+	ok := !f.expired && r.Header.Get("Authorization") == "Bearer "+f.bearer
+	f.mu.Unlock()
+	if !ok {
+		reply(w, 401, `{"reason":"unauthorized","message":"token expired"}`)
+	}
+	return ok
+}
+
+func reply(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+func (f *fakeAccounts) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
+		f.record(r)
+		key := r.Header.Get("Idempotency-Key")
+		var in struct{ Email, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if key == "" {
+			reply(w, 400, `{"reason":"invalid_request","message":"Idempotency-Key is required"}`)
+			return
+		}
+		if !f.keys[key] {
+			if in.Email == "taken@example.com" {
+				reply(w, 409, `{"reason":"email_taken","message":"taken"}`)
+				return
+			}
+			f.keys[key] = true
+			f.created++
+		}
+		reply(w, 201, `{"customer_id":"22222222-2222-2222-2222-222222222222","account_id":"`+accountID+`","email":"`+in.Email+`"}`)
+	})
+	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		f.record(r)
+		var in struct{ Email, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if f.logInErr {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
+		if in.Password != testPassword {
+			reply(w, 401, `{"reason":"invalid_credentials","message":"no"}`)
+			return
+		}
+		reply(w, 200, `{"access_token":"`+f.bearer+`","token_type":"Bearer","expires_in":900}`)
+	})
+	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			reply(w, 200, `{"customer_id":"22222222-2222-2222-2222-222222222222","account_ids":["`+accountID+`"]}`)
+		}
+	})
+	mux.HandleFunc("GET /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			reply(w, 200, f.account)
+		}
+	})
+	mux.HandleFunc("GET /v1/accounts/{id}/agents", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			reply(w, 200, f.agents[r.URL.Query().Get("cursor")])
+		}
+	})
+	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			reply(w, 200, f.activity)
+		}
+	})
+	return mux
+}
+
+type rig struct {
+	t    *testing.T
+	fake *fakeAccounts
+	web  http.Handler
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	f := newFake()
+	api := httptest.NewServer(f.handler())
+	t.Cleanup(api.Close)
+	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &rig{t: t, fake: f, web: h}
+}
+
+func (g *rig) do(method, path string, form url.Values, bearer string, hdr ...string) *httptest.ResponseRecorder {
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if bearer != "" {
+		req.AddCookie(sessionFor(bearer))
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	g.web.ServeHTTP(rec, req)
+	return rec
+}
+
+func (g *rig) get(path string) *httptest.ResponseRecorder {
+	return g.do("GET", path, nil, g.fake.bearer)
+}
+
+func sessionFor(value string) *http.Cookie {
+	return &http.Cookie{Name: cookieName, Value: value} //nolint:gosec // G124: a request cookie, attributes are the server's to set
+}
+
+func sessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cookieName {
+			return c
+		}
+	}
+	return nil
+}
+
+func mustContain(t *testing.T, body string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(body, w) {
+			t.Errorf("page does not contain %q:\n%s", w, body)
+		}
+	}
+}
+
+func TestSignup_CreatesTheCustomerLogsInAndGoesToTheAccount(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/signup", url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {"form-1"}}, "")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/account" {
+		t.Fatalf("got %d to %q, want 303 to /account", rec.Code, rec.Header().Get("Location"))
+	}
+	c := sessionCookie(rec)
+	if c == nil || c.Value != g.fake.bearer || !c.HttpOnly || c.MaxAge != 900 || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("session cookie = %+v, want the token, HttpOnly, SameSite=Lax, 900 s", c)
+	}
+	if g.fake.created != 1 {
+		t.Fatalf("created %d customers, want 1", g.fake.created)
+	}
+}
+
+func TestSignup_EmailTaken_ShowsTheFormAgain(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/signup", url.Values{"email": {"taken@example.com"}, "password": {testPassword}, "idem": {"form-2"}}, "")
+	if rec.Code != http.StatusOK || sessionCookie(rec) != nil {
+		t.Fatalf("got %d with cookie %v, want the form and no session", rec.Code, sessionCookie(rec))
+	}
+	mustContain(t, rec.Body.String(), "already registered", `value="taken@example.com"`)
+}
+
+func TestSignup_Duplicate(t *testing.T) {
+	g := newRig(t)
+	idempotencytest.Duplicate(t, func() (string, error) { return g.submitSignup("one-form") })
+	if g.fake.created != 1 {
+		t.Fatalf("created %d customers for one form submitted twice, want 1", g.fake.created)
+	}
+}
+
+func TestSignup_Concurrent(t *testing.T) {
+	g := newRig(t)
+	idempotencytest.Concurrent(t, 8, func() (string, error) { return g.submitSignup("one-form") })
+	if g.fake.created != 1 {
+		t.Fatalf("created %d customers for one form submitted 8 times at once, want 1", g.fake.created)
+	}
+}
+
+// submitSignup posts the sign-up form with the hidden key the page carried and names the outcome.
+func (g *rig) submitSignup(idem string) (string, error) {
+	rec := g.do("POST", "/signup", url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {idem}}, "")
+	c := sessionCookie(rec)
+	if rec.Code != http.StatusSeeOther || c == nil {
+		return "", fmt.Errorf("got %d and cookie %v", rec.Code, c)
+	}
+	return rec.Header().Get("Location") + " " + c.Value, nil
+}
+
+func TestSignupForm_CarriesAFreshKeyEachTime(t *testing.T) {
+	g := newRig(t)
+	key := func() string {
+		body := g.do("GET", "/signup", nil, "").Body.String()
+		_, rest, ok := strings.Cut(body, `name="idem" value="`)
+		if !ok {
+			t.Fatalf("no hidden idem field:\n%s", body)
+		}
+		return rest[:strings.Index(rest, `"`)]
+	}
+	a, b := key(), key()
+	if a == "" || a == b {
+		t.Fatalf("keys %q and %q, want two different non-empty keys", a, b)
+	}
+}
+
+func TestLogin_WrongPassword_ShowsTheFormWithoutASession(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/login", url.Values{"email": {testEmail}, "password": {"wrong"}}, "")
+	if rec.Code != http.StatusOK || sessionCookie(rec) != nil {
+		t.Fatalf("got %d with cookie %v, want the form and no session", rec.Code, sessionCookie(rec))
+	}
+	mustContain(t, rec.Body.String(), "email or password is wrong")
+	if strings.Contains(rec.Body.String(), `value="wrong"`) {
+		t.Error("the form must not echo the password")
+	}
+}
+
+func TestLogin_SetsTheSessionAndGoesToTheAccount(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/login", url.Values{"email": {testEmail}, "password": {testPassword}}, "")
+	c := sessionCookie(rec)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/account" || c == nil || c.Value != g.fake.bearer {
+		t.Fatalf("got %d to %q cookie %v", rec.Code, rec.Header().Get("Location"), c)
+	}
+}
+
+func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
+	g := newRig(t)
+	g.fake.agents[""] = `{"agents":[
+		{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}},
+		{"id":"a2","name":"Booker","status":"frozen","balance":{"posted_minor":900,"held_minor":701,"available_minor":199}}]}`
+	rec := g.get("/account")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d", rec.Code)
+	}
+	// posted 123.45, held 25.00, available 98.45, held by the two agents 3.00 + 7.01
+	mustContain(t, rec.Body.String(), "123.45 USD", "25.00 USD", "98.45 USD", "10.01 USD", `hx-get="/account"`, `hx-trigger="every 2s"`)
+}
+
+func TestAccount_AgentListCutOff_SaysTheTotalIsShort(t *testing.T) {
+	g := newRig(t)
+	g.fake.agents[""] = `{"agents":[],"next_cursor":"p2"}`
+	g.fake.agents["p2"] = `{"agents":[],"next_cursor":"p3"}`
+	g.fake.agents["p3"] = `{"agents":[],"next_cursor":"p4"}`
+	g.fake.agents["p4"] = `{"agents":[],"next_cursor":"p5"}`
+	mustContain(t, g.get("/account").Body.String(), "Held by agents covers the newest agents only")
+}
+
+func TestAccount_NoAgents_ShowsZeroHeldByAgents(t *testing.T) {
+	g := newRig(t)
+	mustContain(t, g.get("/account").Body.String(), "Held by agents", "0.00 USD")
+}
+
+func TestAgents_RendersEachSubAccountAcrossPages(t *testing.T) {
+	g := newRig(t)
+	g.fake.agents[""] = `{"agents":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
+	g.fake.agents["page2"] = `{"agents":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
+	body := g.get("/agents").Body.String()
+	mustContain(t, body, "Shopper", "active", "50.00 USD", "47.00 USD", "Booker &lt;b&gt;", "closing", "-0.05 USD")
+	if strings.Contains(body, "<b>") {
+		t.Error("an agent name must be escaped")
+	}
+}
+
+func TestTransactions_ListsHoldsAndPostingsNewestFirst(t *testing.T) {
+	g := newRig(t)
+	g.fake.activity = `{"holds":[
+		{"id":"h1","lifecycle_id":"LIFE-OLD","held_minor":450,"expires_at":"2026-12-12T23:59:59Z","created_at":"2026-12-05T10:00:00Z"},
+		{"id":"h2","lifecycle_id":"LIFE-NEW","held_minor":777,"expires_at":"2026-12-13T23:59:59Z","created_at":"2026-12-06T10:00:00Z"}],
+		"transactions":[
+		{"id":"t1","type":"adjustment","business_date":"2026-12-05","amount_minor":10000,"created_at":"2026-12-05T09:00:00Z"},
+		{"id":"t2","type":"capture","business_date":"2026-12-06","amount_minor":-450,"created_at":"2026-12-06T09:00:00Z"}]}`
+	body := g.get("/transactions").Body.String()
+	mustContain(t, body, "LIFE-OLD", "LIFE-NEW", "4.50 USD", "7.77 USD", "100.00 USD", "-4.50 USD", "adjustment", "capture", `hx-get="/transactions"`)
+	before(t, body, "LIFE-NEW", "LIFE-OLD")
+	before(t, body, "capture", "adjustment")
+}
+
+func before(t *testing.T, body, first, second string) {
+	t.Helper()
+	if i, j := strings.Index(body, first), strings.Index(body, second); i < 0 || j < 0 || i > j {
+		t.Errorf("%q should come before %q (at %d and %d)", first, second, i, j)
+	}
+}
+
+func TestPage_PollingRequest_GetsTheFragmentOnly(t *testing.T) {
+	g := newRig(t)
+	full := g.get("/account").Body.String()
+	frag := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true")
+	if !strings.Contains(full, "<html") || strings.Contains(frag.Body.String(), "<html") {
+		t.Fatalf("full page has <html>: %v, fragment has it: %v", strings.Contains(full, "<html"), strings.Contains(frag.Body.String(), "<html"))
+	}
+	mustContain(t, frag.Body.String(), "123.45 USD", `hx-trigger="every 2s"`)
+	if frag.Header().Get("Vary") != "HX-Request" {
+		t.Errorf("Vary = %q, want HX-Request", frag.Header().Get("Vary"))
+	}
+}
+
+func TestPages_NoSession_RedirectToLogin(t *testing.T) {
+	g := newRig(t)
+	for _, p := range []string{"/account", "/agents", "/transactions"} {
+		rec := g.do("GET", p, nil, "")
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+			t.Errorf("GET %s without a session = %d to %q, want 303 to /login", p, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if len(g.fake.calls) != 0 {
+		t.Errorf("accounts-api was called without a session: %v", g.fake.calls)
+	}
+}
+
+func TestPages_NoSession_DoNotTouchTheCookie(t *testing.T) {
+	g := newRig(t)
+	if c := sessionCookie(g.do("GET", "/account", nil, "")); c != nil {
+		t.Fatalf("got a Set-Cookie %+v for a request that carried no cookie, want none", c)
+	}
+}
+
+func TestPages_ExpiredSession_RedirectToLoginAndClearTheCookie(t *testing.T) {
+	g := newRig(t)
+	g.fake.expired = true
+	for _, p := range []string{"/account", "/agents", "/transactions"} {
+		rec := g.get(p)
+		c := sessionCookie(rec)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || c == nil || c.MaxAge >= 0 {
+			t.Errorf("GET %s with an expired session = %d to %q, cookie %v; want 303 to /login and a cleared cookie", p, rec.Code, rec.Header().Get("Location"), c)
+		}
+	}
+}
+
+func TestPages_ExpiredSession_PollingRequestIsToldToRedirect(t *testing.T) {
+	g := newRig(t)
+	g.fake.expired = true
+	rec := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true")
+	c := sessionCookie(rec)
+	if rec.Header().Get("HX-Redirect") != "/login" || rec.Code == http.StatusSeeOther || c == nil || c.MaxAge >= 0 {
+		t.Fatalf("got %d, HX-Redirect %q, cookie %v; want HX-Redirect /login, no 303 and a cleared cookie", rec.Code, rec.Header().Get("HX-Redirect"), c)
+	}
+}
+
+func TestPages_AccountsAPIDown_ShowsANoticeAndKeepsPolling(t *testing.T) {
+	f := newFake()
+	api := httptest.NewServer(f.handler())
+	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.Close()
+	req := httptest.NewRequest("GET", "/account", nil)
+	req.AddCookie(sessionFor(f.bearer))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want the page with a notice", rec.Code)
+	}
+	mustContain(t, rec.Body.String(), "accounts-api is not reachable", `hx-trigger="every 2s"`)
+}
+
+func TestPages_UnexpectedReply_ShowsAGenericNotice(t *testing.T) {
+	g := newRig(t)
+	g.fake.account = `not json`
+	body := g.get("/account").Body.String()
+	mustContain(t, body, "could not be loaded", `hx-trigger="every 2s"`)
+	if strings.Contains(body, "not reachable") {
+		t.Error("a bad reply must not be reported as an unreachable accounts-api")
+	}
+}
+
+func TestSignup_LogInFails_ShowsTheLogInFormWithANote(t *testing.T) {
+	g := newRig(t)
+	g.fake.logInErr = true
+	rec := g.do("POST", "/signup", url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {"form-3"}}, "")
+	if rec.Code != http.StatusOK || sessionCookie(rec) != nil {
+		t.Fatalf("got %d with cookie %v, want the log-in form and no session", rec.Code, sessionCookie(rec))
+	}
+	mustContain(t, rec.Body.String(), "account was created", `value="`+testEmail+`"`)
+	if g.fake.created != 1 {
+		t.Fatalf("created %d customers, want 1", g.fake.created)
+	}
+}
+
+func TestPages_NeverShowTheToken(t *testing.T) {
+	g := newRig(t)
+	for _, p := range []string{"/account", "/agents", "/transactions"} {
+		if strings.Contains(g.get(p).Body.String(), g.fake.bearer) {
+			t.Errorf("%s shows the session token", p)
+		}
+	}
+}
+
+func TestPages_SendSecurityHeaders(t *testing.T) {
+	g := newRig(t)
+	h := g.get("/account").Header()
+	if h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") || h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("headers = %v", h)
+	}
+}
+
+func TestPost_FromAnotherSite_IsRefused(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/login", url.Values{"email": {testEmail}, "password": {testPassword}}, "", "Sec-Fetch-Site", "cross-site")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("got %d, want 403", rec.Code)
+	}
+}
+
+func TestLogout_ClearsTheSession(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("POST", "/logout", url.Values{}, g.fake.bearer)
+	c := sessionCookie(rec)
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || c == nil || c.MaxAge >= 0 {
+		t.Fatalf("got %d to %q cookie %v", rec.Code, rec.Header().Get("Location"), c)
+	}
+}
+
+func TestStatic_ServesHTMXFromTheBinary(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("GET", "/static/htmx.min.js", nil, "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "htmx") {
+		t.Fatalf("got %d, %d bytes", rec.Code, rec.Body.Len())
+	}
+}
+
+func TestHealthz_NeedsNoSession(t *testing.T) {
+	g := newRig(t)
+	if rec := g.do("GET", "/healthz", nil, ""); rec.Code != http.StatusOK {
+		t.Fatalf("got %d", rec.Code)
+	}
+}
+
+func TestFormatMoney(t *testing.T) {
+	for _, c := range []struct {
+		minor int64
+		want  string
+	}{
+		{0, "0.00 USD"}, {5, "0.05 USD"}, {-5, "-0.05 USD"}, {100, "1.00 USD"}, {-12345, "-123.45 USD"},
+		{9223372036854775807, "92233720368547758.07 USD"}, {-9223372036854775808, "-92233720368547758.08 USD"},
+	} {
+		if got := web.FormatMoney(c.minor, "USD"); got != c.want {
+			t.Errorf("FormatMoney(%d) = %q, want %q", c.minor, got, c.want)
+		}
+	}
+}
+
+func TestNew_RejectsABadAccountsURL(t *testing.T) {
+	for _, u := range []string{"", "localhost:8090", "ftp://x"} {
+		if _, err := web.New(web.Deps{AccountsURL: u}); err == nil {
+			t.Errorf("New accepted %q", u)
+		}
+	}
+}

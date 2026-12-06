@@ -13,6 +13,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0053 Agents load only their task brief
 - 0054 AGENTS.md is the shared rules file; CLAUDE.md imports it
 - 0055 Pull requests into dev are allowed when Denton asks; main stays gated
+- 0068 Agent loop speed: Docker once per stream, no minor-only fix cycles, no per-task briefs
 
 ## Libraries and tools
 
@@ -77,6 +78,21 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0050 network-sim serves the acquirer API: merchant keys, token spend, and which failures are stored
 - 0051 accounts-api: API clients, client tokens and the rest of the agent surface
 - 0052 One Postgres test harness in `platform/pgtest`, and no copied helpers
+
+## Sprint 2 decisions
+
+- 0056 Operator funding through `drizzlectl` (amends 0032)
+- 0057 Service images and the `services` Compose stack
+- 0058 Bare-bones dashboard with `templ` and htmx
+- 0059 Business date, simulated time and the interchange switch
+- 0060 `pour` and `DailyClose` on Temporal from M3
+- 0061 Clearing exceptions are a record field and an event
+- 0062 `network-sim` redials card-auth and never resends what it cannot prove was lost
+- 0063 `network-sim` clearing: records, the daily file, the close request and hold expiry from the business date
+- 0064 `pour` day close: file intake, validation and batch states
+- 0065 `pour` posts each clearing record once
+- 0066 `pour` expires holds and computes the day's net
+- 0067 Clearing scenarios end to end
 
 ## Adding one
 

@@ -14,7 +14,7 @@ Decided by Denton, 2026-12-04. All the agent hooks the Allowance and shop3 proje
 
 The rest of the agent work (API clients, the closing job, the minimal dashboard) follows right after M2. Amended by ADR 0043: the closing job is built in M2 with the agent path.
 
-**Test funding.** M2 tests put money on an account through a test-only helper under `test/` that calls the ledger's `adjustment` posting. No funding endpoint exists in any service until `treasury` (M4) and `bank-sim` (M6) provide the real paths.
+**Test funding.** M2 tests put money on an account through a test-only helper under `test/` that calls the ledger's `adjustment` posting. No funding endpoint exists in any service until `treasury` (M4) and `bank-sim` (M6) provide the real paths. Amended by ADR 0056: operator funding through `drizzlectl`.
 
 ## Considered Options
 

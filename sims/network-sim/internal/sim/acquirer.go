@@ -168,7 +168,7 @@ func (s *Sim) AuthorizeToken(ctx context.Context, in TokenAuthRequest) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
-	return s.deliver(ctx, a, m, s.lose.Load())
+	return s.deliver(ctx, a, m, s.losing())
 }
 
 func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Authorization, db.Merchant, error) {
@@ -238,6 +238,12 @@ func (s *Sim) ReverseForMerchant(ctx context.Context, merchant, lifecycleID stri
 	m, err := s.merchant(ctx, merchant)
 	if err != nil {
 		return Outcome{}, err
+	}
+	// shortcut: not under the business-date lock queue() takes, so a racing capture can land in the file after this 0400; only the simulator can race, add the lock if a test needs it.
+	if t, err := s.q.LifecycleTotals(ctx, lifecycleID); err != nil {
+		return Outcome{}, err
+	} else if t.CapturedMinor > 0 {
+		return Outcome{}, fmt.Errorf("%w: the authorization has been captured, refund it instead", ErrInvalidState)
 	}
 	return s.reverse(ctx, a, m, nil, "merchant")
 }

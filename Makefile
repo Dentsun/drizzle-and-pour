@@ -10,16 +10,25 @@ GOLANGCI_LINT_VERSION      := 2.15.0
 PROTOC_GEN_GO_VERSION      := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 OAPI_CODEGEN_VERSION       := v2.9.0
+# Newest templ that still declares go 1.25 (ADR 0058). Keep it equal to the github.com/a-h/templ line in go.mod.
+TEMPL_VERSION              := v0.3.1020
+# Compose passes it to the migrate image (compose.services.yml).
+export GOOSE_VERSION
 
 BIN := $(CURDIR)/bin
 export PATH := $(BIN):$(PATH)
 
 # Every step adds its own compose.<stack>.yml, so no step edits a shared file.
-# STACKS limits up and down to some of them: make up STACKS="postgres temporal obs".
+# STACKS limits up and down to some of them: make up STACKS="postgres temporal obs". The services stack is opt-in: an
+# unset STACKS leaves it out (ADR 0057), so name it: make up STACKS="postgres kafka temporal obs services".
+SERVICES_FILE := deploy/compose/compose.services.yml
 STACKS ?=
-COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compose.,$(addsuffix .yml,$(STACKS))),$(wildcard deploy/compose/compose.*.yml)))
+COMPOSE_FILES := $(addprefix -f ,$(if $(STACKS),$(addprefix deploy/compose/compose.,$(addsuffix .yml,$(STACKS))),$(filter-out $(SERVICES_FILE),$(wildcard deploy/compose/compose.*.yml))))
 
 RACE ?=
+
+# Per test binary. Go's default is 10m, the same as the agent shell's cap, so a hang was cut off before Go could print where it hung (ADR 0068).
+TEST_TIMEOUT ?= 5m
 
 .PHONY: help tools lint test
 
@@ -34,6 +43,7 @@ tools:
 	GOBIN="$(BIN)" go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 	GOBIN="$(BIN)" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 	GOBIN="$(BIN)" go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION)
+	GOBIN="$(BIN)" GOTOOLCHAIN=auto go install github.com/a-h/templ/cmd/templ@$(TEMPL_VERSION)
 	bash scripts/install-golangci-lint.sh $(GOLANGCI_LINT_VERSION) "$(BIN)"
 
 lint:
@@ -43,6 +53,6 @@ lint:
 
 # -race needs cgo, so it is off by default and on in CI: RACE=1 make test
 test:
-	go test $(if $(filter 1,$(RACE)),-race) ./...
+	go test -timeout $(TEST_TIMEOUT) $(if $(filter 1,$(RACE)),-race) ./...
 
 -include make/*.mk

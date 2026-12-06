@@ -276,7 +276,7 @@ func TestAuthorizations_ConnectionClosedAfterSend_IsATimeoutAndIsStored(t *testi
 	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC))
 	pool := db.AppPool(4)
 	broken := &brokenIssuer{}
-	s, err := sim.New(pool, clk, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second})
+	s, err := sim.New(pool, clk, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second, RetryPause: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,6 +287,32 @@ func TestAuthorizations_ConnectionClosedAfterSend_IsATimeoutAndIsStored(t *testi
 	}
 	sent := broken.sends.Load()
 	if again, got := e.do(http.MethodPost, "/v1/authorizations", "k1", tap); again != http.StatusOK || got != body || broken.sends.Load() != sent {
+		t.Errorf("retry: status %d, %d sends after %d, want the stored reply and no new message", again, broken.sends.Load(), sent)
+	}
+}
+
+// A reversal that meets a closed connection is an unanswered reversal like any other: stored as timed_out, so a repeat
+// under the same key replays it and sends nothing (ADR 0062).
+func TestReversals_ConnectionClosed_IsATimeoutAndIsStored(t *testing.T) {
+	e := newEnv(t)
+	_, body := e.do(http.MethodPost, "/v1/authorizations", "auth", tap)
+	var o sim.Outcome
+	if err := json.Unmarshal([]byte(body), &o); err != nil {
+		t.Fatal(err)
+	}
+	broken := &brokenIssuer{}
+	s, err := sim.New(e.db.AppPool(4), e.clock, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second, RetryPause: time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv = New(s, e.db.AppPool(4), e.clock).Routes()
+	rev := `{"lifecycle_id":"` + o.LifecycleID + `"}`
+	status, got := e.do(http.MethodPost, "/v1/reversals", "rev", rev)
+	if status != http.StatusOK || !strings.Contains(got, `"timed_out":true`) {
+		t.Fatalf("status %d %s, want 200 with timed_out", status, got)
+	}
+	sent := broken.sends.Load()
+	if again, replay := e.do(http.MethodPost, "/v1/reversals", "rev", rev); again != http.StatusOK || replay != got || broken.sends.Load() != sent {
 		t.Errorf("retry: status %d, %d sends after %d, want the stored reply and no new message", again, broken.sends.Load(), sent)
 	}
 }

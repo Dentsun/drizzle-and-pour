@@ -1,6 +1,6 @@
 # Compose stacks
 
-One file per part, `compose.<part>.yml`; the Makefile joins every file it finds, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone. To start only some parts, name them: `make up STACKS="postgres temporal obs"` (and the same for `make down`). Unset, `STACKS` means every file, which is what CI runs.
+One file per part, `compose.<part>.yml`; the Makefile joins every file it finds except the opt-in `compose.services.yml`, so `make up` starts them together and `make down` removes them with their volumes. A part's file may refer to services of another (Temporal needs `postgres`), so run them through `make`, not alone. To start only some parts, name them: `make up STACKS="postgres temporal obs"` (and the same for `make down`). Unset `STACKS` is what CI runs: the services stack is opt-in, so CI builds no images and the service ports stay free for the host-process end-to-end tests.
 
 | File | Services | Host ports (env var, default) |
 | --- | --- | --- |
@@ -9,10 +9,22 @@ One file per part, `compose.<part>.yml`; the Makefile joins every file it finds,
 | `compose.obs.yml` | `otel-collector`, `prometheus`, `tempo`, `grafana` | `DRIZZLE_OTLP_GRPC_PORT` 4317, `DRIZZLE_OTLP_HTTP_PORT` 4318, `DRIZZLE_PROMETHEUS_PORT` 9090, `DRIZZLE_TEMPO_PORT` 3200, `DRIZZLE_GRAFANA_PORT` 3000 |
 | `compose.kafka.yml` | `kafka` (KRaft), `connect` (Debezium) | `DRIZZLE_KAFKA_PORT` 19092, `DRIZZLE_CONNECT_PORT` 19083 |
 | `compose.chain.yml` | `anvil` | `DRIZZLE_ANVIL_PORT` 8545 |
+| `compose.services.yml` (opt-in) | `ledger`, `policy`, `accounts-api`, `card-auth`, `network-sim`, `pour`, `dashboard`, one-shot `migrate` and `connectors` | `DRIZZLE_LEDGER_PORT` 9101, `DRIZZLE_LEDGER_METRICS_PORT` 9102, `DRIZZLE_POLICY_PORT` 9111, `DRIZZLE_ACCOUNTS_PORT` 8090, `DRIZZLE_NETWORK_SIM_PORT` 8091, `DRIZZLE_DASHBOARD_PORT` 8092, `DRIZZLE_POUR_PORT` 9121, `DRIZZLE_CARD_AUTH_PORT` 8583; `DRIZZLE_SERVICES_OTLP_ENDPOINT` (traces, default `http://otel-collector:4318`) |
 
 Ports bind to 127.0.0.1. Grafana is at `http://localhost:3000` (anonymous viewer, or `admin` / `admin`) with Prometheus and Tempo already connected; the Temporal UI is at `http://localhost:8080`. Neither the Temporal UI nor Grafana's anonymous viewer needs a login: both are for local use only, which is why every port is bound to 127.0.0.1. To run two stacks side by side, set a different `COMPOSE_PROJECT_NAME` and the port variables.
 
 Check the Temporal and observability stacks with `make up` then `go test -tags integration -v ./test/stack/`.
+
+## Services stack
+
+`make up STACKS="postgres kafka temporal obs services"` builds and starts the Drizzle services (ADR 0057). One Dockerfile, `deploy/docker/go-service.Dockerfile`, builds every service from a build argument; the images are distroless with no shell, so each carries `/probe`, a small binary Compose uses as its health check (a port that accepts a connection, or `/readyz` for accounts-api). Two one-shot jobs run first and the services wait for both: `migrate` (goose over every service's migrations, the same `scripts/migrate.sh` as `make migrate`) and `connectors` (registers the Debezium connectors from `debezium/register.sh`, which `make connectors` runs too). Join `obs` for traces (the services send them to `otel-collector`); without it `otel-collector` does not exist, the services still start and reach healthy, and their traces are dropped; `temporal` is required: `pour` runs its DailyClose worker against it and waits for `temporal` and `temporal-namespace`.
+
+- **Keys:** `DRIZZLE_PAN_HMAC_KEY` and `DRIZZLE_ACCOUNTS_JWT_KEY` have no default. The first `make up` that names `services` writes random ones to `deploy/compose/.env.services` (Git ignores it). Delete it to rotate them, after `make down`: cards issued under the old PAN key stop resolving.
+- **Ports:** every service publishes to `127.0.0.1` on its default port, so `drizzlectl` and other repositories' tests run from the host. Inside the network they bind `0.0.0.0` and reach each other as `ledger:9101`, `policy:9111`, `card-auth:8583`.
+- **Rebuild:** `make up` with `services` in `STACKS` passes `--build`, because Compose alone builds an image only when it is missing; otherwise a code or migration change would run against the old image. BuildKit caching keeps an unchanged rebuild fast.
+- **Down:** `make down STACKS="postgres kafka temporal obs services"`, naming everything that was started, removes the containers and volumes. It uses placeholder keys, so it writes no key file.
+- **End-to-end:** `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` starts that stack with a random shop key and the roomy card-auth budgets, then runs the scenarios against the containers; the test binary starts no service. Host-process mode (`make test-e2e`) needs the service ports free, so run `make down` with `services` first.
+- **No shell in the images:** debug with `docker compose logs <service>` and the published ports.
 
 ## Memory, measured
 
@@ -34,4 +46,16 @@ The hosted demo has to fit a 12 GB VM, so the full stack (every file above) was 
 
 What fits: the infrastructure uses about 2.2 GiB at most of its 6.25 GiB of limits. The eleven Go services, simulators and dashboard add 11 × 128 MiB of limits (1.4 GiB), so the limits total about 7.6 GiB against the 12 GB budget (the first estimate, about 8.5 GB, rounded each part up). The limits, not the usage, are what the budget has to cover. Closest to their own limits: Grafana at 83 percent idle, Connect at 75 percent and Prometheus at 74 percent after four hours; Kafka and Connect are JVMs whose heap grows towards its cap over hours, which is why they are the largest then. Prometheus, Tempo and Grafana share 512 MiB. The first split (Prometheus 128, Tempo 96, Grafana 288) left Prometheus at 101 MiB of 128 and Grafana at its limit.
 
-Grafana started one process for each of its 14 bundled datasources, about 25 MiB each, so it is run with only the Prometheus and Tempo datasources enabled (`GF_PLUGINS_DISABLE_PLUGINS`); that took it from about 270 MiB to about 195–225 MiB. Prometheus, Tempo and Grafana have a `GOMEMLIMIT` at about 70 percent of their limit. Prometheus and Tempo grow with retention and traffic, so these numbers are a floor for a demo load, not for the 100 TPS run; the Go services are measured when they exist, and the load test measures again.
+Grafana started one process for each of its 14 bundled datasources, about 25 MiB each, so it is run with only the Prometheus and Tempo datasources enabled (`GF_PLUGINS_DISABLE_PLUGINS`); that took it from about 270 MiB to about 195–225 MiB. Prometheus, Tempo and Grafana have a `GOMEMLIMIT` at about 70 percent of their limit. Prometheus and Tempo grow with retention and traffic, so these numbers are a floor for a demo load, not for the 100 TPS run; the load test measures again.
+
+Five of the six Go services were measured the same way on 2026-12-06, in the stack above (`obs` joined) with each limited to 128 MiB; pour, also limited to 128 MiB, is not measured yet. "Idle" is 40 seconds after a restart; "after use" is right after the 14 end-to-end scenarios (`DRIZZLE_E2E_EXTERNAL=1 make test-e2e`). None was killed for memory. `docker stats` reads the container's own memory, so the numbers are what each service holds, not the page cache. They are not in the table's total: no 4-hour run exists for them yet.
+
+| Container | Limit | Idle | After use |
+| --- | --- | --- | --- |
+| ledger | 128 MiB | 5 MiB | 8 MiB |
+| policy | 128 MiB | 5 MiB | 10 MiB |
+| accounts-api | 128 MiB | 23 MiB | 63 MiB |
+| card-auth | 128 MiB | 4 MiB | 11 MiB |
+| network-sim | 128 MiB | 3 MiB | 9 MiB |
+
+accounts-api is the one to watch: each password hash takes 19 MiB for a moment, and the service caps hashes in flight (`MaxConcurrentHashes`), so a burst of sign-ups stays under the limit. The services stay far under 128 MiB each, so the 11 × 128 MiB of limits above is an upper bound, not a forecast; the load test (`make load`) measures again.
