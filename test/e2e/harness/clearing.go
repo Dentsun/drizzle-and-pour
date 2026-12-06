@@ -16,9 +16,11 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 )
 
-// settleWithin bounds one day close: pour retries a file network-sim has not cut without limit.
 const (
-	settleWithin    = 3 * time.Minute
+	// settleWithin bounds one day close: pour retries a file network-sim has not cut without limit. It is longer than
+	// drizzlectl's own bound because a test stack can be slow under load.
+	settleWithin = 3 * time.Minute
+	// retryBlockedFor is how long ReSettle asks again while a blocked batch may still belong to the failed run.
 	retryBlockedFor = 10 * time.Second
 )
 

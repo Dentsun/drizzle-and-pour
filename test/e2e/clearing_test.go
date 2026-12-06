@@ -58,7 +58,8 @@ func wantNoHolds(t *testing.T, cust harness.Customer) {
 	}
 }
 
-// Tip: $4.50 authorized and $5.40 cleared posts $5.40, ends the hold and declines nothing.
+// Tip: $4.50 authorized and $5.40 cleared posts $5.40 and ends the hold. The tap is approved and the record is posted,
+// so nothing is declined.
 func TestScenario_Tip(t *testing.T) {
 	cust, c := funded(t, 10000)
 	tap := tapped(t, c, 450)
