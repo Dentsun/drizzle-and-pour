@@ -1,0 +1,176 @@
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	// maxProbes bounds the wait for policy to learn a card: policy hears of cards and rule changes through Kafka, and
+	// there is nothing to read that says it has caught up. 240 taps at the default 250ms is a minute.
+	maxProbes      = 240
+	casinoMerchant = "SIMCASINO000001" // MCC 7995
+)
+
+// scenarioFunding is the money each scenario's card needs: 100.00, except the race, which has funds for one tap.
+var scenarioFunding = map[string]int64{
+	"approved-tap": 10000, "decline-matrix": 10000, "duplicate-request": 10000, "race-last-funds": 500, "reversal": 10000,
+}
+
+type step struct {
+	Name         string `json:"name"`
+	ExpectedCode string `json:"expected_code"`
+	outcome
+}
+
+// customer is a throwaway customer a scenario runs on. Its session lives in memory only.
+type customer struct {
+	a               *app
+	account, bearer string
+}
+
+func (a *app) scenario(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return usageError{"scenario: want exactly one scenario name"}
+	}
+	name := args[0]
+	funding, ok := scenarioFunding[name]
+	if !ok {
+		return usageError{fmt.Sprintf("scenario: unknown scenario %q", name)}
+	}
+	c, err := a.newCustomer(ctx)
+	if err != nil {
+		return err
+	}
+	a.printf("account_id %s\n", c.account)
+	params, err := c.prepare(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := a.credit(ctx, "scenario:"+uuid.NewString(), c.account, funding, "scenario setup", a.Operator); err != nil {
+		return err
+	}
+	var played struct {
+		Steps []step `json:"steps"`
+	}
+	if err := a.call(ctx, "POST", a.simURL+"/v1/scenarios/"+name, "", uuid.NewString(), params, &played); err != nil {
+		return err
+	}
+	var wrong []string
+	for _, s := range played.Steps {
+		a.printf("step %s code %s expected %s approval %s lifecycle %s timed_out %v\n", s.Name, s.ResponseCode, s.ExpectedCode, s.ApprovalCode, s.LifecycleID, s.TimedOut)
+		if s.ExpectedCode != "" && s.ResponseCode != s.ExpectedCode {
+			wrong = append(wrong, fmt.Sprintf("%s answered %q, expected %q", s.Name, s.ResponseCode, s.ExpectedCode))
+		}
+	}
+	if err := a.printStatus(ctx, c.bearer, c.account); err != nil {
+		return err
+	}
+	if len(wrong) > 0 {
+		return errors.New("scenario " + name + ": " + strings.Join(wrong, "; "))
+	}
+	return nil
+}
+
+// newCustomer signs a customer up and logs in. The credentials are random and never shown.
+func (a *app) newCustomer(ctx context.Context) (*customer, error) {
+	pw := make([]byte, 16)
+	if _, err := rand.Read(pw); err != nil {
+		return nil, err
+	}
+	creds := credentials{Email: uuid.NewString() + "@example.test", Password: hex.EncodeToString(pw)}
+	var out struct {
+		AccountID string `json:"account_id"`
+	}
+	if err := a.call(ctx, "POST", a.accountsURL+"/v1/customers", "", uuid.NewString(), creds, &out); err != nil {
+		return nil, err
+	}
+	bearer, err := a.openSession(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
+	return &customer{a: a, account: out.AccountID, bearer: bearer}, nil
+}
+
+func (c *customer) patchCard(ctx context.Context, id string, patch map[string]any) error {
+	return c.a.call(ctx, "PATCH", c.a.accountsURL+"/v1/cards/"+url.PathEscape(id), c.bearer, "", patch, nil)
+}
+
+func asParam(c card) map[string]string { return map[string]string{"pan": c.Number, "expiry": c.Expiry} }
+
+// prepare issues the cards a scenario needs and waits until policy knows each one's state. The waits tap the card
+// unfunded, so no hold can result.
+func (c *customer) prepare(ctx context.Context, name string) (map[string]any, error) {
+	if name != "decline-matrix" {
+		one, err := c.a.issueCard(ctx, c.bearer, c.account)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"card": asParam(one)}, c.a.probe(ctx, one, 450, defaultMerchant, "51")
+	}
+	cards := make([]card, 4)
+	for i := range cards {
+		var err error
+		if cards[i], err = c.a.issueCard(ctx, c.bearer, c.account); err != nil {
+			return nil, err
+		}
+	}
+	plain, frozen, blocked, daily := cards[0], cards[1], cards[2], cards[3]
+	for _, p := range []struct {
+		c     card
+		patch map[string]any
+	}{
+		{frozen, map[string]any{"status": "frozen"}},
+		{blocked, map[string]any{"blocked_mccs": []string{"7995"}}},
+		{daily, map[string]any{"daily_limit_minor": 5000}},
+	} {
+		if err := c.patchCard(ctx, p.c.ID, p.patch); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range []struct {
+		c        card
+		amount   int64
+		merchant string
+		want     string
+	}{
+		{plain, 450, defaultMerchant, "51"}, {frozen, 450, defaultMerchant, "62"},
+		{blocked, 450, casinoMerchant, "57"}, {daily, 5001, defaultMerchant, "61"},
+	} {
+		if err := c.a.probe(ctx, p.c, p.amount, p.merchant, p.want); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{
+		"plain": asParam(plain), "frozen": asParam(frozen), "blocked_category": asParam(blocked), "daily_limit": asParam(daily),
+		"available_minor": 10000, "daily_limit_minor": 5000,
+	}, nil
+}
+
+// probe taps an unfunded card until the issuer answers want.
+func (a *app) probe(ctx context.Context, c card, amountMinor int64, merchant, want string) error {
+	last := ""
+	for range maxProbes {
+		o, err := a.authorize(ctx, c, amountMinor, merchant)
+		if err != nil {
+			return err
+		}
+		if last = o.ResponseCode; last == want {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(a.Poll):
+		}
+	}
+	return fmt.Errorf("policy did not answer %s for the card after %d taps (last answer %q): the events may not be flowing", want, maxProbes, last)
+}
