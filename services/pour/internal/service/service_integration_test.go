@@ -177,7 +177,13 @@ func TestDailyClose_SecondRunAfterSuccess_ReturnsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, run := e.batch(t), e.runID(t)
+	if first.GetStatus() != "computed" {
+		t.Fatalf("batch %q after the run, want computed", first.GetStatus())
+	}
 	again := e.close(t)
+	if again.GetStatus() != "computed" {
+		t.Fatalf("second close replied %q, want the computed batch as it is", again.GetStatus())
+	}
 	if again.GetFileId() == "" || again.GetFileId() != first.GetFileId() {
 		t.Fatalf("second close file %q, want the first run's %q", again.GetFileId(), first.GetFileId())
 	}
@@ -210,11 +216,11 @@ func TestDailyClose_RerunAfterRejectedFile_Allowed(t *testing.T) {
 		t.Fatalf("second run: %v", err)
 	}
 	var validated string
-	if err := e.db.Owner.QueryRow(t.Context(), `select id::text from clearing_files where status = 'validated'`).Scan(&validated); err != nil {
+	if err := e.db.Owner.QueryRow(t.Context(), `select id::text from clearing_files where status = 'processed'`).Scan(&validated); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.batch(t).GetFileId(); got != validated {
-		t.Fatalf("batch file %q, want the validated file %q", got, validated)
+		t.Fatalf("batch file %q, want the accepted file %q", got, validated)
 	}
 	if n := e.count(t, `select count(*) from clearing_files`); n != 2 {
 		t.Fatalf("%d file rows, want 2", n)

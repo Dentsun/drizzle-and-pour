@@ -112,7 +112,8 @@ sequenceDiagram
   PR->>N: fetch clearing file
   PR->>P: ResolveCard per record
   PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund
-  PR->>L: ExpireHolds
+  PR->>L: ExpireHolds (as of the end of the business date)
+  PR->>PR: compute the day's net (purchases - refunds - interchange)
   PR->>N: fetch settlement advice and compare net
   PR->>T: EnsureLiquidity (ramp from bank if short)
   PR->>T: SendSettlement (intent key settlement:date)

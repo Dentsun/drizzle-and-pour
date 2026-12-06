@@ -17,12 +17,16 @@ const date = "2026-12-05"
 
 // stand-ins replace the real activities under their registered names and record each call in order.
 type standIns struct {
-	calls      []string
-	fetchFails int
-	validate   error
-	validated  dayclose.FileRef
-	postFails  int
-	posted     dayclose.FileRef
+	calls       []string
+	fetchFails  int
+	validate    error
+	validated   dayclose.FileRef
+	postFails   int
+	posted      dayclose.FileRef
+	expiredFor  string
+	expireFails int
+	netFor      dayclose.FileRef
+	netFails    int
 }
 
 func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
@@ -48,6 +52,24 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		}
 		return nil
 	}, activity.RegisterOptions{Name: "PostRecords"})
+	env.RegisterActivityWithOptions(func(_ context.Context, d string) error {
+		s.calls = append(s.calls, "ExpireHolds")
+		s.expiredFor = d
+		if s.expireFails > 0 {
+			s.expireFails--
+			return errors.New("ledger unavailable")
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "ExpireHolds"})
+	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+		s.calls = append(s.calls, "ComputeNet")
+		s.netFor = ref
+		if s.netFails > 0 {
+			s.netFails--
+			return errors.New("database unavailable")
+		}
+		return nil
+	}, activity.RegisterOptions{Name: "ComputeNet"})
 }
 
 func run(t *testing.T, s *standIns) error {
@@ -74,12 +96,12 @@ func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
 	}
 }
 
-func TestDailyClose_GoodFile_FetchesValidatesThenPosts(t *testing.T) {
+func TestDailyClose_GoodFile_RunsEveryStepInOrder(t *testing.T) {
 	s := &standIns{}
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords"}; !slices.Equal(s.calls, want) {
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
 		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
 	want := dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}
@@ -91,12 +113,45 @@ func TestDailyClose_GoodFile_FetchesValidatesThenPosts(t *testing.T) {
 	}
 }
 
+func TestDailyClose_GoodFile_ExpiresHoldsForTheDateThenComputesTheNet(t *testing.T) {
+	s := &standIns{}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if s.expiredFor != date {
+		t.Fatalf("ExpireHolds got %q, want the business date %q", s.expiredFor, date)
+	}
+	if want := (dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}); s.netFor != want {
+		t.Fatalf("ComputeNet got %+v, want the FileRef FetchFile returned, %+v", s.netFor, want)
+	}
+}
+
+func TestDailyClose_ExpiryFails_RetriedBeforeTheNet(t *testing.T) {
+	s := &standIns{expireFails: 1}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v", s.calls, want)
+	}
+}
+
+func TestDailyClose_NetFails_RetriedUntilItSucceeds(t *testing.T) {
+	s := &standIns{netFails: 1}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "ComputeNet"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v", s.calls, want)
+	}
+}
+
 func TestDailyClose_PostingFails_RetriedUntilItSucceeds(t *testing.T) {
 	s := &standIns{postFails: 1}
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "PostRecords"}; !slices.Equal(s.calls, want) {
+	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
 		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
 }
@@ -106,7 +161,7 @@ func TestDailyClose_FileNotCutYet_RetriesUntilItExists(t *testing.T) {
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile", "PostRecords"}; !slices.Equal(s.calls, want) {
+	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
 		t.Fatalf("activities = %v, want %v", s.calls, want)
 	}
 }
