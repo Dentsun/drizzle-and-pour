@@ -1,0 +1,93 @@
+package dayclose_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
+)
+
+const date = "2026-12-05"
+
+// stand-ins replace the real activities under their registered names and record each call in order.
+type standIns struct {
+	calls      []string
+	fetchFails int
+	validate   error
+	validated  dayclose.FileRef
+}
+
+func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
+	env.RegisterActivityWithOptions(func(_ context.Context, d string) (dayclose.FileRef, error) {
+		s.calls = append(s.calls, "FetchFile")
+		if s.fetchFails > 0 {
+			s.fetchFails--
+			return dayclose.FileRef{}, errors.New("network-sim answered 404")
+		}
+		return dayclose.FileRef{FileID: "file-1", BusinessDate: d, SHA256: "abc"}, nil
+	}, activity.RegisterOptions{Name: "FetchFile"})
+	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+		s.calls = append(s.calls, "ValidateFile")
+		s.validated = ref
+		return s.validate
+	}, activity.RegisterOptions{Name: "ValidateFile"})
+}
+
+func run(t *testing.T, s *standIns) error {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	s.register(env)
+	env.ExecuteWorkflow(dayclose.DailyClose, date)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	return env.GetWorkflowError()
+}
+
+func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
+	s := &standIns{validate: temporal.NewNonRetryableApplicationError("clearing file file-1 rejected: totals", "bad_file", nil)}
+	err := run(t, s)
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "bad_file" {
+		t.Fatalf("workflow error = %v, want an application error of type bad_file", err)
+	}
+	if want := []string{"FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v and nothing after the rejection", s.calls, want)
+	}
+}
+
+func TestDailyClose_GoodFile_FetchesThenValidates(t *testing.T) {
+	s := &standIns{}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v", s.calls, want)
+	}
+	if want := (dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}); s.validated != want {
+		t.Fatalf("ValidateFile got %+v, want the FileRef FetchFile returned, %+v", s.validated, want)
+	}
+}
+
+func TestDailyClose_FileNotCutYet_RetriesUntilItExists(t *testing.T) {
+	s := &standIns{fetchFails: 2}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
+		t.Fatalf("activities = %v, want %v", s.calls, want)
+	}
+}
+
+func TestWorkflowID_IsDailyCloseAndTheDate(t *testing.T) {
+	if got := dayclose.WorkflowID(date); got != "daily-close-2026-12-05" {
+		t.Fatalf("WorkflowID = %q", got)
+	}
+}

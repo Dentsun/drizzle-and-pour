@@ -1,0 +1,90 @@
+// Command pour serves pour.v1.PourService and runs the DailyClose Temporal worker in the same process.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/worker"
+
+	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
+	"github.com/Dentsun/drizzle-and-pour/platform/otel"
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
+	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/service"
+)
+
+const (
+	telemetryFlushGrace = 10 * time.Second
+	fetchTimeout        = 30 * time.Second
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("pour stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	shutdownTelemetry, err := otel.Setup(ctx, "pour")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryFlushGrace)
+		defer cancel()
+		_ = shutdownTelemetry(flush)
+	}()
+	pool, err := pg.NewPool(ctx, cfg.PG)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := pg.Healthy(ctx, pool); err != nil {
+		return err
+	}
+
+	tc, err := client.Dial(client.Options{HostPort: cfg.TemporalTarget, Namespace: "default", Logger: log.NewStructuredLogger(slog.Default())})
+	if err != nil {
+		return fmt.Errorf("temporal %s: %w", cfg.TemporalTarget, err)
+	}
+	defer tc.Close()
+	clk := clock.System()
+	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
+	w.RegisterWorkflow(dayclose.DailyClose)
+	w.RegisterActivity(&dayclose.Activities{
+		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
+	})
+	if err := w.Start(); err != nil {
+		return fmt.Errorf("temporal worker: %w", err)
+	}
+	defer w.Stop()
+
+	lis, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
+	}
+	srv := grpcx.NewServer()
+	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk))
+	slog.Info("pour listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "temporal", cfg.TemporalTarget)
+	return srv.Serve(ctx, lis)
+}

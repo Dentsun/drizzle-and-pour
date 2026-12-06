@@ -1,0 +1,52 @@
+-- name: InsertFile :one
+-- No row back means this date already has a file with the same hash.
+insert into clearing_files (business_date, sha256, body_sha256, bytes, status, created_at, updated_at)
+values (@business_date, @sha256, sqlc.narg('body_sha256'), sqlc.narg('bytes'), 'received', @now, @now)
+on conflict (business_date, sha256) do nothing
+returning id;
+
+-- name: GetFileIDByHash :one
+select id from clearing_files where business_date = @business_date and sha256 = @sha256;
+
+-- name: LockFile :one
+select * from clearing_files where id = @id and business_date = @business_date for update;
+
+-- name: SetFileStatus :exec
+update clearing_files set status = @status, updated_at = @now where id = @id;
+
+-- name: InsertRecords :copyfrom
+insert into clearing_records (file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency, interchange_minor, final,
+                              mcc, merchant, approval_code, status, created_at, updated_at)
+values (@file_id, @seq, @lifecycle_id, @kind, @pan_hmac, @amount_minor, @currency, @interchange_minor, @final,
+        @mcc, @merchant, @approval_code, @status, @created_at, @updated_at);
+
+-- name: StartBatch :exec
+-- A close writes the batch for the run Temporal returned. Only a new run (after a failed one) changes the row: the
+-- same run ID back means the run is still going or done, and its own outcome stays.
+insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
+values (@business_date, 'running', @run_id, @now, @now)
+on conflict (business_date) do update
+set status = 'running', file_id = null, record_count = 0, run_id = excluded.run_id, updated_at = excluded.updated_at
+where settlement_batches.run_id is distinct from excluded.run_id;
+
+-- name: BlockBatch :exec
+insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
+values (@business_date, 'blocked', @run_id, @now, @now)
+on conflict (business_date) do update
+set status = 'blocked', run_id = excluded.run_id, updated_at = excluded.updated_at;
+
+-- name: AcceptFileIntoBatch :exec
+insert into settlement_batches (business_date, status, file_id, record_count, run_id, created_at, updated_at)
+values (@business_date, 'running', @file_id, @record_count, @run_id, @now, @now)
+on conflict (business_date) do update
+set status = 'running', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
+    updated_at = excluded.updated_at;
+
+-- name: GetBatch :one
+select * from settlement_batches where business_date = @business_date;
+
+-- name: ListAcceptedRecords :many
+select r.* from clearing_records r
+join clearing_files f on f.id = r.file_id
+where f.business_date = @business_date and f.status in ('validated', 'processed')
+order by r.seq;

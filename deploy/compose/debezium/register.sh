@@ -15,4 +15,5 @@ done <<'LIST'
 outbox-ledger outbox.json
 outbox-accounts outbox-accounts.json
 outbox-card-auth outbox-card-auth.json
+outbox-pour outbox-pour.json
 LIST

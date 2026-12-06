@@ -62,3 +62,21 @@ func TestLast4(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyFromEnv_RequiredAndLongEnough_UsedAsRawBytes(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", "")
+	if _, err := pan.KeyFromEnv(); err == nil || !strings.Contains(err.Error(), "required") {
+		t.Fatalf("unset: err = %v, want required", err)
+	}
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("k", pan.MinKeyBytes-1))
+	if _, err := pan.KeyFromEnv(); err == nil || !strings.Contains(err.Error(), "at least 32 bytes") {
+		t.Fatalf("short: err = %v, want at least 32 bytes", err)
+	}
+	// Hex-looking text stays text: the variable's own bytes are the key.
+	want := strings.Repeat("ab", pan.MinKeyBytes/2)
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", want)
+	got, err := pan.KeyFromEnv()
+	if err != nil || string(got) != want {
+		t.Fatalf("KeyFromEnv = %q, %v; want %q", got, err, want)
+	}
+}
