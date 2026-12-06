@@ -13,7 +13,7 @@ A stablecoin-settled card issuer processor. It approves card taps in real time a
 
 ## System overview
 
-Blue is Drizzle, orange is Pour, green is the ledger, grey is the simulated outside world. Arrows are the main synchronous calls (gRPC, REST, ISO 8583 over TCP), pointing from caller to callee.
+Blue is Drizzle, orange is Pour, green is the ledger, grey is the simulated outside world, violet is the apps that call in (Shop3 and Allowance are separate projects). Arrows are the main synchronous calls (gRPC, REST, ISO 8583 over TCP), pointing from caller to callee.
 
 ```mermaid
 flowchart TB
@@ -44,9 +44,13 @@ flowchart TB
 
   led[("ledger<br/>double-entry source of truth")]:::led
   apps["dashboard and drizzlectl<br/>web UI and CLI"]:::app
+  shop["Shop3<br/>outside merchant"]:::app
+  allow["Allowance<br/>agent platform"]:::app
 
   net -->|"ISO 8583"| ca
   bank -->|ACH| api
+  shop -->|"acquirer API, REST"| net
+  allow -->|"agent API, client token"| api
   ca --> pol
   ca -->|holds| led
   api --> led

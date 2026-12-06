@@ -20,6 +20,9 @@ import (
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 )
 
+// maxLedgerKey is the longest idempotency key the ledger accepts (its maxTextBytes).
+const maxLedgerKey = 256
+
 // FakeLedger is an in-memory ledger behind a real gRPC listener. It stands in for the ledger service, which
 // accounts-api may not import: it keeps accounts by code, balances, transactions and holds, with the paging and
 // filters of ADR 0041, and counts the accounts it created.
@@ -360,13 +363,16 @@ func pageIDs(ids []string, token string, newestFirst bool, limit int) (page []st
 
 // PostTransaction applies a posting once per idempotency key and refuses a debit of a customer account beyond its
 // available funds with FailedPrecondition and a LedgerError of INSUFFICIENT_FUNDS, as the ledger does for the agent
-// postings. It checks nothing else about the entries.
+// postings, and a key over 256 bytes with InvalidArgument. It checks nothing else about the entries.
 func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransactionRequest) (*ledgerv1.PostTransactionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if code := f.failNextPost; code != codes.OK {
 		f.failNextPost = codes.OK
 		return nil, status.Error(code, "fake ledger: post failed")
+	}
+	if len(req.GetIdempotencyKey()) > maxLedgerKey {
+		return nil, status.Error(codes.InvalidArgument, "fake ledger: idempotency key too long")
 	}
 	if tx, ok := f.byKey[req.GetIdempotencyKey()]; ok {
 		return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil

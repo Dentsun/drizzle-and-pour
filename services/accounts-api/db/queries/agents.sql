@@ -1,9 +1,9 @@
 -- name: InsertAgent :one
 -- No row back means the external reference is already used on this account.
 insert into agents (account_id, name, external_ref, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants,
-                    expires_at, create_fingerprint, opening_allocation_minor)
+                    expires_at, create_fingerprint, opening_allocation_minor, created_by_client_id)
 values (@account_id, @name, @external_ref, @per_txn_limit_minor, @daily_limit_minor, @blocked_mccs, @allowed_merchants,
-        @expires_at, @create_fingerprint, @opening_allocation_minor)
+        @expires_at, @create_fingerprint, @opening_allocation_minor, sqlc.narg('created_by_client_id'))
 on conflict (account_id, external_ref) do nothing
 returning id;
 
@@ -54,3 +54,10 @@ select * from agents where id = @id and status = 'closing' for update skip locke
 -- name: FinishClosingAgent :one
 update agents set status = 'closed', version = version + 1, updated_at = now() where id = @id and status = 'closing'
 returning *;
+
+-- name: ListAgentsForAccount :many
+-- Newest first by ID (a UUIDv7, so by creation time). The caller asks for one more row than a page to know whether a
+-- next page exists.
+select * from agents
+ where account_id = @account_id and (sqlc.narg('after')::uuid is null or id < sqlc.narg('after')::uuid)
+ order by id desc limit @max;

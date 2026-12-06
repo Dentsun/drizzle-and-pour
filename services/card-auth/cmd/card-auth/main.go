@@ -82,7 +82,7 @@ func run(ctx context.Context) error {
 	defer func() { _ = ledgerConn.Close() }()
 
 	handler, err := service.New(pool, clock.System(), policyv1.NewPolicyServiceClient(policyConn), ledgerv1.NewLedgerServiceClient(ledgerConn), service.Options{
-		PANKey: cfg.PANKey, Deadline: cfg.Deadline, PolicyBudget: cfg.PolicyBudget, LedgerBudget: cfg.LedgerBudget, VoidInterval: cfg.VoidInterval,
+		PANKey: cfg.PANKey, Deadline: cfg.Deadline, PolicyBudget: cfg.PolicyBudget, LedgerBudget: cfg.LedgerBudget, VoidInterval: cfg.VoidInterval, MarkBudget: cfg.MarkBudget,
 	})
 	if err != nil {
 		return err

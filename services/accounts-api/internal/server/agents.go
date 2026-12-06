@@ -36,22 +36,23 @@ func ledgerReason(err error) commonv1.Reason {
 	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
-// moveBetween posts an agent_allocate or agent_return of minor from one account code to the other under key.
-func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) error {
+// moveBetween posts an agent_allocate or agent_return of minor from one account code to the other under key and returns
+// the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
+func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (*ledgerv1.Transaction, error) {
 	ref, err := structpb.NewStruct(reference)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, ledgerTimeout)
 	defer cancel()
-	_, err = s.ledger.PostTransaction(ctx, &ledgerv1.PostTransactionRequest{
+	resp, err := s.ledger.PostTransaction(ctx, &ledgerv1.PostTransactionRequest{
 		IdempotencyKey: key, Type: typ, BusinessDate: s.clock.Now().Format(businessDateLayout), Reference: ref,
 		Entries: []*ledgerv1.Entry{
 			{AccountCode: from, Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: minor},
 			{AccountCode: to, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: minor},
 		},
 	})
-	return err
+	return resp.GetTransaction(), err
 }
 
 func agentBody(a db.Agent, balance *api.Balance) api.Agent {
@@ -90,7 +91,7 @@ func (s *Server) parseAgentSpec(req api.AgentRequest) (agentSpec, string) {
 	spec := agentSpec{
 		Name: req.Name, ExternalRef: req.ExternalRef, PerTxnLimitMinor: defaultPerTxnLimitMinor, DailyLimitMinor: defaultDailyLimitMinor,
 	}
-	if !validAgentName(spec.Name) {
+	if !validName(spec.Name) {
 		return spec, "name must be 1 to 100 characters with no control characters"
 	}
 	if !validIdempotencyKey(spec.ExternalRef) {
@@ -171,10 +172,14 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.Acco
 			return
 		}
 	}
+	var createdBy *uuid.UUID
+	if p := principalFrom(ctx); p.IsClient() {
+		createdBy = &p.ClientID
+	}
 	agentID, err := q.InsertAgent(ctx, db.InsertAgentParams{
 		AccountID: account.ID, Name: spec.Name, ExternalRef: spec.ExternalRef, PerTxnLimitMinor: spec.PerTxnLimitMinor, DailyLimitMinor: spec.DailyLimitMinor,
 		BlockedMccs: spec.BlockedMccs, AllowedMerchants: spec.AllowedMerchants, ExpiresAt: spec.ExpiresAt,
-		CreateFingerprint: fingerprint, OpeningAllocationMinor: spec.OpeningMinor,
+		CreateFingerprint: fingerprint, OpeningAllocationMinor: spec.OpeningMinor, CreatedByClientID: createdBy,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		var existing db.Agent
@@ -238,7 +243,7 @@ func (s *Server) finishAgent(ctx context.Context, account db.GetAccountForCustom
 	}
 	if agent.OpeningAllocationMinor > 0 {
 		outcome := "allocated"
-		err := s.moveBetween(ctx, "agent_allocate", "alloc:"+agent.ID.String()+":open", ledgerCode(account.ID), sub, agent.OpeningAllocationMinor,
+		_, err := s.moveBetween(ctx, "agent_allocate", "alloc:"+agent.ID.String()+":open", ledgerCode(account.ID), sub, agent.OpeningAllocationMinor,
 			map[string]any{"agent_id": agent.ID.String(), "account_id": account.ID.String(), "reason": "opening allocation"})
 		switch {
 		case ledgerReason(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS:
@@ -280,28 +285,45 @@ func (s *Server) storedAgent(ctx context.Context, q *db.Queries, agent db.Agent)
 
 // GetAgent returns the agent with its sub-account's balance from the ledger.
 func (s *Server) GetAgent(w http.ResponseWriter, r *http.Request, id api.AgentId) {
+	agent, ok := s.ownAgent(w, r, id)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
+	defer cancel()
+	balance, fail := s.agentBalance(ctx, agent)
+	if fail != nil {
+		fail.write(w)
+		return
+	}
+	writeValue(w, http.StatusOK, agentBody(agent, balance))
+}
+
+// ownAgent loads the agent only if its account is the token's customer's. A foreign and an unknown agent are the same 404.
+func (s *Server) ownAgent(w http.ResponseWriter, r *http.Request, id uuid.UUID) (db.Agent, bool) {
 	agent, err := db.New(s.pool).GetAgentForCustomer(r.Context(), db.GetAgentForCustomerParams{ID: id, CustomerID: customerFrom(r.Context())})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "no such agent")
-		return
+		return agent, false
 	}
 	if err != nil {
 		internalFailure("read agent", err).write(w)
-		return
+		return agent, false
 	}
-	var balance *api.Balance
-	if agent.LedgerAccountID != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
-		defer cancel()
-		resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: agent.LedgerAccountID.String()}})
-		if err != nil {
-			ledgerFailure("ledger get agent balance", err).write(w)
-			return
-		}
-		b := resp.GetBalance()
-		balance = &api.Balance{PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor()}
+	return agent, true
+}
+
+// agentBalance reads the sub-account's balance from the ledger; an agent that has no sub-account yet has none.
+func (s *Server) agentBalance(ctx context.Context, agent db.Agent) (*api.Balance, *refusal) {
+	if agent.LedgerAccountID == nil {
+		return nil, nil
 	}
-	writeValue(w, http.StatusOK, agentBody(agent, balance))
+	resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: agent.LedgerAccountID.String()}})
+	if err != nil {
+		return nil, ledgerFailure("ledger get agent balance", err)
+	}
+	b := resp.GetBalance()
+	return &api.Balance{PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor()}, nil
 }
 
 // UpdateAgent changes an agent's rules or freezes and unfreezes it. The row is locked, so concurrent patches apply one

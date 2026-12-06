@@ -2,23 +2,47 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 )
 
-// publicRoutes are the only routes served without a token ("METHOD pattern"). Everything else is denied by default:
-// oapi-codegen v2.9.0 leaves no security marker in its chi output, so the list lives here.
+// publicRoutes are the only routes served without a bearer token ("METHOD pattern"). Everything else is denied by
+// default: oapi-codegen v2.9.0 leaves no security marker in its chi output, so the list lives here. The token exchange
+// is public because it authenticates the client itself, with HTTP Basic.
 var publicRoutes = map[string]bool{
-	"POST /v1/customers": true,
-	"POST /v1/sessions":  true,
+	"POST /v1/customers":   true,
+	"POST /v1/sessions":    true,
+	"POST /v1/oauth/token": true,
 }
 
-// guard answers 401 unless the route is public or the bearer token verifies, and puts the token's customer in the context.
+// agentsScope is the one client scope (ADR 0051).
+const agentsScope = "agents"
+
+// clientRoutes are the routes a client token with the agents scope may call: the agent API and reading the account.
+// A client token on any other route is 403, and a customer token works on every route.
+var clientRoutes = map[string]bool{
+	"GET /v1/me":                       true,
+	"GET /v1/accounts/{id}":            true,
+	"POST /v1/accounts/{id}/agents":    true,
+	"GET /v1/accounts/{id}/agents":     true,
+	"GET /v1/agents/{id}":              true,
+	"GET /v1/agents/{id}/transactions": true,
+	"PATCH /v1/agents/{id}":            true,
+	"DELETE /v1/agents/{id}":           true,
+	"POST /v1/agents/{id}/allocations": true,
+	"POST /v1/agents/{id}/returns":     true,
+	"POST /v1/agents/{id}/card":        true,
+}
+
+// guard answers 401 unless the route is public or the bearer token verifies, and 403 when a client token meets a route
+// that is not for clients. It puts the token's principal in the context.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if publicRoutes[r.Method+" "+chi.RouteContext(r.Context()).RoutePattern()] {
+		route := r.Method + " " + chi.RouteContext(r.Context()).RoutePattern()
+		if publicRoutes[route] {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -27,11 +51,18 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "a bearer token is required")
 			return
 		}
-		id, err := s.tokens.Verify(raw)
+		p, err := s.tokens.Verify(raw)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "the token is invalid or expired")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), customerKey{}, id)))
+		if p.IsClient() {
+			if !clientRoutes[route] || !p.HasScope(agentsScope) {
+				writeError(w, http.StatusForbidden, "forbidden", "this token cannot call this route")
+				return
+			}
+			slog.Info("api client request", "client_id", p.ClientID, "method", r.Method, "route", chi.RouteContext(r.Context()).RoutePattern())
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 	})
 }

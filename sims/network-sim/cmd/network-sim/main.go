@@ -60,7 +60,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: cfg.Addr, Handler: api.New(s, pool, clk).Routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
+	if cfg.DevMerchantKeys {
+		slog.Warn("network-sim: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS is unset, so the public development merchant key is valid; never expose this simulator")
+	}
+	if err := sim.SetMerchantKeys(ctx, pool, cfg.MerchantKeys); err != nil {
+		return err
+	}
+	handler := api.New(s, pool, clk)
+	go handler.RunSweep(ctx, time.Minute)
+	srv := &http.Server{Addr: cfg.Addr, Handler: handler.Routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	slog.Info("network-sim listening", "addr", cfg.Addr, "card_auth", cfg.CardAuthAddr, "database", cfg.PG.Database, "user", cfg.PG.User)

@@ -95,6 +95,24 @@ func (e AgentStatus) Valid() bool {
 	}
 }
 
+// Defines values for AgentMovementKind.
+const (
+	AgentMovementKindAllocation AgentMovementKind = "allocation"
+	AgentMovementKindReturn     AgentMovementKind = "return"
+)
+
+// Valid indicates whether the value is a known member of the AgentMovementKind enum.
+func (e AgentMovementKind) Valid() bool {
+	switch e {
+	case AgentMovementKindAllocation:
+		return true
+	case AgentMovementKindReturn:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AgentPatchStatus.
 const (
 	AgentPatchStatusActive AgentPatchStatus = "active"
@@ -134,6 +152,39 @@ func (e AllocationStatus) Valid() bool {
 	}
 }
 
+// Defines values for ApiClientStatus.
+const (
+	ApiClientStatusActive  ApiClientStatus = "active"
+	ApiClientStatusRevoked ApiClientStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the ApiClientStatus enum.
+func (e ApiClientStatus) Valid() bool {
+	switch e {
+	case ApiClientStatusActive:
+		return true
+	case ApiClientStatusRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ApiClientRequestScopes.
+const (
+	Agents ApiClientRequestScopes = "agents"
+)
+
+// Valid indicates whether the value is a known member of the ApiClientRequestScopes enum.
+func (e ApiClientRequestScopes) Valid() bool {
+	switch e {
+	case Agents:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CardStatus.
 const (
 	CardStatusActive CardStatus = "active"
@@ -167,6 +218,21 @@ func (e CardPatchStatus) Valid() bool {
 	case CardPatchStatusActive:
 		return true
 	case CardPatchStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for OauthTokenRequestGrantType.
+const (
+	ClientCredentials OauthTokenRequestGrantType = "client_credentials"
+)
+
+// Valid indicates whether the value is a known member of the OauthTokenRequestGrantType enum.
+func (e OauthTokenRequestGrantType) Valid() bool {
+	switch e {
+	case ClientCredentials:
 		return true
 	default:
 		return false
@@ -224,6 +290,33 @@ type Agent struct {
 // AgentStatus defines model for Agent.Status.
 type AgentStatus string
 
+// AgentList defines model for AgentList.
+type AgentList struct {
+	Agents []Agent `json:"agents"`
+
+	// NextCursor Absent on the last page.
+	NextCursor *string `json:"next_cursor,omitempty"`
+}
+
+// AgentMovement defines model for AgentMovement.
+type AgentMovement struct {
+	AgentId     openapi_types.UUID `json:"agent_id"`
+	AmountMinor int64              `json:"amount_minor"`
+	Kind        AgentMovementKind  `json:"kind"`
+
+	// TransactionId The ledger transaction that moved the money.
+	TransactionId openapi_types.UUID `json:"transaction_id"`
+}
+
+// AgentMovementKind defines model for AgentMovement.Kind.
+type AgentMovementKind string
+
+// AgentMovementRequest defines model for AgentMovementRequest.
+type AgentMovementRequest struct {
+	// AmountMinor 1 to 999999999999.
+	AmountMinor int64 `json:"amount_minor"`
+}
+
 // AgentPatch defines model for AgentPatch.
 type AgentPatch struct {
 	AllowedMerchants *[]string         `json:"allowed_merchants,omitempty"`
@@ -278,6 +371,43 @@ type Allocation struct {
 
 // AllocationStatus defines model for Allocation.Status.
 type AllocationStatus string
+
+// ApiClient defines model for ApiClient.
+type ApiClient struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The client ID.
+	Id openapi_types.UUID `json:"id"`
+
+	// LastUsedAt When the client last got a token. Absent if it never has.
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Name       string     `json:"name"`
+	Scopes     []string   `json:"scopes"`
+
+	// Secret Present only in the reply that created the client.
+	Secret *string         `json:"secret,omitempty"`
+	Status ApiClientStatus `json:"status"`
+}
+
+// ApiClientStatus defines model for ApiClient.Status.
+type ApiClientStatus string
+
+// ApiClientList defines model for ApiClientList.
+type ApiClientList struct {
+	Clients []ApiClient `json:"clients"`
+}
+
+// ApiClientRequest defines model for ApiClientRequest.
+type ApiClientRequest struct {
+	// Name 1 to 100 characters.
+	Name string `json:"name"`
+
+	// Scopes At least one. The only scope is agents.
+	Scopes []ApiClientRequestScopes `json:"scopes"`
+}
+
+// ApiClientRequestScopes defines model for ApiClientRequest.Scopes.
+type ApiClientRequestScopes string
 
 // Balance defines model for Balance.
 type Balance struct {
@@ -352,6 +482,40 @@ type Hold struct {
 	LifecycleId string             `json:"lifecycle_id"`
 }
 
+// Me defines model for Me.
+type Me struct {
+	AccountIds []openapi_types.UUID `json:"account_ids"`
+
+	// ClientId Present when the token is an API client's.
+	ClientId   *openapi_types.UUID `json:"client_id,omitempty"`
+	CustomerId openapi_types.UUID  `json:"customer_id"`
+
+	// Scopes Present when the token is an API client's.
+	Scopes *[]string `json:"scopes,omitempty"`
+}
+
+// OauthToken defines model for OauthToken.
+type OauthToken struct {
+	AccessToken string `json:"access_token"`
+
+	// ExpiresIn Seconds.
+	ExpiresIn int `json:"expires_in"`
+
+	// Scope The client's scopes, separated by spaces.
+	Scope string `json:"scope"`
+
+	// TokenType Always Bearer.
+	TokenType string `json:"token_type"`
+}
+
+// OauthTokenRequest defines model for OauthTokenRequest.
+type OauthTokenRequest struct {
+	GrantType OauthTokenRequestGrantType `json:"grant_type"`
+}
+
+// OauthTokenRequestGrantType defines model for OauthTokenRequest.GrantType.
+type OauthTokenRequestGrantType string
+
 // Session defines model for Session.
 type Session struct {
 	AccessToken string `json:"access_token"`
@@ -381,11 +545,23 @@ type AccountId = openapi_types.UUID
 // AgentId defines model for AgentId.
 type AgentId = openapi_types.UUID
 
+// ApiClientId defines model for ApiClientId.
+type ApiClientId = openapi_types.UUID
+
 // CardId defines model for CardId.
 type CardId = openapi_types.UUID
 
 // IdempotencyKey defines model for IdempotencyKey.
 type IdempotencyKey = string
+
+// ListAgentsParams defines parameters for ListAgents.
+type ListAgentsParams struct {
+	// Limit Agents per page, 1 to 100, default 50.
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The next_cursor of the previous page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
 
 // IssueCardParams defines parameters for IssueCard.
 type IssueCardParams struct {
@@ -400,6 +576,37 @@ type ListAccountTransactionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// AllocateToAgentParams defines parameters for AllocateToAgent.
+type AllocateToAgentParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ReplaceAgentCardParams defines parameters for ReplaceAgentCard.
+type ReplaceAgentCardParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ReturnFromAgentParams defines parameters for ReturnFromAgent.
+type ReturnFromAgentParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ListAgentTransactionsParams defines parameters for ListAgentTransactions.
+type ListAgentTransactionsParams struct {
+	// Limit Transactions per page, 1 to 200, default 50.
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// CreateApiClientParams defines parameters for CreateApiClient.
+type CreateApiClientParams struct {
+	// IdempotencyKey 1 to 255 characters.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
 // CreateCustomerParams defines parameters for CreateCustomer.
 type CreateCustomerParams struct {
 	// IdempotencyKey 1 to 255 characters.
@@ -412,11 +619,23 @@ type CreateAgentJSONRequestBody = AgentRequest
 // UpdateAgentJSONRequestBody defines body for UpdateAgent for application/json ContentType.
 type UpdateAgentJSONRequestBody = AgentPatch
 
+// AllocateToAgentJSONRequestBody defines body for AllocateToAgent for application/json ContentType.
+type AllocateToAgentJSONRequestBody = AgentMovementRequest
+
+// ReturnFromAgentJSONRequestBody defines body for ReturnFromAgent for application/json ContentType.
+type ReturnFromAgentJSONRequestBody = AgentMovementRequest
+
+// CreateApiClientJSONRequestBody defines body for CreateApiClient for application/json ContentType.
+type CreateApiClientJSONRequestBody = ApiClientRequest
+
 // UpdateCardJSONRequestBody defines body for UpdateCard for application/json ContentType.
 type UpdateCardJSONRequestBody = CardPatch
 
 // CreateCustomerJSONRequestBody defines body for CreateCustomer for application/json ContentType.
 type CreateCustomerJSONRequestBody = Credentials
+
+// CreateOauthTokenFormdataRequestBody defines body for CreateOauthToken for application/x-www-form-urlencoded ContentType.
+type CreateOauthTokenFormdataRequestBody = OauthTokenRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = Credentials
@@ -426,6 +645,9 @@ type ServerInterface interface {
 	// GetAccount The account with its posted, held and available balance.
 	// (GET /v1/accounts/{id})
 	GetAccount(w http.ResponseWriter, r *http.Request, id AccountId)
+	// ListAgents The account's agents with their balances, newest first, with cursor paging.
+	// (GET /v1/accounts/{id}/agents)
+	ListAgents(w http.ResponseWriter, r *http.Request, id AccountId, params ListAgentsParams)
 	// CreateAgent Create an agent with its sub-account, spender record and card.
 	// (POST /v1/accounts/{id}/agents)
 	CreateAgent(w http.ResponseWriter, r *http.Request, id AccountId)
@@ -444,6 +666,27 @@ type ServerInterface interface {
 	// UpdateAgent Change an agent's rules, or freeze or unfreeze it.
 	// (PATCH /v1/agents/{id})
 	UpdateAgent(w http.ResponseWriter, r *http.Request, id AgentId)
+	// AllocateToAgent Move money from the main balance to the agent's sub-account.
+	// (POST /v1/agents/{id}/allocations)
+	AllocateToAgent(w http.ResponseWriter, r *http.Request, id AgentId, params AllocateToAgentParams)
+	// ReplaceAgentCard Replace the agent's card. The new number appears only in this reply.
+	// (POST /v1/agents/{id}/card)
+	ReplaceAgentCard(w http.ResponseWriter, r *http.Request, id AgentId, params ReplaceAgentCardParams)
+	// ReturnFromAgent Move unspent money from the agent's sub-account back to the main balance.
+	// (POST /v1/agents/{id}/returns)
+	ReturnFromAgent(w http.ResponseWriter, r *http.Request, id AgentId, params ReturnFromAgentParams)
+	// ListAgentTransactions The agent's active holds and posted transactions, newest first, with cursor paging.
+	// (GET /v1/agents/{id}/transactions)
+	ListAgentTransactions(w http.ResponseWriter, r *http.Request, id AgentId, params ListAgentTransactionsParams)
+	// ListApiClients The customer's API clients, newest first, revoked ones included. Never returns a secret.
+	// (GET /v1/api-clients)
+	ListApiClients(w http.ResponseWriter, r *http.Request)
+	// CreateApiClient Create an API client. The secret appears only in this reply.
+	// (POST /v1/api-clients)
+	CreateApiClient(w http.ResponseWriter, r *http.Request, params CreateApiClientParams)
+	// RevokeApiClient Revoke a client.
+	// (DELETE /v1/api-clients/{id})
+	RevokeApiClient(w http.ResponseWriter, r *http.Request, id ApiClientId)
 	// GetCard A card with its last four digits, status and limits.
 	// (GET /v1/cards/{id})
 	GetCard(w http.ResponseWriter, r *http.Request, id CardId)
@@ -453,6 +696,12 @@ type ServerInterface interface {
 	// CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 	// (POST /v1/customers)
 	CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams)
+	// GetMe The customer and the accounts behind the token. Also open to a client token.
+	// (GET /v1/me)
+	GetMe(w http.ResponseWriter, r *http.Request)
+	// CreateOauthToken Exchange a client ID and secret for a 15-minute token (the client-credentials grant).
+	// (POST /v1/oauth/token)
+	CreateOauthToken(w http.ResponseWriter, r *http.Request)
 	// CreateSession Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
 	// (POST /v1/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request)
@@ -464,6 +713,12 @@ type Unimplemented struct{}
 // GetAccount The account with its posted, held and available balance.
 // (GET /v1/accounts/{id})
 func (_ Unimplemented) GetAccount(w http.ResponseWriter, r *http.Request, id AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListAgents The account's agents with their balances, newest first, with cursor paging.
+// (GET /v1/accounts/{id}/agents)
+func (_ Unimplemented) ListAgents(w http.ResponseWriter, r *http.Request, id AccountId, params ListAgentsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -503,6 +758,48 @@ func (_ Unimplemented) UpdateAgent(w http.ResponseWriter, r *http.Request, id Ag
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// AllocateToAgent Move money from the main balance to the agent's sub-account.
+// (POST /v1/agents/{id}/allocations)
+func (_ Unimplemented) AllocateToAgent(w http.ResponseWriter, r *http.Request, id AgentId, params AllocateToAgentParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReplaceAgentCard Replace the agent's card. The new number appears only in this reply.
+// (POST /v1/agents/{id}/card)
+func (_ Unimplemented) ReplaceAgentCard(w http.ResponseWriter, r *http.Request, id AgentId, params ReplaceAgentCardParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReturnFromAgent Move unspent money from the agent's sub-account back to the main balance.
+// (POST /v1/agents/{id}/returns)
+func (_ Unimplemented) ReturnFromAgent(w http.ResponseWriter, r *http.Request, id AgentId, params ReturnFromAgentParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListAgentTransactions The agent's active holds and posted transactions, newest first, with cursor paging.
+// (GET /v1/agents/{id}/transactions)
+func (_ Unimplemented) ListAgentTransactions(w http.ResponseWriter, r *http.Request, id AgentId, params ListAgentTransactionsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListApiClients The customer's API clients, newest first, revoked ones included. Never returns a secret.
+// (GET /v1/api-clients)
+func (_ Unimplemented) ListApiClients(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateApiClient Create an API client. The secret appears only in this reply.
+// (POST /v1/api-clients)
+func (_ Unimplemented) CreateApiClient(w http.ResponseWriter, r *http.Request, params CreateApiClientParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// RevokeApiClient Revoke a client.
+// (DELETE /v1/api-clients/{id})
+func (_ Unimplemented) RevokeApiClient(w http.ResponseWriter, r *http.Request, id ApiClientId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // GetCard A card with its last four digits, status and limits.
 // (GET /v1/cards/{id})
 func (_ Unimplemented) GetCard(w http.ResponseWriter, r *http.Request, id CardId) {
@@ -518,6 +815,18 @@ func (_ Unimplemented) UpdateCard(w http.ResponseWriter, r *http.Request, id Car
 // CreateCustomer Sign up. Creates the customer, the USD account and its ledger account.
 // (POST /v1/customers)
 func (_ Unimplemented) CreateCustomer(w http.ResponseWriter, r *http.Request, params CreateCustomerParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetMe The customer and the accounts behind the token. Also open to a client token.
+// (GET /v1/me)
+func (_ Unimplemented) GetMe(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CreateOauthToken Exchange a client ID and secret for a 15-minute token (the client-credentials grant).
+// (POST /v1/oauth/token)
+func (_ Unimplemented) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -553,6 +862,61 @@ func (siw *ServerInterfaceWrapper) GetAccount(w http.ResponseWriter, r *http.Req
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetAccount(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAgents operation middleware
+func (siw *ServerInterfaceWrapper) ListAgents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAgents(w, r, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -775,6 +1139,308 @@ func (siw *ServerInterfaceWrapper) UpdateAgent(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// AllocateToAgent operation middleware
+func (siw *ServerInterfaceWrapper) AllocateToAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AllocateToAgentParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AllocateToAgent(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReplaceAgentCard operation middleware
+func (siw *ServerInterfaceWrapper) ReplaceAgentCard(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReplaceAgentCardParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReplaceAgentCard(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReturnFromAgent operation middleware
+func (siw *ServerInterfaceWrapper) ReturnFromAgent(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReturnFromAgentParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReturnFromAgent(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAgentTransactions operation middleware
+func (siw *ServerInterfaceWrapper) ListAgentTransactions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AgentId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentTransactionsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAgentTransactions(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListApiClients operation middleware
+func (siw *ServerInterfaceWrapper) ListApiClients(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListApiClients(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateApiClient operation middleware
+func (siw *ServerInterfaceWrapper) CreateApiClient(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params CreateApiClientParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "Idempotency-Key" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("Idempotency-Key")]; found {
+		var IdempotencyKey IdempotencyKey
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "Idempotency-Key", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "Idempotency-Key", valueList[0], &IdempotencyKey, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "Idempotency-Key", Err: err})
+			return
+		}
+
+		params.IdempotencyKey = IdempotencyKey
+
+	} else {
+		err := fmt.Errorf("Header parameter Idempotency-Key is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "Idempotency-Key", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateApiClient(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeApiClient operation middleware
+func (siw *ServerInterfaceWrapper) RevokeApiClient(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id ApiClientId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeApiClient(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // GetCard operation middleware
 func (siw *ServerInterfaceWrapper) GetCard(w http.ResponseWriter, r *http.Request) {
 
@@ -863,6 +1529,34 @@ func (siw *ServerInterfaceWrapper) CreateCustomer(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateCustomer(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMe operation middleware
+func (siw *ServerInterfaceWrapper) GetMe(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMe(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateOauthToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateOauthToken(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1022,6 +1716,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Patch(options.BaseURL+"/v1/cards/{id}", wrapper.UpdateCard)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/accounts/{id}/agents", wrapper.ListAgents)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/accounts/{id}/agents", wrapper.CreateAgent)
 	})
 	r.Group(func(r chi.Router) {
@@ -1032,6 +1729,33 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/v1/agents/{id}", wrapper.UpdateAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/agents/{id}/transactions", wrapper.ListAgentTransactions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/allocations", wrapper.AllocateToAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/returns", wrapper.ReturnFromAgent)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/agents/{id}/card", wrapper.ReplaceAgentCard)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/me", wrapper.GetMe)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/api-clients", wrapper.ListApiClients)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/api-clients", wrapper.CreateApiClient)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/v1/api-clients/{id}", wrapper.RevokeApiClient)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/v1/oauth/token", wrapper.CreateOauthToken)
 	})
 
 	return r

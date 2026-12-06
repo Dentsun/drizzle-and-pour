@@ -25,7 +25,7 @@ func TestJWT_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := tk.Verify(signed); err != nil || got != id {
+	if got, err := tk.Verify(signed); err != nil || got.CustomerID != id || got.IsClient() {
 		t.Fatalf("verify = %v, %v; want %v", got, err, id)
 	}
 }
@@ -85,6 +85,43 @@ func TestJWT_RejectsWrongKeyMissingExpiryAndBadSubject(t *testing.T) {
 		}
 		if _, err := tk.Verify(signed); err == nil {
 			t.Errorf("a token with %s was accepted", name)
+		}
+	}
+}
+
+func TestJWT_ClientTokenRoundTrip(t *testing.T) {
+	tk, _ := newTokens()
+	customer, client := uuid.New(), uuid.New()
+	signed, err := tk.IssueClient(customer, client, []string{"agents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := tk.Verify(signed)
+	if err != nil || got.CustomerID != customer || got.ClientID != client || !got.IsClient() || !got.HasScope("agents") || got.HasScope("other") {
+		t.Fatalf("verify = %+v, %v; want customer %v, client %v, scope agents", got, err, customer, client)
+	}
+	own, _ := tk.Issue(customer)
+	if p, _ := tk.Verify(own); p.HasScope("agents") {
+		t.Error("a customer's own token holds a client scope")
+	}
+}
+
+func TestJWT_RejectsMalformedClientClaims(t *testing.T) {
+	tk, clk := newTokens()
+	exp := jwt.NewNumericDate(clk.Now().Add(time.Minute))
+	sub := uuid.NewString()
+	for name, c := range map[string]claims{
+		"client without scope":     {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: uuid.NewString()},
+		"client id not a uuid":     {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: "nope", Scope: "agents"},
+		"scope without a client":   {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, Scope: "agents"},
+		"the nil uuid as a client": {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: uuid.Nil.String(), Scope: "agents"},
+	} {
+		signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(testKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tk.Verify(signed); err == nil {
+			t.Errorf("%s was accepted", name)
 		}
 	}
 }

@@ -33,12 +33,27 @@ type IdempotencyReply struct {
 	StatusCode  *int32
 	Body        []byte
 	ClaimedAt   time.Time
+	ExpiresAt   *time.Time
 }
 
 type Merchant struct {
 	MerchantID string
 	Name       string
 	Mcc        string
+	ApiKeyHash []byte
+}
+
+type PaymentToken struct {
+	TokenHash         []byte
+	Pan               string
+	Expiry            string
+	MerchantID        string
+	CheckoutSessionID string
+	MaxAmountMinor    int64
+	Currency          string
+	ExpiresAt         time.Time
+	UsedAt            *time.Time
+	CreatedAt         time.Time
 }
 
 type Reversal struct {

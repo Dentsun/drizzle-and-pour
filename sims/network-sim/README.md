@@ -15,20 +15,26 @@ Plays merchant, acquirer and card network. Talks to Drizzle only as a real netwo
   - `POST /v1/load`: `{cards:[{pan, expiry}], rate_per_second (1 to 1000), duration_seconds (1 to 600), amount_minor (default 100), merchant_id (default SIMCOFFEE000001)}` sends one authorization every 1/rate seconds, rotating through the cards, each in its own goroutine so a slow reply never holds back the next ([ADR 0049](../../docs/adr/0049-one-trace-test-load-generator-and-latency-gate.md)). It answers when the run ends with `{rate_per_second, duration_seconds, planned, sent, approved, declined, errors, response_codes, latency_ms:{p50,p95,p99,max}, elapsed_ms, max_lag_ms}`. Latency is only the wait between sending the 0100 and reading the 0110; an error is a tap with no reply or answered 91, a decline any other code but 00; `max_lag_ms` is how far behind schedule the generator ever fell. `make load` drives it.
   - `GET` and `PUT /v1/faults`: `{"lose_replies": true}` makes every 0100 behave as if its reply never came.
   - Each POST needs an `Idempotency-Key`; a repeat replays the stored reply, the same key with another body is 409, and only 2xx replies are stored. Errors are `{"error","message"}`.
-  - Merchants: `SIMCOFFEE000001` (5814), `SIMGROCER000001` (5411), `SIMCASINO000001` (7995), `SIMHOTEL0000001` (7011).
-- **Serves (acquirer API, task 2.11):** payment tokens, authorizations, reversals, captures and refunds for outside merchants such as Shop3. The contract is `api/acquirer.openapi.yaml` ([ADR 0035](../../docs/adr/0035-acquirer-api-contract-first.md), [ADR 0038](../../docs/adr/0038-acquirer-api-conventions-and-contract-checks.md)). Tokens, authorizations and reversals are served from M2; captures and refunds from M3. Each operation's `x-served-from` says which.
+  - Merchants: `SIMCOFFEE000001` (5814), `SIMGROCER000001` (5411), `SIMCASINO000001` (7995), `SIMHOTEL0000001` (7011), and `SHOP30000000001` (5651, Shop3).
+- **Serves (acquirer API, built):** payment tokens, authorizations and reversals for outside merchants such as Shop3, on the same listener. The contract is `api/acquirer.openapi.yaml` ([ADR 0035](../../docs/adr/0035-acquirer-api-contract-first.md), [ADR 0038](../../docs/adr/0038-acquirer-api-conventions-and-contract-checks.md)); the handlers' choices are in [ADR 0050](../../docs/adr/0050-network-sim-serves-the-acquirer-api.md). Captures and refunds are served from M3: until then they, and every unknown route, answer `404 {"error":"not_found"}`.
+  - `POST /v1/acquirer/payment_tokens` (no API key, test cards only): the card and its bounds in, a random one-time token out (`pt_` plus 43 characters); only its hash is stored. Refused with 400 (bad body, expiry not in the next five minutes), 422 `unknown_merchant` or 422 `invalid_card` (fails the Luhn check). The 429 is not sent: this simulator is not hosted.
+  - `POST /v1/acquirer/authorizations` (`Authorization: Bearer <merchant key>`): the token is checked first (unused, unexpired, this merchant, this session, this currency, amount at or under its maximum) and spent in the same transaction that stores the `0100`; a failed check is 422 `token_rejected` and sends no card message. A decline is 200 `approved: false`; no `0110` is 200 `approved: false`, code `91`, stored.
+  - `POST /v1/acquirer/reversals`: sends a `0400` for a lifecycle of the key's merchant and answers `{response_code}`; no `0410` is 503 `acquirer_unavailable`, not stored.
+  - Every POST needs an `Idempotency-Key`; its scope is the merchant and the operation. Only 2xx replies are stored; the stored reply of a token request holds the token and is deleted when the token expires. `traceparent` is accepted and ignored (ISO 8583 has no field for it).
+  - Merchant keys: `DRIZZLE_NETWORK_SIM_MERCHANT_KEYS` (`ID=key,ID=key`, default Shop3's public development key for `SHOP30000000001`). Start-up makes exactly these the valid keys.
 - **Calls:** `card-auth` over ISO 8583 (`DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR`, default `127.0.0.1:8583`, acquirer ID `DRIZZLE_NETWORK_SIM_ACQUIRER_ID`); the chain (watches its settlement wallet, later).
 - **Events:** None. It is not part of Drizzle's event bus.
 
 ## Data
 
-Its own `network_sim` database, role `network_sim_app`: the lifecycle ID and STAN sequences (a restart carries on), every 0100 and 0400 it sent (the card number is kept in the clear, ADR 0033), the scripted merchants and the control API's stored replies. The business date comes with day close.
+Its own `network_sim` database, role `network_sim_app`: the lifecycle ID and STAN sequences (a restart carries on), every 0100 and 0400 it sent (the card number is kept in the clear, ADR 0033), the merchants (with the hashes of their API keys), the payment tokens (hashed, with the card number) and the stored replies of the control API and the acquirer API. The business date comes with day close.
 
 ## Failure modes
 
 - A 0100 with no reply in `DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT` (default 2 s): a timeout reversal under a new STAN, up to three sends of the same 0400.
 - A repeat after a 91 must reuse the first message (same STAN and DE7); the simulator resends only stored messages.
 - The connection to card-auth is not redialled: restart network-sim after card-auth.
+- A crash between spending a payment token and storing the authorization reply leaves the token spent: a retry under the same key is `token_rejected`. The payer asks for a new token.
 - A claim left by a crash is taken over by a retry after five minutes, or after fifteen for `/v1/load`, whose live run can hold its claim that long.
 - Fault switches still to come: slow replies, bad clearing totals, advice mismatch.
 

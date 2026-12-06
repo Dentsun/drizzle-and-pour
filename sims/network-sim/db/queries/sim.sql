@@ -38,7 +38,7 @@ where lifecycle_id = @lifecycle_id and stan = @stan and status = 'sent';
 
 -- name: ClaimReply :one
 -- No row back means the key already exists.
-insert into idempotency_replies (scope, key, fingerprint, claimed_at) values (@scope, @key, @fingerprint, @now)
+insert into idempotency_replies (scope, key, fingerprint, claimed_at, expires_at) values (@scope, @key, @fingerprint, @now, sqlc.narg('expires_at'))
 on conflict (scope, key) do nothing
 returning key;
 
@@ -52,6 +52,32 @@ update idempotency_replies set status_code = @status_code, body = @body where sc
 delete from idempotency_replies where scope = @scope and key = @key and status_code is null;
 
 -- name: TakeOverClaim :one
-update idempotency_replies set claimed_at = @now
+update idempotency_replies set claimed_at = @now, fingerprint = @fingerprint, expires_at = sqlc.narg('expires_at')
 where scope = @scope and key = @key and status_code is null and claimed_at <= @cutoff
 returning key;
+
+-- name: SweepExpiredReplies :exec
+delete from idempotency_replies where status_code is not null and expires_at is not null and expires_at <= @now;
+
+-- name: FindMerchantByKeyHash :one
+select * from merchants where api_key_hash = @key_hash;
+
+-- name: ClearMerchantKeys :exec
+update merchants set api_key_hash = null where api_key_hash is not null;
+
+-- name: SetMerchantKey :execrows
+update merchants set api_key_hash = @key_hash where merchant_id = @merchant_id;
+
+-- name: InsertPaymentToken :exec
+insert into payment_tokens (token_hash, pan, expiry, merchant_id, checkout_session_id, max_amount_minor, currency, expires_at, created_at)
+values (@token_hash, @pan, @expiry, @merchant_id, @checkout_session_id, @max_amount_minor, @currency, @expires_at, @now);
+
+-- name: SpendPaymentToken :one
+-- One conditional update checks every bound and spends the token, so two requests for one token cannot both win.
+update payment_tokens set used_at = @now
+ where token_hash = @token_hash and used_at is null and expires_at > @now and merchant_id = @merchant_id
+   and checkout_session_id = @checkout_session_id and currency = @currency and max_amount_minor >= @amount_minor
+returning pan, expiry;
+
+-- name: GetPaymentToken :one
+select * from payment_tokens where token_hash = @token_hash;

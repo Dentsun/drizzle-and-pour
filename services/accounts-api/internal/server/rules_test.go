@@ -57,8 +57,8 @@ func TestValidLimit(t *testing.T) {
 
 func TestValidAgentName(t *testing.T) {
 	for name, want := range map[string]bool{"Shopper": true, "": false, "a\u0007b": false, strings.Repeat("a", 100): true, strings.Repeat("a", 101): false, "caf\u00e9 bot": true} {
-		if got := validAgentName(name); got != want {
-			t.Errorf("validAgentName(%q) = %v, want %v", name, got, want)
+		if got := validName(name); got != want {
+			t.Errorf("validName(%q) = %v, want %v", name, got, want)
 		}
 	}
 }

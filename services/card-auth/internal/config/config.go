@@ -31,6 +31,8 @@ type Config struct {
 	PolicyBudget, LedgerBudget time.Duration
 	// VoidInterval is the tick of the void loop (DRIZZLE_CARD_AUTH_VOID_INTERVAL, default 250ms).
 	VoidInterval time.Duration
+	// MarkBudget bounds the void_pending write that precedes a 91 (DRIZZLE_CARD_AUTH_MARK_BUDGET, default 20ms).
+	MarkBudget time.Duration
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -66,6 +68,7 @@ func Load() (Config, error) {
 		{"DRIZZLE_CARD_AUTH_POLICY_BUDGET", "20ms", &cfg.PolicyBudget},
 		{"DRIZZLE_CARD_AUTH_LEDGER_BUDGET", "30ms", &cfg.LedgerBudget},
 		{"DRIZZLE_CARD_AUTH_VOID_INTERVAL", "250ms", &cfg.VoidInterval},
+		{"DRIZZLE_CARD_AUTH_MARK_BUDGET", "20ms", &cfg.MarkBudget},
 	} {
 		v, err := time.ParseDuration(env(d.name, d.def))
 		if err != nil || v <= 0 {

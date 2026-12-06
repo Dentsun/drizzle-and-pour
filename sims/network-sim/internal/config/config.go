@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -24,6 +25,11 @@ type Config struct {
 	// ReplyTimeout is how long the simulator waits for a 0110 before it counts a timeout
 	// (DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT, default 2s).
 	ReplyTimeout time.Duration
+	// MerchantKeys are the acquirer API keys by merchant ID (DRIZZLE_NETWORK_SIM_MERCHANT_KEYS, `ID=key,ID=key`). Start-up makes
+	// them the only valid keys. The default is Shop3's public development key; never expose a simulator that uses it.
+	MerchantKeys map[string]string
+	// DevMerchantKeys is true when the variable was unset, so the public development key is in use.
+	DevMerchantKeys bool
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -45,6 +51,10 @@ func Load() (Config, error) {
 	if n := len(cfg.AcquirerID); n < 1 || n > 11 || strings.Trim(cfg.AcquirerID, "0123456789") != "" {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_ACQUIRER_ID must be 1 to 11 digits, got %q", cfg.AcquirerID)
 	}
+	if cfg.MerchantKeys, err = parseMerchantKeys(env("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", defaultMerchantKeys)); err != nil {
+		return Config{}, err
+	}
+	cfg.DevMerchantKeys = os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS") == ""
 	cfg.ReplyTimeout, err = time.ParseDuration(env("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT", "2s"))
 	if err != nil || cfg.ReplyTimeout <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT must be a positive duration such as 2s, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT"))
@@ -57,4 +67,26 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// defaultMerchantKeys gives Shop3 the development key its own default configuration sends, so the two start together.
+const defaultMerchantKeys = "SHOP30000000001=dev-acquirer-key-not-a-secret-0000"
+
+const minMerchantKeyLen = 24
+
+// parseMerchantKeys reads `ID=key,ID=key`. Keys are at least minMerchantKeyLen characters and no two merchants share one.
+func parseMerchantKeys(s string) (map[string]string, error) {
+	keys := map[string]string{}
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(s, ",") {
+		id, key, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok || id == "" || len(key) < minMerchantKeyLen || strings.ContainsAny(key, " \t") {
+			return nil, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS entries are ID=key with a key of at least %d characters and no spaces", minMerchantKeyLen)
+		}
+		if _, dup := keys[id]; dup || seen[key] {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS repeats a merchant or a key")
+		}
+		keys[id], seen[key] = key, true
+	}
+	return keys, nil
 }

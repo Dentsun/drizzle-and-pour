@@ -166,19 +166,24 @@ func (s *Sim) authorize(ctx context.Context, in AuthRequest, lose bool) (Outcome
 }
 
 func (s *Sim) newAuthorization(ctx context.Context, in AuthRequest) (db.Authorization, db.Merchant, error) {
+	return s.insertAuthorization(ctx, s.q, in)
+}
+
+// insertAuthorization stores the 0100 to send on q, which may be a transaction.
+func (s *Sim) insertAuthorization(ctx context.Context, q *db.Queries, in AuthRequest) (db.Authorization, db.Merchant, error) {
 	currency, authType, err := in.validate()
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
-	m, err := s.merchant(ctx, in.MerchantID)
+	m, err := merchantOn(ctx, q, in.MerchantID)
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
-	lifecycle, err := s.q.NextLifecycleID(ctx)
+	lifecycle, err := q.NextLifecycleID(ctx)
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
-	stan, err := s.q.NextSTAN(ctx)
+	stan, err := q.NextSTAN(ctx)
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
@@ -189,10 +194,10 @@ func (s *Sim) newAuthorization(ctx context.Context, in AuthRequest) (db.Authoriz
 		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), Now: now,
 	}
 	// The row is stored before the send, so a crash after it leaves a record of what may be in flight.
-	if err := s.q.InsertAuthorization(ctx, p); err != nil {
+	if err := q.InsertAuthorization(ctx, p); err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
-	a, err := s.q.GetAuthorization(ctx, p.LifecycleID)
+	a, err := q.GetAuthorization(ctx, p.LifecycleID)
 	return a, m, err
 }
 
@@ -321,7 +326,11 @@ func (s *Sim) send(ctx context.Context, req *moov.Message, timeout time.Duration
 }
 
 func (s *Sim) merchant(ctx context.Context, id string) (db.Merchant, error) {
-	m, err := s.q.GetMerchant(ctx, id)
+	return merchantOn(ctx, s.q, id)
+}
+
+func merchantOn(ctx context.Context, q *db.Queries, id string) (db.Merchant, error) {
+	m, err := q.GetMerchant(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Merchant{}, fmt.Errorf("%w: merchant %q", ErrNotFound, id)
 	}

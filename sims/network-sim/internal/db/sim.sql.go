@@ -56,7 +56,7 @@ func (q *Queries) AnswerReversal(ctx context.Context, arg AnswerReversalParams) 
 }
 
 const claimReply = `-- name: ClaimReply :one
-insert into idempotency_replies (scope, key, fingerprint, claimed_at) values ($1, $2, $3, $4)
+insert into idempotency_replies (scope, key, fingerprint, claimed_at, expires_at) values ($1, $2, $3, $4, $5)
 on conflict (scope, key) do nothing
 returning key
 `
@@ -66,6 +66,7 @@ type ClaimReplyParams struct {
 	Key         string
 	Fingerprint []byte
 	Now         time.Time
+	ExpiresAt   *time.Time
 }
 
 // No row back means the key already exists.
@@ -75,10 +76,20 @@ func (q *Queries) ClaimReply(ctx context.Context, arg ClaimReplyParams) (string,
 		arg.Key,
 		arg.Fingerprint,
 		arg.Now,
+		arg.ExpiresAt,
 	)
 	var key string
 	err := row.Scan(&key)
 	return key, err
+}
+
+const clearMerchantKeys = `-- name: ClearMerchantKeys :exec
+update merchants set api_key_hash = null where api_key_hash is not null
+`
+
+func (q *Queries) ClearMerchantKeys(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearMerchantKeys)
+	return err
 }
 
 const dropClaim = `-- name: DropClaim :exec
@@ -93,6 +104,22 @@ type DropClaimParams struct {
 func (q *Queries) DropClaim(ctx context.Context, arg DropClaimParams) error {
 	_, err := q.db.Exec(ctx, dropClaim, arg.Scope, arg.Key)
 	return err
+}
+
+const findMerchantByKeyHash = `-- name: FindMerchantByKeyHash :one
+select merchant_id, name, mcc, api_key_hash from merchants where api_key_hash = $1
+`
+
+func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Merchant, error) {
+	row := q.db.QueryRow(ctx, findMerchantByKeyHash, keyHash)
+	var i Merchant
+	err := row.Scan(
+		&i.MerchantID,
+		&i.Name,
+		&i.Mcc,
+		&i.ApiKeyHash,
+	)
+	return i, err
 }
 
 const getAuthorization = `-- name: GetAuthorization :one
@@ -123,18 +150,45 @@ func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Aut
 }
 
 const getMerchant = `-- name: GetMerchant :one
-select merchant_id, name, mcc from merchants where merchant_id = $1
+select merchant_id, name, mcc, api_key_hash from merchants where merchant_id = $1
 `
 
 func (q *Queries) GetMerchant(ctx context.Context, merchantID string) (Merchant, error) {
 	row := q.db.QueryRow(ctx, getMerchant, merchantID)
 	var i Merchant
-	err := row.Scan(&i.MerchantID, &i.Name, &i.Mcc)
+	err := row.Scan(
+		&i.MerchantID,
+		&i.Name,
+		&i.Mcc,
+		&i.ApiKeyHash,
+	)
+	return i, err
+}
+
+const getPaymentToken = `-- name: GetPaymentToken :one
+select token_hash, pan, expiry, merchant_id, checkout_session_id, max_amount_minor, currency, expires_at, used_at, created_at from payment_tokens where token_hash = $1
+`
+
+func (q *Queries) GetPaymentToken(ctx context.Context, tokenHash []byte) (PaymentToken, error) {
+	row := q.db.QueryRow(ctx, getPaymentToken, tokenHash)
+	var i PaymentToken
+	err := row.Scan(
+		&i.TokenHash,
+		&i.Pan,
+		&i.Expiry,
+		&i.MerchantID,
+		&i.CheckoutSessionID,
+		&i.MaxAmountMinor,
+		&i.Currency,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
 const getReply = `-- name: GetReply :one
-select scope, key, fingerprint, status_code, body, claimed_at from idempotency_replies where scope = $1 and key = $2
+select scope, key, fingerprint, status_code, body, claimed_at, expires_at from idempotency_replies where scope = $1 and key = $2
 `
 
 type GetReplyParams struct {
@@ -152,6 +206,7 @@ func (q *Queries) GetReply(ctx context.Context, arg GetReplyParams) (Idempotency
 		&i.StatusCode,
 		&i.Body,
 		&i.ClaimedAt,
+		&i.ExpiresAt,
 	)
 	return i, err
 }
@@ -189,6 +244,38 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		arg.AcquirerID,
 		arg.Stan,
 		arg.TransmittedAt,
+		arg.Now,
+	)
+	return err
+}
+
+const insertPaymentToken = `-- name: InsertPaymentToken :exec
+insert into payment_tokens (token_hash, pan, expiry, merchant_id, checkout_session_id, max_amount_minor, currency, expires_at, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type InsertPaymentTokenParams struct {
+	TokenHash         []byte
+	Pan               string
+	Expiry            string
+	MerchantID        string
+	CheckoutSessionID string
+	MaxAmountMinor    int64
+	Currency          string
+	ExpiresAt         time.Time
+	Now               time.Time
+}
+
+func (q *Queries) InsertPaymentToken(ctx context.Context, arg InsertPaymentTokenParams) error {
+	_, err := q.db.Exec(ctx, insertPaymentToken,
+		arg.TokenHash,
+		arg.Pan,
+		arg.Expiry,
+		arg.MerchantID,
+		arg.CheckoutSessionID,
+		arg.MaxAmountMinor,
+		arg.Currency,
+		arg.ExpiresAt,
 		arg.Now,
 	)
 	return err
@@ -258,6 +345,59 @@ func (q *Queries) NextSTAN(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const setMerchantKey = `-- name: SetMerchantKey :execrows
+update merchants set api_key_hash = $1 where merchant_id = $2
+`
+
+type SetMerchantKeyParams struct {
+	KeyHash    []byte
+	MerchantID string
+}
+
+func (q *Queries) SetMerchantKey(ctx context.Context, arg SetMerchantKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMerchantKey, arg.KeyHash, arg.MerchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const spendPaymentToken = `-- name: SpendPaymentToken :one
+update payment_tokens set used_at = $1
+ where token_hash = $2 and used_at is null and expires_at > $1 and merchant_id = $3
+   and checkout_session_id = $4 and currency = $5 and max_amount_minor >= $6
+returning pan, expiry
+`
+
+type SpendPaymentTokenParams struct {
+	Now               *time.Time
+	TokenHash         []byte
+	MerchantID        string
+	CheckoutSessionID string
+	Currency          string
+	AmountMinor       int64
+}
+
+type SpendPaymentTokenRow struct {
+	Pan    string
+	Expiry string
+}
+
+// One conditional update checks every bound and spends the token, so two requests for one token cannot both win.
+func (q *Queries) SpendPaymentToken(ctx context.Context, arg SpendPaymentTokenParams) (SpendPaymentTokenRow, error) {
+	row := q.db.QueryRow(ctx, spendPaymentToken,
+		arg.Now,
+		arg.TokenHash,
+		arg.MerchantID,
+		arg.CheckoutSessionID,
+		arg.Currency,
+		arg.AmountMinor,
+	)
+	var i SpendPaymentTokenRow
+	err := row.Scan(&i.Pan, &i.Expiry)
+	return i, err
+}
+
 const storeReply = `-- name: StoreReply :exec
 update idempotency_replies set status_code = $1, body = $2 where scope = $3 and key = $4
 `
@@ -279,22 +419,35 @@ func (q *Queries) StoreReply(ctx context.Context, arg StoreReplyParams) error {
 	return err
 }
 
+const sweepExpiredReplies = `-- name: SweepExpiredReplies :exec
+delete from idempotency_replies where status_code is not null and expires_at is not null and expires_at <= $1
+`
+
+func (q *Queries) SweepExpiredReplies(ctx context.Context, now *time.Time) error {
+	_, err := q.db.Exec(ctx, sweepExpiredReplies, now)
+	return err
+}
+
 const takeOverClaim = `-- name: TakeOverClaim :one
-update idempotency_replies set claimed_at = $1
-where scope = $2 and key = $3 and status_code is null and claimed_at <= $4
+update idempotency_replies set claimed_at = $1, fingerprint = $2, expires_at = $3
+where scope = $4 and key = $5 and status_code is null and claimed_at <= $6
 returning key
 `
 
 type TakeOverClaimParams struct {
-	Now    time.Time
-	Scope  string
-	Key    string
-	Cutoff time.Time
+	Now         time.Time
+	Fingerprint []byte
+	ExpiresAt   *time.Time
+	Scope       string
+	Key         string
+	Cutoff      time.Time
 }
 
 func (q *Queries) TakeOverClaim(ctx context.Context, arg TakeOverClaimParams) (string, error) {
 	row := q.db.QueryRow(ctx, takeOverClaim,
 		arg.Now,
+		arg.Fingerprint,
+		arg.ExpiresAt,
 		arg.Scope,
 		arg.Key,
 		arg.Cutoff,

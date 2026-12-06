@@ -38,6 +38,18 @@ type Agent struct {
 	OpeningAllocationStatus string
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
+	CreatedByClientID       *uuid.UUID
+}
+
+type ApiClient struct {
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Name       string
+	SecretHash []byte
+	Scopes     []string
+	Status     string
+	LastUsedAt *time.Time
+	CreatedAt  time.Time
 }
 
 type Card struct {
