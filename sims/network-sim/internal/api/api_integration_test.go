@@ -276,7 +276,7 @@ func TestAuthorizations_ConnectionClosedAfterSend_IsATimeoutAndIsStored(t *testi
 	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC))
 	pool := db.AppPool(4)
 	broken := &brokenIssuer{}
-	s, err := sim.New(pool, clk, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second})
+	s, err := sim.New(pool, clk, broken, sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second, RetryPause: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

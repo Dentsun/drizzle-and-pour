@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,11 +20,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
 
-const (
-	shutdownGrace = 10 * time.Second
-	// issuerWait is how long start-up retries the connection to card-auth, so the two can be started in any order.
-	issuerWait = 30 * time.Second
-)
+const shutdownGrace = 10 * time.Second
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -49,10 +44,7 @@ func run(ctx context.Context) error {
 	if err := pg.Healthy(ctx, pool); err != nil {
 		return err
 	}
-	issuer, err := dialIssuer(ctx, cfg.CardAuthAddr)
-	if err != nil {
-		return err
-	}
+	issuer := iso8583.NewRedialer(cfg.CardAuthAddr, func(err error) { slog.Warn("network-sim: issuer connection", "err", err) })
 	defer func() { _ = issuer.Close() }()
 
 	clk := clock.System()
@@ -82,22 +74,4 @@ func run(ctx context.Context) error {
 	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 	defer cancel()
 	return srv.Shutdown(drain)
-}
-
-// dialIssuer connects to card-auth, retrying for issuerWait. shortcut: the connection is not redialled once it is up,
-// so a card-auth restart needs a network-sim restart too; add a reconnecting Issuer when a scenario needs it.
-func dialIssuer(ctx context.Context, addr string) (*iso8583.Client, error) {
-	ctx, cancel := context.WithTimeout(ctx, issuerWait)
-	defer cancel()
-	for {
-		c, err := iso8583.Dial(ctx, addr, func(err error) { slog.Warn("network-sim: issuer connection", "err", err) })
-		if err == nil {
-			return c, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("card-auth %s: %w", addr, errors.Join(err, ctx.Err()))
-		case <-time.After(time.Second):
-		}
-	}
 }
