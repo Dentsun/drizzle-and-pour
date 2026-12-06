@@ -57,14 +57,14 @@ type Activity struct {
 func (s *Stack) CreateAPIClient(t testing.TB, c Customer, key string) (ClientCredentials, []byte) {
 	t.Helper()
 	var created ClientCredentials
-	raw := callKeyed(t, 2*time.Minute, http.MethodPost, s.AccountsURL+"/v1/api-clients", c.session, key, map[string]any{"name": "e2e", "scopes": []string{"agents"}}, http.StatusCreated, &created)
+	raw := callRaw(t, 2*time.Minute, http.MethodPost, s.AccountsURL+"/v1/api-clients", c.session, key, map[string]any{"name": "e2e", "scopes": []string{"agents"}}, http.StatusCreated, &created)
 	return created, raw
 }
 
 // ListAPIClients reads the customer's API clients and returns the raw body.
 func (s *Stack) ListAPIClients(t testing.TB, c Customer) []byte {
 	t.Helper()
-	return callKeyed(t, 2*time.Minute, http.MethodGet, s.AccountsURL+"/v1/api-clients", c.session, "", nil, http.StatusOK, nil)
+	return callRaw(t, 2*time.Minute, http.MethodGet, s.AccountsURL+"/v1/api-clients", c.session, "", nil, http.StatusOK, nil)
 }
 
 // RevokeAPIClient revokes the client as its customer.

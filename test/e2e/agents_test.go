@@ -100,7 +100,8 @@ func TestScenario_APIClient(t *testing.T) {
 	key := uuid.NewString()
 	created, _ := stack.CreateAPIClient(t, cust, key)
 	if created.Secret == "" || created.Status != "active" || !slices.Equal(created.Scopes, []string{"agents"}) {
-		t.Fatalf("created client %+v, want an active client with the agents scope and a secret", created)
+		t.Fatalf("created client %s has status %q, scopes %v, secret present %v; want an active client with the agents scope and a secret",
+			created.ID, created.Status, created.Scopes, created.Secret != "")
 	}
 	token := stack.ClientToken(t, created.ID, created.Secret, http.StatusOK)
 	cl := harness.APIClient{ID: created.ID, Token: token}
@@ -116,8 +117,8 @@ func TestScenario_APIClient(t *testing.T) {
 		t.Errorf("the client list carries the secret: %s", list)
 	}
 
-	if revoked := stack.RevokeAPIClient(t, cust, created.ID); revoked.Status != "revoked" {
-		t.Errorf("revoked client has status %q, want revoked", revoked.Status)
+	if revoked := stack.RevokeAPIClient(t, cust, created.ID); revoked.Status != "revoked" || revoked.Secret != "" {
+		t.Errorf("revoked client has status %q and secret present %v, want revoked without a secret", revoked.Status, revoked.Secret != "")
 	}
 	stack.ClientToken(t, created.ID, created.Secret, http.StatusUnauthorized)
 	if list := stack.ListAPIClients(t, cust); strings.Contains(string(list), created.Secret) {
@@ -152,13 +153,15 @@ func TestScenario_AgentSubAccounts(t *testing.T) {
 		want  int64
 	}{{"A", a, 5000}, {"B", b, 2000}} {
 		var allocations int
+		var amount int64
 		for _, tx := range stack.AgentActivity(t, cl, c.agent.Agent.ID).Transactions {
-			if tx.Type == "agent_allocate" && tx.AmountMinor == c.want {
+			if tx.Type == "agent_allocate" {
 				allocations++
+				amount = tx.AmountMinor
 			}
 		}
-		if allocations != 1 {
-			t.Errorf("agent %s has %d opening allocations of %d, want 1", c.name, allocations, c.want)
+		if allocations != 1 || amount != c.want {
+			t.Errorf("agent %s has %d allocations (last %d), want exactly one of %d", c.name, allocations, amount, c.want)
 		}
 	}
 

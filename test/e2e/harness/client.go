@@ -99,11 +99,11 @@ func call(t testing.TB, method, url, bearer string, body any, want int, into any
 
 func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string, body any, want int, into any) {
 	t.Helper()
-	callKeyed(t, timeout, method, url, bearer, "", body, want, into)
+	callRaw(t, timeout, method, url, bearer, "", body, want, into)
 }
 
-// callKeyed is call with an explicit Idempotency-Key on a POST (a new one when key is empty); it returns the raw reply body.
-func callKeyed(t testing.TB, timeout time.Duration, method, url, bearer, key string, body any, want int, into any) []byte {
+// callRaw is call with an explicit Idempotency-Key on a POST (a new one when key is empty); it also returns the raw reply body.
+func callRaw(t testing.TB, timeout time.Duration, method, url, bearer, key string, body any, want int, into any) []byte {
 	t.Helper()
 	var rd io.Reader
 	if body != nil {
