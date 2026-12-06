@@ -94,5 +94,5 @@ func expireHold(ctx context.Context, q *db.Queries, ev *events, id uuid.UUID, as
 	if err != nil {
 		return nil, err
 	}
-	return &expired, releaseFunds(ctx, q, ev, expired, hold.HeldMinor, eventsv1.HoldReleased_REASON_EXPIRED)
+	return &expired, releaseFunds(ctx, q, ev, expired, hold.HeldMinor, eventsv1.HoldReleased_REASON_EXPIRED, "")
 }

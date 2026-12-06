@@ -17,6 +17,8 @@ services:
       DRIZZLE_LEDGER_PG_PASSWORD: ${DRIZZLE_LEDGER_PG_PASSWORD:-ledger_app}
       # Read by init/03-accounts-role.sh.
       DRIZZLE_ACCOUNTS_PG_PASSWORD: ${DRIZZLE_ACCOUNTS_PG_PASSWORD:-accounts_app}
+      # Read by init/04-policy-role.sh.
+      DRIZZLE_POLICY_PG_PASSWORD: ${DRIZZLE_POLICY_PG_PASSWORD:-policy_app}
     ports:
       - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
     volumes:

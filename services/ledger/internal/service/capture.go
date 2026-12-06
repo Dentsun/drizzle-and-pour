@@ -248,7 +248,7 @@ func settleActiveHold(ctx context.Context, q *db.Queries, ev *events, hold db.Ho
 	if err != nil {
 		return nil, err
 	}
-	return &updated, releaseFunds(ctx, q, ev, updated, release, eventsv1.HoldReleased_REASON_CAPTURED)
+	return &updated, releaseFunds(ctx, q, ev, updated, release, eventsv1.HoldReleased_REASON_CAPTURED, "")
 }
 
 // replayCapture answers a repeated key from the stored transaction. The stored row must be this capture's own:

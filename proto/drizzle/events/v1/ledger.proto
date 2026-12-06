@@ -46,6 +46,9 @@ message HoldReleased {
   int64 released_minor = 3;
   int64 remaining_held_minor = 4;
   Reason reason = 5;
+  // Set when the release voided one increment: the key the increment was placed under, so a consumer can find the
+  // reservation it belongs to. Empty for every other release.
+  string increment_key = 6;
 }
 
 enum Direction {
