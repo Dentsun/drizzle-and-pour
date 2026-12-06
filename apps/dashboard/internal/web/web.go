@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -92,16 +94,17 @@ func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 }
 
 // setSession stores the API's JWT. MaxAge follows the token's own lifetime, so the cookie goes when the token does.
+// Lax, not Strict: a link from another site would otherwise arrive without the cookie and look like a lost session. POSTs
+// are guarded by the cross-origin check and every GET only reads.
 func setSession(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124 wants Secure always, which would keep the cookie off the plain-http local stack
-		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil,
+		Name: cookieName, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil,
 	})
 }
 
-// toLogin sends the browser to the log-in page and drops the cookie. A poll (htmx) must not follow a 303, because it
+// toLogin sends the browser to the log-in page. A poll (htmx) must not follow a 303, because it
 // would swap the log-in page into the fragment, so it is told to redirect the whole window instead.
 func toLogin(w http.ResponseWriter, r *http.Request) {
-	setSession(w, r, "", -1)
 	if r.Header.Get("HX-Request") == "true" {
 		w.Header().Set("HX-Redirect", loginPath)
 		w.WriteHeader(http.StatusNoContent)
@@ -125,9 +128,11 @@ func (s *server) live(title, path string, view func(ctx context.Context, bearer 
 		inner, err := view(ctx, c.Value)
 		switch {
 		case isStatus(err, http.StatusUnauthorized):
+			setSession(w, r, "", -1)
 			toLogin(w, r)
 			return
 		case err != nil:
+			slog.Warn("dashboard: page failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			inner = notice(failureNotice(err))
 		}
 		box := liveBox(path, inner)
@@ -145,7 +150,11 @@ func failureNotice(err error) string {
 	if errors.As(err, &api) {
 		return fmt.Sprintf("accounts-api refused the request (%s). It tries again in 2 seconds.", api.reason)
 	}
-	return "accounts-api is not reachable. It tries again in 2 seconds."
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "accounts-api is not reachable. It tries again in 2 seconds."
+	}
+	return "The page could not be loaded. It tries again in 2 seconds."
 }
 
 func (s *server) accountView(ctx context.Context, bearer string) (templ.Component, error) {
@@ -228,6 +237,7 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 		idem = uuid.NewString()
 	}
 	if err := s.api.signUp(r.Context(), cr, idem); err != nil {
+		slog.Warn("dashboard: sign-up failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
 		case isStatus(err, http.StatusConflict) && reasonOf(err) == "email_taken":
@@ -239,7 +249,9 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The customer exists now, so if the log-in that follows fails the log-in form is the place to retry.
-	s.startSession(w, r, cr, func(string) { http.Redirect(w, r, loginPath, http.StatusSeeOther) })
+	s.startSession(w, r, cr, func(string) {
+		render(w, r, loginPage(formPage{Email: cr.Email, Error: "Your account was created. Log in to continue."}))
+	})
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -257,6 +269,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request, cr credent
 	case isStatus(err, http.StatusUnauthorized), isStatus(err, http.StatusBadRequest):
 		fail("The email or password is wrong.")
 	default:
+		slog.Warn("dashboard: log-in failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		fail(serverTrouble)
 	}
 }

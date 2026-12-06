@@ -28,6 +28,7 @@ type fakeAccounts struct {
 	mu       sync.Mutex
 	bearer   string // the one token it accepts
 	expired  bool   // answers every authenticated call 401
+	logInErr bool   // answers log-in 503
 	created  int    // customers created
 	keys     map[string]bool
 	calls    []string
@@ -96,6 +97,10 @@ func (f *fakeAccounts) handler() http.Handler {
 		f.record(r)
 		var in struct{ Email, Password string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if f.logInErr {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
 		if in.Password != testPassword {
 			reply(w, 401, `{"reason":"invalid_credentials","message":"no"}`)
 			return
@@ -196,8 +201,8 @@ func TestSignup_CreatesTheCustomerLogsInAndGoesToTheAccount(t *testing.T) {
 		t.Fatalf("got %d to %q, want 303 to /account", rec.Code, rec.Header().Get("Location"))
 	}
 	c := sessionCookie(rec)
-	if c == nil || c.Value != g.fake.bearer || !c.HttpOnly || c.MaxAge != 900 {
-		t.Fatalf("session cookie = %+v, want the token, HttpOnly, 900 s", c)
+	if c == nil || c.Value != g.fake.bearer || !c.HttpOnly || c.MaxAge != 900 || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("session cookie = %+v, want the token, HttpOnly, SameSite=Lax, 900 s", c)
 	}
 	if g.fake.created != 1 {
 		t.Fatalf("created %d customers, want 1", g.fake.created)
@@ -289,6 +294,15 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	mustContain(t, rec.Body.String(), "123.45 USD", "25.00 USD", "98.45 USD", "10.01 USD", `hx-get="/account"`, `hx-trigger="every 2s"`)
 }
 
+func TestAccount_AgentListCutOff_SaysTheTotalIsShort(t *testing.T) {
+	g := newRig(t)
+	g.fake.agents[""] = `{"agents":[],"next_cursor":"p2"}`
+	g.fake.agents["p2"] = `{"agents":[],"next_cursor":"p3"}`
+	g.fake.agents["p3"] = `{"agents":[],"next_cursor":"p4"}`
+	g.fake.agents["p4"] = `{"agents":[],"next_cursor":"p5"}`
+	mustContain(t, g.get("/account").Body.String(), "Held by agents covers the newest agents only")
+}
+
 func TestAccount_NoAgents_ShowsZeroHeldByAgents(t *testing.T) {
 	g := newRig(t)
 	mustContain(t, g.get("/account").Body.String(), "Held by agents", "0.00 USD")
@@ -352,6 +366,13 @@ func TestPages_NoSession_RedirectToLogin(t *testing.T) {
 	}
 }
 
+func TestPages_NoSession_DoNotTouchTheCookie(t *testing.T) {
+	g := newRig(t)
+	if c := sessionCookie(g.do("GET", "/account", nil, "")); c != nil {
+		t.Fatalf("got a Set-Cookie %+v for a request that carried no cookie, want none", c)
+	}
+}
+
 func TestPages_ExpiredSession_RedirectToLoginAndClearTheCookie(t *testing.T) {
 	g := newRig(t)
 	g.fake.expired = true
@@ -390,6 +411,29 @@ func TestPages_AccountsAPIDown_ShowsANoticeAndKeepsPolling(t *testing.T) {
 		t.Fatalf("got %d, want the page with a notice", rec.Code)
 	}
 	mustContain(t, rec.Body.String(), "accounts-api is not reachable", `hx-trigger="every 2s"`)
+}
+
+func TestPages_UnexpectedReply_ShowsAGenericNotice(t *testing.T) {
+	g := newRig(t)
+	g.fake.account = `not json`
+	body := g.get("/account").Body.String()
+	mustContain(t, body, "could not be loaded", `hx-trigger="every 2s"`)
+	if strings.Contains(body, "not reachable") {
+		t.Error("a bad reply must not be reported as an unreachable accounts-api")
+	}
+}
+
+func TestSignup_LogInFails_ShowsTheLogInFormWithANote(t *testing.T) {
+	g := newRig(t)
+	g.fake.logInErr = true
+	rec := g.do("POST", "/signup", url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {"form-3"}}, "")
+	if rec.Code != http.StatusOK || sessionCookie(rec) != nil {
+		t.Fatalf("got %d with cookie %v, want the log-in form and no session", rec.Code, sessionCookie(rec))
+	}
+	mustContain(t, rec.Body.String(), "account was created", `value="`+testEmail+`"`)
+	if g.fake.created != 1 {
+		t.Fatalf("created %d customers, want 1", g.fake.created)
+	}
 }
 
 func TestPages_NeverShowTheToken(t *testing.T) {

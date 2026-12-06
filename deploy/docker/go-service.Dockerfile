@@ -1,6 +1,6 @@
 # One image recipe for every Go service (ADR 0057). Build from the repository root:
 #   docker build -f deploy/docker/go-service.Dockerfile --build-arg SERVICE=ledger .
-# SERVICE_DIR is services (the default) or sims. `--target migrate --build-arg GOOSE_VERSION=...` builds the one-shot
+# SERVICE_DIR is services (the default), sims or apps. `--target migrate --build-arg GOOSE_VERSION=...` builds the one-shot
 # migration image instead. The service image is last, so it is what a build without --target makes.
 
 # goose needs Go 1.26 or newer (see the Makefile), which `go install` downloads when asked to.

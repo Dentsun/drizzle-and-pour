@@ -97,7 +97,9 @@ templ accountBody(a account, agentsHeld int64, more bool) {
 			<tr><th>Available</th><td>{ FormatMoney(a.Available, a.Currency) }</td></tr>
 			<tr><th>Held by agents</th><td>{ FormatMoney(agentsHeld, a.Currency) }</td></tr>
 		</table>
-		@moreNote(more)
+		if more {
+			<p class="hint">Held by agents covers the newest agents only, so the real total may be higher.</p>
+		}
 	</section>
 }
 

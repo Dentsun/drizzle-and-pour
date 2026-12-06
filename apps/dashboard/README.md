@@ -42,7 +42,7 @@ None. The session is the cookie; every poll asks `accounts-api` again.
 
 ## Not in v0
 
-Marked with a `shortcut:` comment in `internal/web/web.go`: the Kafka consumer and payment timeline, buttons that drive the simulators, the operations view, "Connect Allowance", and paging of postings and agents.
+Marked with a `shortcut:` comment in `internal/web/web.go` and `client.go`: the Kafka consumer and payment timeline, buttons that drive the simulators, the operations view, "Connect Allowance", and paging of postings and agents.
 
 ## Generated code and the vendored script
 
