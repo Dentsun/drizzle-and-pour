@@ -189,6 +189,49 @@ func (q *Queries) ListAcceptedRecords(ctx context.Context, businessDate time.Tim
 	return items, nil
 }
 
+const listPendingRecords = `-- name: ListPendingRecords :many
+select id, file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency, interchange_minor, final, mcc, merchant, approval_code, status, match_kind, ledger_tx_id, created_at, updated_at from clearing_records where file_id = $1 and status = 'pending' order by seq
+`
+
+func (q *Queries) ListPendingRecords(ctx context.Context, fileID uuid.UUID) ([]ClearingRecord, error) {
+	rows, err := q.db.Query(ctx, listPendingRecords, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClearingRecord
+	for rows.Next() {
+		var i ClearingRecord
+		if err := rows.Scan(
+			&i.ID,
+			&i.FileID,
+			&i.Seq,
+			&i.LifecycleID,
+			&i.Kind,
+			&i.PanHmac,
+			&i.AmountMinor,
+			&i.Currency,
+			&i.InterchangeMinor,
+			&i.Final,
+			&i.Mcc,
+			&i.Merchant,
+			&i.ApprovalCode,
+			&i.Status,
+			&i.MatchKind,
+			&i.LedgerTxID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockFile = `-- name: LockFile :one
 select id, business_date, sha256, body_sha256, bytes, status, created_at, updated_at from clearing_files where id = $1 and business_date = $2 for update
 `
@@ -212,6 +255,50 @@ func (q *Queries) LockFile(ctx context.Context, arg LockFileParams) (ClearingFil
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const markRecordPosted = `-- name: MarkRecordPosted :execrows
+update clearing_records set status = 'posted', match_kind = $1, ledger_tx_id = $2, updated_at = $3
+where id = $4 and status = 'pending'
+`
+
+type MarkRecordPostedParams struct {
+	MatchKind  *string
+	LedgerTxID *string
+	Now        time.Time
+	ID         uuid.UUID
+}
+
+// No row means another attempt already handled the record.
+func (q *Queries) MarkRecordPosted(ctx context.Context, arg MarkRecordPostedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRecordPosted,
+		arg.MatchKind,
+		arg.LedgerTxID,
+		arg.Now,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markRecordUnknownCard = `-- name: MarkRecordUnknownCard :execrows
+update clearing_records set status = 'unknown_card', updated_at = $1
+where id = $2 and status = 'pending'
+`
+
+type MarkRecordUnknownCardParams struct {
+	Now time.Time
+	ID  uuid.UUID
+}
+
+func (q *Queries) MarkRecordUnknownCard(ctx context.Context, arg MarkRecordUnknownCardParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRecordUnknownCard, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setFileStatus = `-- name: SetFileStatus :exec
