@@ -16,6 +16,7 @@ import (
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/outbox"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/db"
 )
@@ -33,7 +34,7 @@ type decision struct {
 // path: mark the row void_pending, then answer from the row (markVoid).
 func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Message, string) {
 	start := h.clock.Now()
-	r, err := parseAuth(msg, h.opts.PANKey)
+	r, err := parseAuth(msg, h.opts.PANKey, h.clock.Now())
 	h.observe(ctx, "parse", start)
 	if err != nil {
 		slog.WarnContext(ctx, "card-auth: format error", "mti", "0100", "err", err)
@@ -165,9 +166,18 @@ func (h *Handler) placeHold(ctx context.Context, r *request, ledgerAccountID str
 	}
 	resp, err := h.ledger.PlaceHold(lctx, &ledgerv1.PlaceHoldRequest{
 		IdempotencyKey: "hold:" + r.lifecycle, AccountId: ledgerAccountID, LifecycleId: r.lifecycle, Amount: amount,
-		ExpiresAt: timestamppb.New(h.clock.Now().Add(holdLife(r.mcc))),
+		ExpiresAt: timestamppb.New(h.holdExpiry(r)),
 	})
 	return resp.GetHold(), err
+}
+
+// holdExpiry is when the hold ends. A message that carries the network's business date counts from the end of that date,
+// the instant pour closes the day at (platform/clock.EndOfDate); without one it counts from now.
+func (h *Handler) holdExpiry(r *request) time.Time {
+	if r.businessDate.IsZero() {
+		return h.clock.Now().Add(holdLife(r.mcc))
+	}
+	return clock.EndOfDate(r.businessDate).Add(holdLife(r.mcc))
 }
 
 func incrementKey(lifecycle, stan string) string { return "inc:" + lifecycle + ":" + stan }

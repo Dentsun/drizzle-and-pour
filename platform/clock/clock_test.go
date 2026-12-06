@@ -75,3 +75,17 @@ func TestFakeConcurrentUse(t *testing.T) {
 }
 
 var _ clock.Clock = (*clock.Fake)(nil)
+
+func TestEndOfDate_IsTheLastMicrosecondOfTheUTCDate(t *testing.T) {
+	zone := time.FixedZone("UTC-8", -8*3600)
+	for name, in := range map[string]time.Time{
+		"midnight": time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC),
+		"midday":   time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC),
+		"last":     time.Date(2026, 12, 5, 23, 59, 59, 999_999_000, time.UTC),
+		"zoned":    time.Date(2026, 12, 4, 20, 0, 0, 0, zone), // 04:00 UTC on the 5th
+	} {
+		if got, want := clock.EndOfDate(in), time.Date(2026, 12, 5, 23, 59, 59, 999_999_000, time.UTC); !got.Equal(want) || got.Location() != time.UTC {
+			t.Errorf("%s: EndOfDate = %v, want %v", name, got, want)
+		}
+	}
+}

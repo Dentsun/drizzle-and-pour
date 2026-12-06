@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	moov "github.com/moov-io/iso8583"
 	moverrors "github.com/moov-io/iso8583/errors"
@@ -52,6 +53,54 @@ func SetLifecycleID(msg *moov.Message, id string) error {
 		return errors.New("lifecycle ID must be 15 digits")
 	}
 	return msg.Field(62, id)
+}
+
+// SetBusinessDate sets DE15 to the MMDD of t's UTC date: the business date network-sim is on.
+func SetBusinessDate(msg *moov.Message, t time.Time) error {
+	return msg.Field(15, t.UTC().Format("0102"))
+}
+
+// BusinessDate returns the date DE15 names, at midnight UTC, and whether the message has one. DE15 carries no year, so
+// the year is the candidate nearest now. shortcut: that picks the right year only while the date is within half a year
+// of the real clock, which a demo that closes a few days at a time stays inside; carry a year if a run needs more.
+func BusinessDate(msg *moov.Message, now time.Time) (time.Time, bool, error) {
+	if msg.GetField(15) == nil {
+		return time.Time{}, false, nil
+	}
+	v, err := msg.GetString(15)
+	if err != nil {
+		return time.Time{}, false, plain(err)
+	}
+	if v == "" {
+		return time.Time{}, false, nil
+	}
+	if !allDigits(v, 4) {
+		return time.Time{}, false, errors.New("DE15 is not 4 digits")
+	}
+	month, _ := strconv.Atoi(v[:2])
+	day, _ := strconv.Atoi(v[2:])
+	now = now.UTC()
+	var best time.Time
+	for year := now.Year() - 1; year <= now.Year()+1; year++ {
+		c := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+		if c.Day() != day || int(c.Month()) != month { // 31 April, 29 February of a common year
+			continue
+		}
+		if best.IsZero() || absDuration(c.Sub(now)) < absDuration(best.Sub(now)) {
+			best = c
+		}
+	}
+	if best.IsZero() {
+		return time.Time{}, false, errors.New("DE15 is not a date")
+	}
+	return best, true, nil
+}
+
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
 }
 
 // MerchantID returns DE42 without its padding. The allowed-merchants list and the

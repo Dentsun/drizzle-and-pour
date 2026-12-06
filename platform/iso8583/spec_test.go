@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	moov "github.com/moov-io/iso8583"
 	moverrors "github.com/moov-io/iso8583/errors"
@@ -210,6 +211,70 @@ func TestUnpackNeverPanicsOnAnyTruncation(t *testing.T) {
 	for n := range len(valid) {
 		if _, err := iso8583.Unpack(valid[:n]); err == nil {
 			t.Fatalf("prefix of %d bytes unpacked without error", n)
+		}
+	}
+}
+
+func TestIso8583_DE15_RoundTrip(t *testing.T) {
+	msg := buildRequest(t)
+	if err := iso8583.SetBusinessDate(msg, time.Date(2026, 12, 5, 23, 59, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	packed, err := msg.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := iso8583.Unpack(packed)
+	if err != nil {
+		t.Fatalf("a 0100 with DE15 does not unpack: %v", err)
+	}
+	if v, _ := got.GetString(15); v != "1205" {
+		t.Errorf("DE15 = %q, want 1205", v)
+	}
+	date, ok, err := iso8583.BusinessDate(got, time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC))
+	if err != nil || !ok || !date.Equal(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("BusinessDate = %v, %v, %v, want 2026-12-05", date, ok, err)
+	}
+	raw := strings.Replace(string(packed), "1205", "12X5", 1)
+	if _, err := iso8583.Unpack([]byte(raw)); err == nil {
+		t.Error("a DE15 that is not digits was accepted")
+	}
+}
+
+func TestBusinessDate_AbsentIsNotAnError(t *testing.T) {
+	if _, ok, err := iso8583.BusinessDate(buildRequest(t), time.Now()); ok || err != nil {
+		t.Errorf("ok = %v, err = %v, want false and nil", ok, err)
+	}
+}
+
+func TestBusinessDate_YearIsTheCandidateNearestTheClock(t *testing.T) {
+	at := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 12, 0, 0, 0, time.UTC) }
+	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+	for _, tc := range []struct {
+		name, de15 string
+		now        time.Time
+		want       time.Time
+	}{
+		{"same year", "1205", at(2026, 12, 6), day(2026, 12, 5)},
+		{"new year, date still in the old year", "1231", at(2027, 1, 1), day(2026, 12, 31)},
+		{"new year, date already in the new year", "0101", at(2026, 12, 31), day(2027, 1, 1)},
+		{"leap day picks the next leap year", "0229", at(2027, 3, 1), day(2028, 2, 29)},
+		{"leap day in a leap year", "0229", at(2028, 2, 28), day(2028, 2, 29)},
+	} {
+		msg := buildRequest(t)
+		if err := msg.Field(15, tc.de15); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := iso8583.BusinessDate(msg, tc.now)
+		if err != nil || !ok || !got.Equal(tc.want) {
+			t.Errorf("%s: BusinessDate(%s, now %v) = %v, %v, %v, want %v", tc.name, tc.de15, tc.now, got, ok, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"1301", "0431", "0000", "1200"} {
+		msg := buildRequest(t)
+		_ = msg.Field(15, bad)
+		if _, _, err := iso8583.BusinessDate(msg, at(2026, 12, 6)); err == nil {
+			t.Errorf("DE15 %s was accepted", bad)
 		}
 	}
 }
