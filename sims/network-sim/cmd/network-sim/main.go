@@ -60,6 +60,9 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if cfg.DevMerchantKeys {
+		slog.Warn("network-sim: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS is unset, so the public development merchant key is valid; never expose this simulator")
+	}
 	if err := sim.SetMerchantKeys(ctx, pool, cfg.MerchantKeys); err != nil {
 		return err
 	}

@@ -429,14 +429,15 @@ func (q *Queries) SweepExpiredReplies(ctx context.Context, now *time.Time) error
 }
 
 const takeOverClaim = `-- name: TakeOverClaim :one
-update idempotency_replies set claimed_at = $1, fingerprint = $2
-where scope = $3 and key = $4 and status_code is null and claimed_at <= $5
+update idempotency_replies set claimed_at = $1, fingerprint = $2, expires_at = $3
+where scope = $4 and key = $5 and status_code is null and claimed_at <= $6
 returning key
 `
 
 type TakeOverClaimParams struct {
 	Now         time.Time
 	Fingerprint []byte
+	ExpiresAt   *time.Time
 	Scope       string
 	Key         string
 	Cutoff      time.Time
@@ -446,6 +447,7 @@ func (q *Queries) TakeOverClaim(ctx context.Context, arg TakeOverClaimParams) (s
 	row := q.db.QueryRow(ctx, takeOverClaim,
 		arg.Now,
 		arg.Fingerprint,
+		arg.ExpiresAt,
 		arg.Scope,
 		arg.Key,
 		arg.Cutoff,

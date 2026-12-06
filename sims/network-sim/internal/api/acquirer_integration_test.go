@@ -722,3 +722,34 @@ func TestAcquirer_TraceparentIsAccepted(t *testing.T) {
 		t.Errorf("%d %s, want 201", rec.Code, rec.Body.String())
 	}
 }
+
+// A takeover runs the retry's request, so the claim must carry the retry's body and the retry's token expiry: the stored
+// reply holds that token, and the old body's fingerprint would replay it for a request it does not answer.
+func TestPaymentToken_TakeOver_AdoptsTheRetrysBodyAndExpiry(t *testing.T) {
+	a := newAcq(t)
+	const scope = "acquirer:" + shopID + ":payment_tokens"
+	now := a.clock.Now()
+	stale, err := fingerprint([]byte(a.tokenBody(shopID, 1000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.handler.staleAfter = time.Minute
+	if _, err := a.db.Owner.Exec(context.Background(),
+		"insert into idempotency_replies (scope, key, fingerprint, claimed_at, expires_at) values ($1, 'k1', $2, $3, $4)",
+		scope, stale, now.Add(-2*time.Minute), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 2000)); status != http.StatusCreated {
+		t.Fatalf("takeover with another body: %d %s, want 201", status, body)
+	}
+	var expires time.Time
+	if err := a.db.Owner.QueryRow(context.Background(), "select expires_at from idempotency_replies where scope = $1 and key = 'k1'", scope).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	if want := now.Add(4 * time.Minute); !expires.Equal(want) {
+		t.Errorf("stored reply expires at %v, want the retry's token expiry %v", expires, want)
+	}
+	if status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 1000)); status != http.StatusConflict || !strings.Contains(body, "idempotency_conflict") {
+		t.Errorf("the abandoned body again: %d %s, want 409 idempotency_conflict", status, body)
+	}
+}

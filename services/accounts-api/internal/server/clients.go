@@ -130,6 +130,9 @@ func (s *Server) RevokeApiClient(w http.ResponseWriter, r *http.Request, id api.
 	writeValue(w, http.StatusOK, clientBody(row, ""))
 }
 
+// maxTokenFormBytes bounds the public token endpoint's form, which is one short grant_type.
+const maxTokenFormBytes = 4 << 10
+
 // CreateOauthToken is the client-credentials grant. An unknown client, a wrong secret and a revoked client are one 401,
 // reached by the same single statement, so nothing tells them apart.
 func (s *Server) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
@@ -139,6 +142,7 @@ func (s *Server) CreateOauthToken(w http.ResponseWriter, r *http.Request) {
 		invalidClient(w)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxTokenFormBytes)
 	if err := r.ParseForm(); err != nil || r.PostForm.Get("grant_type") != "client_credentials" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "grant_type must be client_credentials, sent as a form")
 		return

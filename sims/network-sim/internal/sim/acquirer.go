@@ -160,8 +160,9 @@ func (r TokenAuthRequest) Validate() error {
 // AuthorizeToken spends the token and stores the 0100 in one transaction, then sends it. A token that fails a check is
 // refused with ErrTokenRejected before any card message. Once the transaction commits the call always ends in an
 // Outcome (a timeout when no answer is in hand), so the API can store a reply. shortcut: a crash between the commit and
-// the stored reply leaves the token spent, so a retry under the same key is rejected; add a recovery that resends the
-// stored 0100 when a use needs it.
+// the stored reply, or a deliver error after it (a 0100 that cannot be built), leaves the token spent with an
+// authorization row in 'sent', and a retry under the same key answers 422 token_rejected; add a recovery that resends
+// the stored 0100 when a use needs it.
 func (s *Sim) AuthorizeToken(ctx context.Context, in TokenAuthRequest) (Outcome, error) {
 	a, m, err := s.spendAndStore(ctx, in)
 	if err != nil {

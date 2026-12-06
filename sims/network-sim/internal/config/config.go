@@ -28,6 +28,8 @@ type Config struct {
 	// MerchantKeys are the acquirer API keys by merchant ID (DRIZZLE_NETWORK_SIM_MERCHANT_KEYS, `ID=key,ID=key`). Start-up makes
 	// them the only valid keys. The default is Shop3's public development key; never expose a simulator that uses it.
 	MerchantKeys map[string]string
+	// DevMerchantKeys is true when the variable was unset, so the public development key is in use.
+	DevMerchantKeys bool
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -52,6 +54,7 @@ func Load() (Config, error) {
 	if cfg.MerchantKeys, err = parseMerchantKeys(env("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", defaultMerchantKeys)); err != nil {
 		return Config{}, err
 	}
+	cfg.DevMerchantKeys = os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS") == ""
 	cfg.ReplyTimeout, err = time.ParseDuration(env("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT", "2s"))
 	if err != nil || cfg.ReplyTimeout <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT must be a positive duration such as 2s, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT"))

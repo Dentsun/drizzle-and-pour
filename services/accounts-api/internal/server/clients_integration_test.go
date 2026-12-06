@@ -274,3 +274,13 @@ func TestAPIClient_OtherCustomersClientIsNotFound(t *testing.T) {
 func errStatus(status int, body string, err error) error {
 	return fmt.Errorf("status %d %s %v", status, body, err)
 }
+
+// The token endpoint is public, so it reads a small form only.
+func TestOAuthToken_OversizedForm_400(t *testing.T) {
+	e := newEnv(t)
+	cl := e.createClient(t, e.newCustomer(t, "alice"), "k1", clientBody)
+	status, body := e.exchange(t, cl.Id.String(), *cl.Secret, grant+"&pad="+strings.Repeat("a", 5<<10))
+	if status != http.StatusBadRequest || !strings.Contains(body, "invalid_request") {
+		t.Errorf("status %d %s, want 400 invalid_request", status, body)
+	}
+}

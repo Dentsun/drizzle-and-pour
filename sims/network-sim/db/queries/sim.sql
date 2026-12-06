@@ -52,7 +52,7 @@ update idempotency_replies set status_code = @status_code, body = @body where sc
 delete from idempotency_replies where scope = @scope and key = @key and status_code is null;
 
 -- name: TakeOverClaim :one
-update idempotency_replies set claimed_at = @now, fingerprint = @fingerprint
+update idempotency_replies set claimed_at = @now, fingerprint = @fingerprint, expires_at = sqlc.narg('expires_at')
 where scope = @scope and key = @key and status_code is null and claimed_at <= @cutoff
 returning key;
 

@@ -30,7 +30,7 @@ grant update (api_key_hash) on merchants to network_sim_app;
 grant select, insert on payment_tokens to network_sim_app;
 grant update (used_at) on payment_tokens to network_sim_app;
 -- A retry that takes over an abandoned claim takes over its request too.
-grant update (fingerprint) on idempotency_replies to network_sim_app;
+grant update (fingerprint, expires_at) on idempotency_replies to network_sim_app;
 
 -- +goose Down
 alter table idempotency_replies drop column expires_at;

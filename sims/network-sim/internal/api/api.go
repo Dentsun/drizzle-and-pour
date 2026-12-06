@@ -177,7 +177,7 @@ func (h *Handler) run(ctx context.Context, scope, key string, fp []byte, expires
 			return reply{int(*row.StatusCode), row.Body}, true
 		}
 		now := h.clock.Now()
-		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Fingerprint: fp, Now: now, Cutoff: now.Add(-h.staleFor(scope))}); err == nil {
+		if _, err := h.q.TakeOverClaim(ctx, db.TakeOverClaimParams{Scope: scope, Key: key, Fingerprint: fp, ExpiresAt: expiresAt, Now: now, Cutoff: now.Add(-h.staleFor(scope))}); err == nil {
 			return h.own(ctx, scope, key, exec), false
 		}
 		select {
