@@ -9,9 +9,9 @@ select * from merchants where merchant_id = @merchant_id;
 
 -- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
-                            transmitted_at, status, created_at, updated_at)
+                            transmitted_at, business_date, status, created_at, updated_at)
 values (@lifecycle_id, @pan, @expiry, @merchant_id, @amount_minor, @currency, @auth_type, @acquirer_id, @stan,
-        @transmitted_at, 'sent', @now, @now);
+        @transmitted_at, @business_date, 'sent', @now, @now);
 
 -- name: GetAuthorization :one
 select * from authorizations where lifecycle_id = @lifecycle_id;
@@ -81,3 +81,50 @@ returning pan, expiry;
 
 -- name: GetPaymentToken :one
 select * from payment_tokens where token_hash = @token_hash;
+
+-- name: GetOpenDate :one
+select open_date from business_date;
+
+-- name: SeedBusinessDate :exec
+insert into business_date (open_date) values (@open_date) on conflict (id) do nothing;
+
+-- name: LockBusinessDate :one
+-- The cut and every queued record take this row's lock, one at a time.
+select open_date, next_seq from business_date for update;
+
+-- name: NextRecordSeq :one
+-- Locks the row and hands out the next record number of the open date.
+update business_date set next_seq = next_seq + 1 returning open_date, (next_seq - 1)::integer as seq;
+
+-- name: AdvanceBusinessDate :exec
+update business_date set open_date = open_date + 1, next_seq = 1;
+
+-- name: GetRecordBySource :one
+select * from clearing_records where source = @source;
+
+-- name: InsertClearingRecord :one
+insert into clearing_records (business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at)
+values (@business_date, @seq, @source, @lifecycle_id, @kind, @pan, @amount_minor, @currency, @final, @mcc, @merchant, sqlc.narg('approval_code'), @now)
+returning id;
+
+-- name: ListRecordsForDate :many
+select * from clearing_records where business_date = @business_date order by seq;
+
+-- name: LifecycleTotals :one
+select coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
+       coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
+       coalesce(bool_or(final) filter (where kind = 'purchase'), false)::boolean as finalized
+from clearing_records where lifecycle_id = @lifecycle_id;
+
+-- name: AnsweredReversals :many
+select new_total_minor from reversals where lifecycle_id = @lifecycle_id and status = 'answered' and response_code = '00';
+
+-- name: InsertClearingFile :exec
+insert into clearing_files (business_date, source, bytes, sha256, record_count, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at)
+values (@business_date, @source, @bytes, @sha256, @record_count, @purchases_minor, @refunds_minor, @interchange_minor, @net_minor, @now);
+
+-- name: GetClearingFile :one
+select * from clearing_files where business_date = @business_date;
+
+-- name: GetClearingFileBySource :one
+select * from clearing_files where source = @source;

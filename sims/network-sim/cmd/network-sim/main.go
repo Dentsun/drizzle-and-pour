@@ -48,7 +48,9 @@ func run(ctx context.Context) error {
 	defer func() { _ = issuer.Close() }()
 
 	clk := clock.System()
-	s, err := sim.New(pool, clk, issuer, sim.Options{AcquirerID: cfg.AcquirerID, ReplyTimeout: cfg.ReplyTimeout})
+	s, err := sim.New(pool, clk, issuer, sim.Options{
+		AcquirerID: cfg.AcquirerID, ReplyTimeout: cfg.ReplyTimeout, Interchange: cfg.Interchange, ChainID: cfg.ChainID, SettlementAddress: cfg.SettlementAddress,
+	})
 	if err != nil {
 		return err
 	}

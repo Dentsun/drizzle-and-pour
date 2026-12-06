@@ -10,6 +10,15 @@ import (
 	"time"
 )
 
+const advanceBusinessDate = `-- name: AdvanceBusinessDate :exec
+update business_date set open_date = open_date + 1, next_seq = 1
+`
+
+func (q *Queries) AdvanceBusinessDate(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, advanceBusinessDate)
+	return err
+}
+
 const answerAuthorization = `-- name: AnswerAuthorization :exec
 update authorizations
 set status = 'answered', response_code = $1::text, approval_code = $2::text, updated_at = $3
@@ -53,6 +62,30 @@ func (q *Queries) AnswerReversal(ctx context.Context, arg AnswerReversalParams) 
 		arg.Stan,
 	)
 	return err
+}
+
+const answeredReversals = `-- name: AnsweredReversals :many
+select new_total_minor from reversals where lifecycle_id = $1 and status = 'answered' and response_code = '00'
+`
+
+func (q *Queries) AnsweredReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
+	rows, err := q.db.Query(ctx, answeredReversals, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*int64
+	for rows.Next() {
+		var new_total_minor *int64
+		if err := rows.Scan(&new_total_minor); err != nil {
+			return nil, err
+		}
+		items = append(items, new_total_minor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const claimReply = `-- name: ClaimReply :one
@@ -123,7 +156,7 @@ func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Me
 }
 
 const getAuthorization = `-- name: GetAuthorization :one
-select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at from authorizations where lifecycle_id = $1
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date from authorizations where lifecycle_id = $1
 `
 
 func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Authorization, error) {
@@ -145,6 +178,51 @@ func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Aut
 		&i.ApprovalCode,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.BusinessDate,
+	)
+	return i, err
+}
+
+const getClearingFile = `-- name: GetClearingFile :one
+select business_date, source, bytes, sha256, record_count, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at from clearing_files where business_date = $1
+`
+
+func (q *Queries) GetClearingFile(ctx context.Context, businessDate time.Time) (ClearingFile, error) {
+	row := q.db.QueryRow(ctx, getClearingFile, businessDate)
+	var i ClearingFile
+	err := row.Scan(
+		&i.BusinessDate,
+		&i.Source,
+		&i.Bytes,
+		&i.Sha256,
+		&i.RecordCount,
+		&i.PurchasesMinor,
+		&i.RefundsMinor,
+		&i.InterchangeMinor,
+		&i.NetMinor,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getClearingFileBySource = `-- name: GetClearingFileBySource :one
+select business_date, source, bytes, sha256, record_count, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at from clearing_files where source = $1
+`
+
+func (q *Queries) GetClearingFileBySource(ctx context.Context, source string) (ClearingFile, error) {
+	row := q.db.QueryRow(ctx, getClearingFileBySource, source)
+	var i ClearingFile
+	err := row.Scan(
+		&i.BusinessDate,
+		&i.Source,
+		&i.Bytes,
+		&i.Sha256,
+		&i.RecordCount,
+		&i.PurchasesMinor,
+		&i.RefundsMinor,
+		&i.InterchangeMinor,
+		&i.NetMinor,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -165,6 +243,17 @@ func (q *Queries) GetMerchant(ctx context.Context, merchantID string) (Merchant,
 	return i, err
 }
 
+const getOpenDate = `-- name: GetOpenDate :one
+select open_date from business_date
+`
+
+func (q *Queries) GetOpenDate(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, getOpenDate)
+	var open_date time.Time
+	err := row.Scan(&open_date)
+	return open_date, err
+}
+
 const getPaymentToken = `-- name: GetPaymentToken :one
 select token_hash, pan, expiry, merchant_id, checkout_session_id, max_amount_minor, currency, expires_at, used_at, created_at from payment_tokens where token_hash = $1
 `
@@ -182,6 +271,32 @@ func (q *Queries) GetPaymentToken(ctx context.Context, tokenHash []byte) (Paymen
 		&i.Currency,
 		&i.ExpiresAt,
 		&i.UsedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getRecordBySource = `-- name: GetRecordBySource :one
+select id, business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at from clearing_records where source = $1
+`
+
+func (q *Queries) GetRecordBySource(ctx context.Context, source string) (ClearingRecord, error) {
+	row := q.db.QueryRow(ctx, getRecordBySource, source)
+	var i ClearingRecord
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessDate,
+		&i.Seq,
+		&i.Source,
+		&i.LifecycleID,
+		&i.Kind,
+		&i.Pan,
+		&i.AmountMinor,
+		&i.Currency,
+		&i.Final,
+		&i.Mcc,
+		&i.Merchant,
+		&i.ApprovalCode,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -213,9 +328,9 @@ func (q *Queries) GetReply(ctx context.Context, arg GetReplyParams) (Idempotency
 
 const insertAuthorization = `-- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
-                            transmitted_at, status, created_at, updated_at)
+                            transmitted_at, business_date, status, created_at, updated_at)
 values ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, 'sent', $11, $11)
+        $10, $11, 'sent', $12, $12)
 `
 
 type InsertAuthorizationParams struct {
@@ -229,6 +344,7 @@ type InsertAuthorizationParams struct {
 	AcquirerID    string
 	Stan          string
 	TransmittedAt string
+	BusinessDate  time.Time
 	Now           time.Time
 }
 
@@ -244,9 +360,87 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		arg.AcquirerID,
 		arg.Stan,
 		arg.TransmittedAt,
+		arg.BusinessDate,
 		arg.Now,
 	)
 	return err
+}
+
+const insertClearingFile = `-- name: InsertClearingFile :exec
+insert into clearing_files (business_date, source, bytes, sha256, record_count, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+`
+
+type InsertClearingFileParams struct {
+	BusinessDate     time.Time
+	Source           string
+	Bytes            []byte
+	Sha256           string
+	RecordCount      int32
+	PurchasesMinor   int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+	NetMinor         int64
+	Now              time.Time
+}
+
+func (q *Queries) InsertClearingFile(ctx context.Context, arg InsertClearingFileParams) error {
+	_, err := q.db.Exec(ctx, insertClearingFile,
+		arg.BusinessDate,
+		arg.Source,
+		arg.Bytes,
+		arg.Sha256,
+		arg.RecordCount,
+		arg.PurchasesMinor,
+		arg.RefundsMinor,
+		arg.InterchangeMinor,
+		arg.NetMinor,
+		arg.Now,
+	)
+	return err
+}
+
+const insertClearingRecord = `-- name: InsertClearingRecord :one
+insert into clearing_records (business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at)
+values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+returning id
+`
+
+type InsertClearingRecordParams struct {
+	BusinessDate time.Time
+	Seq          int32
+	Source       string
+	LifecycleID  string
+	Kind         string
+	Pan          string
+	AmountMinor  int64
+	Currency     string
+	Final        bool
+	Mcc          string
+	Merchant     string
+	ApprovalCode *string
+	Now          time.Time
+}
+
+func (q *Queries) InsertClearingRecord(ctx context.Context, arg InsertClearingRecordParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertClearingRecord,
+		arg.BusinessDate,
+		arg.Seq,
+		arg.Source,
+		arg.LifecycleID,
+		arg.Kind,
+		arg.Pan,
+		arg.AmountMinor,
+		arg.Currency,
+		arg.Final,
+		arg.Mcc,
+		arg.Merchant,
+		arg.ApprovalCode,
+		arg.Now,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const insertPaymentToken = `-- name: InsertPaymentToken :exec
@@ -323,6 +517,82 @@ func (q *Queries) LeaveReversalUnanswered(ctx context.Context, arg LeaveReversal
 	return err
 }
 
+const lifecycleTotals = `-- name: LifecycleTotals :one
+select coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
+       coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
+       coalesce(bool_or(final) filter (where kind = 'purchase'), false)::boolean as finalized
+from clearing_records where lifecycle_id = $1
+`
+
+type LifecycleTotalsRow struct {
+	CapturedMinor int64
+	RefundedMinor int64
+	Finalized     bool
+}
+
+func (q *Queries) LifecycleTotals(ctx context.Context, lifecycleID string) (LifecycleTotalsRow, error) {
+	row := q.db.QueryRow(ctx, lifecycleTotals, lifecycleID)
+	var i LifecycleTotalsRow
+	err := row.Scan(&i.CapturedMinor, &i.RefundedMinor, &i.Finalized)
+	return i, err
+}
+
+const listRecordsForDate = `-- name: ListRecordsForDate :many
+select id, business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at from clearing_records where business_date = $1 order by seq
+`
+
+func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time) ([]ClearingRecord, error) {
+	rows, err := q.db.Query(ctx, listRecordsForDate, businessDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClearingRecord
+	for rows.Next() {
+		var i ClearingRecord
+		if err := rows.Scan(
+			&i.ID,
+			&i.BusinessDate,
+			&i.Seq,
+			&i.Source,
+			&i.LifecycleID,
+			&i.Kind,
+			&i.Pan,
+			&i.AmountMinor,
+			&i.Currency,
+			&i.Final,
+			&i.Mcc,
+			&i.Merchant,
+			&i.ApprovalCode,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockBusinessDate = `-- name: LockBusinessDate :one
+select open_date, next_seq from business_date for update
+`
+
+type LockBusinessDateRow struct {
+	OpenDate time.Time
+	NextSeq  int32
+}
+
+// The cut and every queued record take this row's lock, one at a time.
+func (q *Queries) LockBusinessDate(ctx context.Context) (LockBusinessDateRow, error) {
+	row := q.db.QueryRow(ctx, lockBusinessDate)
+	var i LockBusinessDateRow
+	err := row.Scan(&i.OpenDate, &i.NextSeq)
+	return i, err
+}
+
 const nextLifecycleID = `-- name: NextLifecycleID :one
 select nextval('lifecycle_id_seq')::bigint
 `
@@ -334,6 +604,23 @@ func (q *Queries) NextLifecycleID(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const nextRecordSeq = `-- name: NextRecordSeq :one
+update business_date set next_seq = next_seq + 1 returning open_date, (next_seq - 1)::integer as seq
+`
+
+type NextRecordSeqRow struct {
+	OpenDate time.Time
+	Seq      int32
+}
+
+// Locks the row and hands out the next record number of the open date.
+func (q *Queries) NextRecordSeq(ctx context.Context) (NextRecordSeqRow, error) {
+	row := q.db.QueryRow(ctx, nextRecordSeq)
+	var i NextRecordSeqRow
+	err := row.Scan(&i.OpenDate, &i.Seq)
+	return i, err
+}
+
 const nextSTAN = `-- name: NextSTAN :one
 select nextval('stan_seq')::bigint
 `
@@ -343,6 +630,15 @@ func (q *Queries) NextSTAN(ctx context.Context) (int64, error) {
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const seedBusinessDate = `-- name: SeedBusinessDate :exec
+insert into business_date (open_date) values ($1) on conflict (id) do nothing
+`
+
+func (q *Queries) SeedBusinessDate(ctx context.Context, openDate time.Time) error {
+	_, err := q.db.Exec(ctx, seedBusinessDate, openDate)
+	return err
 }
 
 const setMerchantKey = `-- name: SetMerchantKey :execrows

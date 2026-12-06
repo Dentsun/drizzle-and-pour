@@ -51,6 +51,11 @@ type Options struct {
 	// RetryPause is how long a reversal waits before it is sent again after the connection to the issuer closed, so a
 	// restarted issuer can be reached. Zero means one second.
 	RetryPause time.Duration
+	// Interchange is the starting value of the interchange switch, "off" (the default) or "flat".
+	Interchange string
+	// ChainID, SettlementAddress: where the settlement advice says to pay. The asset is USDC.
+	ChainID           int64
+	SettlementAddress string
 }
 
 // Faults are switches a test or a demo flips. They are process state: a restart clears them.
@@ -58,6 +63,10 @@ type Faults struct {
 	// LoseReplies makes every 0100 behave as if its 0110 never arrived: the network counts a timeout and sends a
 	// timeout reversal. The 0100 is still sent.
 	LoseReplies bool `json:"lose_replies"`
+	// BadControlTotal serves each clearing file with its trailer totals changed (the hash still matches the lines).
+	BadControlTotal bool `json:"bad_control_total"`
+	// BadChecksum serves each clearing file with a wrong sha256 in its trailer.
+	BadChecksum bool `json:"bad_checksum"`
 }
 
 // Sim is the simulator. It is safe for concurrent use.
@@ -67,7 +76,8 @@ type Sim struct {
 	clock  clock.Clock
 	issuer Issuer
 	opts   Options
-	lose   atomic.Bool
+	faults atomic.Pointer[Faults]
+	flat   atomic.Bool
 }
 
 // New builds a Sim over pool (the network_sim_app role) and an issuer.
@@ -78,14 +88,24 @@ func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim
 	if opts.RetryPause <= 0 {
 		opts.RetryPause = time.Second
 	}
-	return &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}, nil
+	switch opts.Interchange {
+	case "", "off", "flat":
+	default:
+		return nil, fmt.Errorf(`sim: Interchange must be "off" or "flat", got %q`, opts.Interchange)
+	}
+	s := &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}
+	s.faults.Store(&Faults{})
+	s.flat.Store(opts.Interchange == "flat")
+	return s, nil
 }
 
 // Faults returns the current switches.
-func (s *Sim) Faults() Faults { return Faults{LoseReplies: s.lose.Load()} }
+func (s *Sim) Faults() Faults { return *s.faults.Load() }
 
 // SetFaults replaces the switches.
-func (s *Sim) SetFaults(f Faults) { s.lose.Store(f.LoseReplies) }
+func (s *Sim) SetFaults(f Faults) { s.faults.Store(&f) }
+
+func (s *Sim) losing() bool { return s.faults.Load().LoseReplies }
 
 // AuthRequest asks for one authorization on a fresh lifecycle.
 type AuthRequest struct {
@@ -168,7 +188,7 @@ func (s *Sim) authorize(ctx context.Context, in AuthRequest, lose bool) (Outcome
 	if err != nil {
 		return Outcome{}, err
 	}
-	return s.deliver(ctx, a, m, lose || s.lose.Load())
+	return s.deliver(ctx, a, m, lose || s.losing())
 }
 
 func (s *Sim) newAuthorization(ctx context.Context, in AuthRequest) (db.Authorization, db.Merchant, error) {
@@ -193,11 +213,15 @@ func (s *Sim) insertAuthorization(ctx context.Context, q *db.Queries, in AuthReq
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
+	date, err := s.openDate(ctx, q)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
 	now := s.clock.Now()
 	p := db.InsertAuthorizationParams{
 		LifecycleID: fmt.Sprintf("%015d", lifecycle), Pan: in.PAN, Expiry: in.Expiry, MerchantID: m.MerchantID,
 		AmountMinor: in.AmountMinor, Currency: currency, AuthType: authType, AcquirerID: s.opts.AcquirerID,
-		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), Now: now,
+		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), BusinessDate: date, Now: now,
 	}
 	// The row is stored before the send, so a crash after it leaves a record of what may be in flight.
 	if err := q.InsertAuthorization(ctx, p); err != nil {

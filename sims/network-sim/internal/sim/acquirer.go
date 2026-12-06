@@ -168,7 +168,7 @@ func (s *Sim) AuthorizeToken(ctx context.Context, in TokenAuthRequest) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
-	return s.deliver(ctx, a, m, s.lose.Load())
+	return s.deliver(ctx, a, m, s.losing())
 }
 
 func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Authorization, db.Merchant, error) {
