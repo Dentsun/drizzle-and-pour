@@ -1,0 +1,280 @@
+openapi: 3.0.3
+info:
+  title: Drizzle accounts-api
+  version: 0.1.0
+  description: >-
+    The public REST API. JSON, JWT bearer auth except sign-up and login. Amounts are integer minor units. A refusal is
+    {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
+    email_taken, idempotency_conflict, ledger_unavailable, internal_error. The token decides the customer: an account
+    that is not the token's customer's answers exactly like an unknown one.
+security:
+  - bearerAuth: []
+paths:
+  /v1/customers:
+    post:
+      operationId: createCustomer
+      summary: Sign up. Creates the customer, the USD account and its ledger account.
+      description: >-
+        Idempotency-Key is required. The same key with the same email and password replays the stored reply; the same
+        key with a different body is 409 idempotency_conflict. Only 201 replies are stored.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: Created, or the stored reply of the same request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/sessions:
+    post:
+      operationId: createSession
+      summary: Log in. Returns a 15-minute JWT. An Idempotency-Key header is accepted and ignored, because the call writes nothing.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: Logged in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{id}:
+    get:
+      operationId: getAccount
+      summary: The account with its posted, held and available balance.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/transactions:
+    get:
+      operationId: listAccountTransactions
+      summary: Active holds and posted transactions, newest first, with cursor paging.
+      description: >-
+        Holds are listed on the first page only (no cursor). Pass next_cursor as cursor to continue; it is absent on
+        the last page.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - name: limit
+          in: query
+          required: false
+          description: Transactions per page, 1 to 200, default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivityPage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1 to 255 characters.
+      schema:
+        type: string
+    AccountId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Error:
+      description: A refusal.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [reason, message]
+      properties:
+        reason:
+          type: string
+        message:
+          type: string
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          description: 8 to 128 bytes.
+    Customer:
+      type: object
+      required: [customer_id, account_id, email]
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        email:
+          type: string
+    Session:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          description: Always Bearer.
+        expires_in:
+          type: integer
+          description: Seconds.
+    Account:
+      type: object
+      required: [id, customer_id, currency, mode, status, funding_source, posted_minor, held_minor, available_minor]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        currency:
+          type: string
+        mode:
+          type: string
+          enum: [usd, usdc_visible]
+        status:
+          type: string
+          enum: [active, frozen, closed]
+        funding_source:
+          type: string
+          enum: [custodial]
+        posted_minor:
+          type: integer
+          format: int64
+        held_minor:
+          type: integer
+          format: int64
+        available_minor:
+          type: integer
+          format: int64
+    Transaction:
+      type: object
+      required: [id, type, business_date, amount_minor, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        business_date:
+          type: string
+          description: YYYY-MM-DD.
+        amount_minor:
+          type: integer
+          format: int64
+          description: Signed effect on this account's balance.
+        created_at:
+          type: string
+          format: date-time
+    Hold:
+      type: object
+      required: [id, lifecycle_id, held_minor, expires_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        lifecycle_id:
+          type: string
+        held_minor:
+          type: integer
+          format: int64
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ActivityPage:
+      type: object
+      required: [holds, transactions]
+      properties:
+        holds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Hold'
+        transactions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+        next_cursor:
+          type: string

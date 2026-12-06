@@ -1,0 +1,6 @@
+# models and chi-server only: strict-server output needs oapi-codegen/runtime v1.9, which needs Go 1.26 (ADR 0039).
+package: api
+generate:
+  models: true
+  chi-server: true
+output: ../internal/api/api.gen.go

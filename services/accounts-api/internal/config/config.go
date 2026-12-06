@@ -1,0 +1,55 @@
+// Package config reads accounts-api's DRIZZLE_ environment variables.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+)
+
+// MinJWTKeyBytes is the shortest HS256 key accepted: the size of the hash output.
+const MinJWTKeyBytes = 32
+
+// Config is accounts-api's runtime configuration.
+type Config struct {
+	// Addr is the HTTP listen address (DRIZZLE_ACCOUNTS_ADDR, default 127.0.0.1:8090).
+	Addr string
+	// PG connects as the accounts_app role. Host and port come from DRIZZLE_PG_HOST and _PORT; the user, password and
+	// database come only from DRIZZLE_ACCOUNTS_PG_*, because DRIZZLE_PG_USER is the table owner.
+	PG pg.Config
+	// JWTKey signs customer tokens (DRIZZLE_ACCOUNTS_JWT_KEY, required, at least 32 bytes).
+	JWTKey []byte
+	// LedgerTarget is the ledger's gRPC address (DRIZZLE_LEDGER_TARGET, default localhost:9101).
+	LedgerTarget string
+}
+
+// Load reads the configuration; empty or unset variables mean the default, except the JWT key, which has none.
+func Load() (Config, error) {
+	cfg, err := pg.LoadConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.User = env("DRIZZLE_ACCOUNTS_PG_USER", "accounts_app")
+	cfg.Password = env("DRIZZLE_ACCOUNTS_PG_PASSWORD", "accounts_app")
+	cfg.Database = env("DRIZZLE_ACCOUNTS_PG_DATABASE", "accounts")
+	key := []byte(os.Getenv("DRIZZLE_ACCOUNTS_JWT_KEY"))
+	switch {
+	case len(key) == 0:
+		return Config{}, errors.New("config: DRIZZLE_ACCOUNTS_JWT_KEY is required")
+	case len(key) < MinJWTKeyBytes:
+		return Config{}, fmt.Errorf("config: DRIZZLE_ACCOUNTS_JWT_KEY must be at least %d bytes", MinJWTKeyBytes)
+	}
+	return Config{
+		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key,
+		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+	}, nil
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

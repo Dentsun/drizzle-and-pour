@@ -1,0 +1,84 @@
+// Command accounts-api serves the public REST API.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/server"
+)
+
+const shutdownGrace = 10 * time.Second
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("accounts-api stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	pool, err := pg.NewPool(ctx, cfg.PG)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	// Plaintext gRPC: the ledger is on the same host or network in v1.
+	conn, err := grpc.NewClient(cfg.LedgerTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+	if err != nil {
+		return fmt.Errorf("ledger client %s: %w", cfg.LedgerTarget, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, clock.System())
+	if err != nil {
+		return err
+	}
+	lis, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
+	}
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(func(ctx context.Context) error { return pg.Healthy(ctx, pool) }),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		if err := httpSrv.Shutdown(grace); err != nil {
+			slog.Error("accounts-api shutdown", "err", err)
+		}
+	}()
+	slog.Info("accounts-api listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "ledger", cfg.LedgerTarget)
+	if err := httpSrv.Serve(lis); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

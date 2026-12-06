@@ -115,7 +115,8 @@ Other pieces: a dashboard and the `drizzlectl` CLI, a mock USDC contract (Foundr
 **State.**
 - M0 done: Compose stacks (Postgres, Kafka and Connect, Anvil, Temporal, observability), the platform packages, CI, the three spikes (an ISO 8583 round trip, the outbox through Debezium to Kafka, an HSM-signed transaction accepted by Anvil), memory measured against the 12 GB budget.
 - M1 done: the ledger service with all RPCs, idempotency, holds (place, increment, release, capture, expire), events through the outbox, property tests, `TrialBalance`, the invariant job. Merged as PRs #59 to #64 and #68.
-- Everything else (`card-auth`, `policy`, `accounts-api`, `pour`, `recon`, `treasury`, both sims, both apps) is a README and a `.gitkeep`. The signer has only its HSM code.
+- Everything else (`card-auth`, `policy`, `pour`, `recon`, `treasury`, both sims, both apps) is a README and a `.gitkeep`. The signer has only its HSM code.
+- `accounts-api` (M2 task 2.3): four REST routes (sign-up, login, account balance, account activity) plus `/healthz` and `/readyz`, its own `accounts` database with the `accounts_app` role, and the ledger's list filters by account (ADR 0041).
 - Build order: M2 authorization, M3 clearing, M4 treasury (can run beside M2 and M3), M5 settlement and recon (the interview-ready point), M6 USD account mode, M7 demo and deploy.
 
 ## 4. Decision log
@@ -164,6 +165,9 @@ Status: **Accepted** (an ADR exists), **Decided** (settled by the owner, ADR sti
 | 0036 | Whole-lifecycle tombstones stay on the seeded `suspense` account | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | `account_id` on `ReleaseHoldRequest`; nullable `holds.account_id` | Works, tested, invisible to balances; the account is not always known at reversal time |
 | 0037 | One void per increment, enforced in the ledger (written in M2 task 2.1b) | Accepted (picked on Denton's delegation, confirmed 2026-12-04) | Rely on `card-auth` deriving the void key | A guarantee in the ledger, not a convention in its one caller; M2 adds real retry paths |
 | 0038 | Acquirer API conventions: OpenAPI 3.0.3, one error shape, declines as HTTP 200, timeout reply `91`, `YYMM` expiry; the contract is checked by a `kin-openapi` test and by `oapi-codegen` in `make lint` | Accepted (picked on Denton's delegation, 2026-12-05) | `oapi-codegen` alone; `libopenapi`; HTTP 402 for declines; a server URL in the file | A misspelt field or a stale example fails the build; no port is fixed early |
+| 0039 | `accounts-api` REST: contract first, `oapi-codegen` models and chi routes only (runtime v1.8.0, no strict-server), deny-by-default auth guard, one `{"reason","message"}` error shape, the token decides the customer, argon2id and 15-minute HS256 tokens | Accepted | strict-server on Go 1.26; auth in the generated middleware; 403 for a foreign account | The module stays on Go 1.25.4; auth runs before parameter binding |
+| 0040 | REST idempotency keys are claimed and stored in the request transaction; sign-up derives the account ID from the key so a retry reuses the ledger account | Accepted | A random ID with ledger call first; a pending row committed first | One transaction, no orphan ledger accounts, no recovery state |
+| 0041 | The ledger's list RPCs gain `account_id`, `newest_first` and (holds) `status`; `accounts-api` shows active holds plus posted transactions newest first | Accepted | One merged stream with a compound cursor; filtering in `accounts-api` | Additive proto change; one cursor; no ledger reads outside the ledger |
 
 ### 4b. Product and design decisions from the spec
 
@@ -272,3 +276,4 @@ Found during the 2026-12-04 review; none is a code bug.
 | 2026-12-04 | Sprint decisions (pickforme, confirmed): ADRs 0035 and 0036; 0037 planned for task 2.1b; M2 plan amended. |
 | 2026-12-05 | Task 2.1b: ADR 0037 accepted; hold_events.voids_key and a partial unique index make the ledger void each increment once. |
 | 2026-12-05 | Task 2.2: `Reason` and `Money` moved to `drizzle.common.v1` (ADR 0028); `REASON_MERCHANT_NOT_ALLOWED` (14) and `REASON_SPENDER_EXPIRED` (15) added. |
+| 2026-12-05 | Task 2.3: ADRs 0039 to 0041; `accounts-api` serves sign-up, login, account and activity over REST; the ledger list RPCs gain account, order and status filters. |
