@@ -1,0 +1,243 @@
+package harness
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Customer is a signed-up customer with a session.
+type Customer struct {
+	AccountID string
+	LedgerKey string // the ledger account code, customer:<account id>
+	session   string
+}
+
+// Card is an issued card. Number is known only from the reply that issued it.
+type Card struct {
+	ID     string `json:"id"`
+	Number string `json:"number"`
+	Expiry string `json:"expiry"`
+}
+
+// Balance is an account's balance in minor units.
+type Balance struct {
+	Posted    int64 `json:"posted_minor"`
+	Held      int64 `json:"held_minor"`
+	Available int64 `json:"available_minor"`
+}
+
+// Hold is an active hold from the account's activity list.
+type Hold struct {
+	LifecycleID string `json:"lifecycle_id"`
+	HeldMinor   int64  `json:"held_minor"`
+}
+
+// Outcome mirrors network-sim's reply to one message.
+type Outcome struct {
+	LifecycleID         string `json:"lifecycle_id"`
+	STAN                string `json:"stan"`
+	ResponseCode        string `json:"response_code"`
+	ApprovalCode        string `json:"approval_code"`
+	TimedOut            bool   `json:"timed_out"`
+	TimeoutReversalCode string `json:"timeout_reversal_code"`
+}
+
+// Step is one message of a scenario.
+type Step struct {
+	Name         string `json:"name"`
+	ExpectedCode string `json:"expected_code"`
+	Outcome
+}
+
+// Scenario is network-sim's reply to a scenario call.
+type Scenario struct {
+	Scenario string `json:"scenario"`
+	Steps    []Step `json:"steps"`
+}
+
+// Codes lists the response codes of the steps, in order.
+func (s Scenario) Codes() []string {
+	out := make([]string, len(s.Steps))
+	for i, st := range s.Steps {
+		out[i] = st.ResponseCode
+	}
+	return out
+}
+
+// CheckExpected fails the test for every step whose script names a code the issuer did not answer.
+func (s Scenario) CheckExpected(t testing.TB) {
+	t.Helper()
+	for _, st := range s.Steps {
+		if st.ExpectedCode != "" && st.ResponseCode != st.ExpectedCode {
+			t.Errorf("%s / %s: answered %q, the scenario expects %q", s.Scenario, st.Name, st.ResponseCode, st.ExpectedCode)
+		}
+	}
+}
+
+// Show prints a scenario's replies, so a run of make test-e2e shows what each one answered.
+func (s Scenario) Show(t testing.TB) {
+	t.Helper()
+	for _, st := range s.Steps {
+		t.Logf("%s / %s: code %q approval %q lifecycle %s stan %s timed_out=%v timeout_reversal=%q",
+			s.Scenario, st.Name, st.ResponseCode, st.ApprovalCode, st.LifecycleID, st.STAN, st.TimedOut, st.TimeoutReversalCode)
+	}
+}
+
+func call(t testing.TB, method, url, bearer string, body any, want int, into any) {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPost {
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, url, resp.StatusCode, want, got)
+	}
+	if into != nil {
+		if err := json.Unmarshal(got, into); err != nil {
+			t.Fatalf("%s %s: %v: %s", method, url, err, got)
+		}
+	}
+}
+
+// NewCustomer signs a customer up and logs in.
+func (s *Stack) NewCustomer(t testing.TB) Customer {
+	t.Helper()
+	creds := map[string]string{"email": uuid.NewString() + "@example.test", "password": randomHex(16)}
+	var cust struct {
+		AccountID string `json:"account_id"`
+	}
+	call(t, http.MethodPost, s.AccountsURL+"/v1/customers", "", creds, http.StatusCreated, &cust)
+	var sess struct {
+		AccessToken string `json:"access_token"`
+	}
+	call(t, http.MethodPost, s.AccountsURL+"/v1/sessions", "", creds, http.StatusOK, &sess)
+	return Customer{AccountID: cust.AccountID, LedgerKey: "customer:" + cust.AccountID, session: sess.AccessToken}
+}
+
+// IssueCard issues a card on the customer's account.
+func (s *Stack) IssueCard(t testing.TB, c Customer) Card {
+	t.Helper()
+	var card Card
+	call(t, http.MethodPost, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/cards", c.session, nil, http.StatusCreated, &card)
+	if card.Number == "" {
+		t.Fatal("the issuing reply carried no card number")
+	}
+	return card
+}
+
+// PatchCard changes a card: status, limits or blocked categories.
+func (s *Stack) PatchCard(t testing.TB, c Customer, card Card, patch map[string]any) {
+	t.Helper()
+	call(t, http.MethodPatch, s.AccountsURL+"/v1/cards/"+card.ID, c.session, patch, http.StatusOK, nil)
+}
+
+// Fund credits the customer's account through the ledger (ADR 0032).
+func (s *Stack) Fund(t testing.TB, c Customer, amountMinor int64) {
+	t.Helper()
+	if _, err := s.Funder.Credit(context.Background(), "e2e-fund:"+uuid.NewString(), c.LedgerKey, amountMinor); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Balance reads the account's balance through the public API.
+func (s *Stack) Balance(t testing.TB, c Customer) Balance {
+	t.Helper()
+	var b Balance
+	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID, c.session, nil, http.StatusOK, &b)
+	return b
+}
+
+// Holds lists the account's active holds.
+func (s *Stack) Holds(t testing.TB, c Customer) []Hold {
+	t.Helper()
+	var page struct {
+		Holds []Hold `json:"holds"`
+	}
+	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/transactions", c.session, nil, http.StatusOK, &page)
+	return page.Holds
+}
+
+// Scenario plays a named network-sim scenario.
+func (s *Stack) Scenario(t testing.TB, name string, params any) Scenario {
+	t.Helper()
+	var res Scenario
+	call(t, http.MethodPost, s.NetworkSimURL+"/v1/scenarios/"+name, "", params, http.StatusOK, &res)
+	res.Show(t)
+	res.CheckExpected(t)
+	return res
+}
+
+// Authorize sends one 0100 through network-sim.
+func (s *Stack) Authorize(t testing.TB, card Card, amountMinor int64, merchantID string) Outcome {
+	t.Helper()
+	var o Outcome
+	body := map[string]any{"pan": card.Number, "expiry": card.Expiry, "amount_minor": amountMinor, "merchant_id": merchantID}
+	call(t, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, http.StatusOK, &o)
+	return o
+}
+
+// Reverse sends one 0400 through network-sim.
+func (s *Stack) Reverse(t testing.TB, lifecycleID string) Outcome {
+	t.Helper()
+	var o Outcome
+	call(t, http.MethodPost, s.NetworkSimURL+"/v1/reversals", "", map[string]any{"lifecycle_id": lifecycleID}, http.StatusOK, &o)
+	return o
+}
+
+// ProbeUntil taps an unfunded card until the issuer answers want. policy learns a card and its changes from Kafka, so
+// there is nothing to read that says it has caught up; an unfunded tap that is declined by the rule under test proves
+// it has, and an unfunded tap can never leave a hold (the ledger refuses it with 51 before any hold exists).
+func (s *Stack) ProbeUntil(t testing.TB, card Card, amountMinor int64, merchantID, want string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		if last = s.Authorize(t, card, amountMinor, merchantID).ResponseCode; last == want {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("policy did not reach code %s for the card within 60s (last answer %q): the events may not be flowing, check make connectors", want, last)
+}
+
+// Eventually polls cond until it is true or the time is up.
+func Eventually(t testing.TB, what string, within time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not true within %s", what, within)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
