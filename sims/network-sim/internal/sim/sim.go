@@ -48,6 +48,9 @@ type Options struct {
 	AcquirerID string
 	// ReplyTimeout is how long a 0100 waits for its 0110.
 	ReplyTimeout time.Duration
+	// RetryPause is how long a reversal waits before it is sent again after the connection to the issuer closed, so a
+	// restarted issuer can be reached. Zero means one second.
+	RetryPause time.Duration
 }
 
 // Faults are switches a test or a demo flips. They are process state: a restart clears them.
@@ -71,6 +74,9 @@ type Sim struct {
 func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim, error) {
 	if opts.AcquirerID == "" || opts.ReplyTimeout <= 0 {
 		return nil, errors.New("sim: AcquirerID and ReplyTimeout are required")
+	}
+	if opts.RetryPause <= 0 {
+		opts.RetryPause = time.Second
 	}
 	return &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}, nil
 }
@@ -301,13 +307,20 @@ func (s *Sim) reverse(ctx context.Context, a db.Authorization, m db.Merchant, ne
 	out := Outcome{LifecycleID: a.LifecycleID, STAN: r.Stan}
 	timeout := max(s.opts.ReplyTimeout, minReversalTimeout)
 	var reply *moov.Message
-	for range reversalAttempts {
-		// Sequential retries of one message: the client keeps one waiter per message identity.
-		if reply, err = s.send(ctx, req, timeout); !errors.Is(err, iso8583.ErrTimeout) {
+	for attempt := range reversalAttempts {
+		if attempt > 0 && errors.Is(err, iso8583.ErrClosed) {
+			select {
+			case <-time.After(s.opts.RetryPause):
+			case <-ctx.Done():
+			}
+		}
+		// Sequential retries of one message: the client keeps one waiter per message identity. A closed connection is
+		// retried like a timeout: the 0400 is idempotent at the issuer, and the redialled connection carries it.
+		if reply, err = s.send(ctx, req, timeout); !errors.Is(err, iso8583.ErrTimeout) && !errors.Is(err, iso8583.ErrClosed) {
 			break
 		}
 	}
-	if errors.Is(err, iso8583.ErrTimeout) {
+	if errors.Is(err, iso8583.ErrTimeout) || errors.Is(err, iso8583.ErrClosed) {
 		out.TimedOut = true
 		slog.Warn("reversal unanswered", "lifecycle_id", a.LifecycleID, "stan", r.Stan, "attempts", reversalAttempts)
 		return out, s.q.LeaveReversalUnanswered(ctx, db.LeaveReversalUnansweredParams{Now: s.clock.Now(), LifecycleID: r.LifecycleID, Stan: r.Stan})

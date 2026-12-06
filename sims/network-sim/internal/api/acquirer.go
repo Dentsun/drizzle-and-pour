@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 )
 
@@ -62,9 +61,7 @@ func acquirerFailure(err error) reply {
 	case errors.Is(err, sim.ErrInvalidCard):
 		return errorReply(http.StatusUnprocessableEntity, "invalid_card", err.Error())
 	}
-	if !errors.Is(err, iso8583.ErrClosed) {
-		slog.Error("acquirer request failed", "err", err)
-	}
+	slog.Error("acquirer request failed", "err", err)
 	return unavailable()
 }
 
