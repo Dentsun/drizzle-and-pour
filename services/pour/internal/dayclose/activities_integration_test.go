@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
@@ -30,6 +31,9 @@ type env struct {
 	db     *pourtest.DB
 	sim    *pourtest.NetworkSim
 	secret []byte
+	ledger *pourtest.FakeLedger
+	policy *pourtest.FakePolicy
+	a      *dayclose.Activities
 	acts   *testsuite.TestActivityEnvironment
 }
 
@@ -37,14 +41,21 @@ type env struct {
 // pour_app with a two-connection pool.
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{db: pourtest.New(t), sim: pourtest.StartNetworkSim(t), secret: pourtest.HMACSecret(t)}
-	var suite testsuite.WorkflowTestSuite
-	e.acts = suite.NewTestActivityEnvironment()
-	e.acts.RegisterActivity(&dayclose.Activities{
+	e := &env{db: pourtest.New(t), sim: pourtest.StartNetworkSim(t), secret: pourtest.HMACSecret(t),
+		ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy()}
+	e.a = &dayclose.Activities{
 		Pool: e.db.AppPool(2), HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret,
-		Clock: clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)),
-	})
+		Clock: clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)), Ledger: e.ledger, Policy: e.policy,
+	}
+	e.acts = newActs(e.a)
 	return e
+}
+
+func newActs(a *dayclose.Activities) *testsuite.TestActivityEnvironment {
+	var suite testsuite.WorkflowTestSuite
+	acts := suite.NewTestActivityEnvironment()
+	acts.RegisterActivity(a)
+	return acts
 }
 
 func (e *env) fetch(t *testing.T, date string) (dayclose.FileRef, error) {
@@ -106,26 +117,35 @@ func (e *env) batch(t *testing.T, date string) (status, fileID string, recordCou
 // exceptions decodes every clearing.exception in the outbox.
 func (e *env) exceptions(t *testing.T) []*eventsv1.ClearingException {
 	t.Helper()
-	rows, err := e.db.Owner.Query(context.Background(), `select payload from outbox where event_type = 'clearing.exception' order by id`)
+	return outboxPayloads[eventsv1.ClearingException](t, e, "clearing.exception")
+}
+
+// outboxPayloads decodes the payload of every outbox event of one type, in insert order.
+func outboxPayloads[M any, PM interface {
+	*M
+	proto.Message
+}](t *testing.T, e *env, eventType string) []PM {
+	t.Helper()
+	rows, err := e.db.Owner.Query(context.Background(), `select payload from outbox where event_type = $1 order by id`, eventType)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	var out []*eventsv1.ClearingException
+	var out []PM
 	for rows.Next() {
 		var payload []byte
 		if err := rows.Scan(&payload); err != nil {
 			t.Fatal(err)
 		}
 		var envl eventsv1.Envelope
-		var ex eventsv1.ClearingException
+		msg := PM(new(M))
 		if err := proto.Unmarshal(payload, &envl); err != nil {
 			t.Fatal(err)
 		}
-		if err := envl.GetPayload().UnmarshalTo(&ex); err != nil {
+		if err := envl.GetPayload().UnmarshalTo(msg); err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, &ex)
+		out = append(out, msg)
 	}
 	return out
 }
@@ -173,8 +193,19 @@ func TestStoredFile_HasNoCardNumber(t *testing.T) {
 	e := newEnv(t)
 	recs := records(t)
 	e.sim.Serve(day, pourtest.File(t, day, recs, nil))
-	if err := e.validate(e.mustFetch(t, day)); err != nil {
+	good := e.mustFetch(t, day)
+	if err := e.validate(good); err != nil {
 		t.Fatal(err)
+	}
+	e.cards(t, recs)
+	for _, r := range recs {
+		e.ledger.Reply(r.LifecycleID, ledgerv1.MatchKind_MATCH_KIND_MATCHED, &ledgerv1.Hold{Status: ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED})
+	}
+	if err := e.post(good); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.posted(t)); n != len(recs) {
+		t.Fatalf("%d records posted, want %d", n, len(recs))
 	}
 	e.sim.Serve(day, pourtest.File(t, day, recs, pourtest.BadTotal))
 	requireBadFile(t, e.validate(e.mustFetch(t, day)))
@@ -211,6 +242,9 @@ func TestStoredFile_HasNoCardNumber(t *testing.T) {
 			for _, r := range recs {
 				if bytes.Contains(v, []byte(r.PAN)) {
 					t.Errorf("%s.%s holds a card number", tc[0], tc[1])
+				}
+				if tc[0] == "outbox" && bytes.Contains(v, pan.Hash(e.secret, r.PAN)) {
+					t.Errorf("outbox.%s holds a card hash", tc[1])
 				}
 			}
 		}

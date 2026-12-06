@@ -1,6 +1,7 @@
 // Package pourtest is pour's test harness: Postgres over platform/pgtest (one container per test binary, a migrated
-// pour database per test), a fake network-sim that serves clearing files, a builder for those files, and a client
-// for the Compose Temporal. Import it only from integration tests: it starts containers.
+// pour database per test), a fake network-sim that serves clearing files, a builder for those files, fake policy and
+// ledger clients for posting, and a client for the Compose Temporal. Import it only from integration tests: it starts
+// containers.
 package pourtest
 
 import (

@@ -11,7 +11,7 @@ func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", pan.MinKeyBytes))
 	for _, v := range []string{
 		"DRIZZLE_POUR_ADDR", "DRIZZLE_POUR_PG_USER", "DRIZZLE_POUR_PG_PASSWORD", "DRIZZLE_POUR_PG_DATABASE",
-		"DRIZZLE_TEMPORAL_TARGET", "DRIZZLE_NETWORK_SIM_URL",
+		"DRIZZLE_TEMPORAL_TARGET", "DRIZZLE_NETWORK_SIM_URL", "DRIZZLE_LEDGER_TARGET", "DRIZZLE_POLICY_TARGET",
 	} {
 		t.Setenv(v, "")
 	}
@@ -20,7 +20,8 @@ func TestLoad_Defaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Addr != "127.0.0.1:9121" || cfg.PG.User != "pour_app" || cfg.PG.Password != "pour_app" || cfg.PG.Database != "pour" ||
-		cfg.TemporalTarget != "localhost:7233" || cfg.NetworkSimURL != "http://127.0.0.1:8091" {
+		cfg.TemporalTarget != "localhost:7233" || cfg.NetworkSimURL != "http://127.0.0.1:8091" ||
+		cfg.LedgerTarget != "localhost:9101" || cfg.PolicyTarget != "localhost:9111" {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 	if len(cfg.PANKey) != pan.MinKeyBytes {

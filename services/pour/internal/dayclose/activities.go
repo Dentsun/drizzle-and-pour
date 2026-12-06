@@ -17,6 +17,8 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/outbox"
@@ -38,6 +40,8 @@ type Activities struct {
 	NetworkSimURL string
 	PANKey        []byte
 	Clock         clock.Clock
+	Ledger        ledgerv1.LedgerServiceClient
+	Policy        policyv1.PolicyServiceClient
 }
 
 // FileRef names a stored clearing file: pour's own file ID, its business date and the hex sha256 of the body as served.

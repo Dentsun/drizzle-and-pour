@@ -22,6 +22,11 @@ type Config struct {
 	TemporalTarget string
 	// NetworkSimURL is where the clearing files are fetched (DRIZZLE_NETWORK_SIM_URL, default http://127.0.0.1:8091).
 	NetworkSimURL string
+	// LedgerTarget is the ledger's gRPC address, for posting the records (DRIZZLE_LEDGER_TARGET, default localhost:9101).
+	LedgerTarget string
+	// PolicyTarget is policy's gRPC address, for resolving each record's card (DRIZZLE_POLICY_TARGET, default
+	// localhost:9111).
+	PolicyTarget string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -43,6 +48,8 @@ func Load() (Config, error) {
 		Addr:           env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
 		TemporalTarget: env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
 		NetworkSimURL:  env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),
+		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+		PolicyTarget:   env("DRIZZLE_POLICY_TARGET", "localhost:9111"),
 	}, nil
 }
 
