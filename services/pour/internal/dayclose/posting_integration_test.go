@@ -4,12 +4,14 @@ package dayclose_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"go.temporal.io/sdk/temporal"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -298,8 +300,10 @@ func TestPostRecords_RerunMidFile_PostsEachOnce(t *testing.T) {
 		e.ledger.Reply(r.LifecycleID, ledgerv1.MatchKind_MATCH_KIND_MATCHED, &ledgerv1.Hold{Status: ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED})
 	}
 	e.ledger.LoseReplyOnce(key(ref, 2))
-	if err := e.post(ref); err == nil {
-		t.Fatal("PostRecords succeeded with a lost ledger reply, want a retryable error")
+	err := e.post(ref)
+	var appErr *temporal.ApplicationError
+	if err == nil || errors.As(err, &appErr) && appErr.NonRetryable() {
+		t.Fatalf("PostRecords with a lost ledger reply: %v, want a retryable error", err)
 	}
 	want := []string{"1 posted matched " + e.ledger.TxID(key(ref, 1)), "2 pending - -", "3 pending - -"}
 	if got := e.stored(t, ref); !slices.Equal(got, want) {
