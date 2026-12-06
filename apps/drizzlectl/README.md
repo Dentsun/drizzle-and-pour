@@ -1,26 +1,51 @@
 # drizzlectl
 
-Operator CLI. Milestones M2 onward, polished in M7.
+Operator CLI. v0 came in sprint 2 (M2 close-out), more commands arrive with each milestone, and it is polished in M7.
 
 ## Job
 
-A thin client over the public API, the simulators' control APIs and the ops gRPC of `pour` and `recon` (`CloseDay`, `ResumeDay`, `ResolveException`). It holds no logic of its own.
+A thin client over the public API, the simulators' control APIs and the ledger's funding posting. It holds no logic of its own, so a person can sign up, issue a card, fund it, tap it and read the balance by hand. Later milestones add the ops gRPC of `pour` and `recon` (`CloseDay`, `ResumeDay`, `ResolveException`).
 
 ## Interfaces
 
-- **Serves:** Commands: sign up, issue card, fund, every card scenario, close day, status.
-- **Calls:** `accounts-api`, `network-sim`, `bank-sim`, `pour` and `recon` ops gRPC (behind basic auth when hosted).
+- **Serves:** a command line. Run `drizzlectl` with no arguments for the usage.
+
+  | Command | Does |
+  | --- | --- |
+  | `signup --email --password` | `POST /v1/customers`; prints the account ID. A retry with the same email replays the stored reply |
+  | `login --email --password` | `POST /v1/sessions`; saves the 15-minute JWT to `session.json` under the user's config directory (`os.UserConfigDir()/drizzlectl`), owner-only. It is never printed |
+  | `card issue --account` | Issues a card and prints the number and expiry once; the API never shows the number again |
+  | `agent create --account --name --ref [--allocate 20.00]` | Creates an agent, keyed by `--ref` (the route ignores `Idempotency-Key`), with an optional opening allocation |
+  | `fund --account --amount 100.00 --key [--reason] [--authorized-by]` | Operator funding: a ledger `adjustment` debiting `bank_cash` and crediting `customer:<account>` (ADR 0056) |
+  | `tap --card --expiry --amount 4.50 [--merchant]` | One authorization through network-sim. The merchant sets the category (default `SIMCOFFEE000001`, MCC 5814; `SIMCASINO000001` is 7995), so there is no `--mcc` flag |
+  | `status --account` | Posted, held and available in minor units, and the active holds |
+  | `scenario <name>` | Signs up a throwaway customer, issues and funds the cards, waits until `policy` knows them, plays the network-sim scenario and checks each step's expected code: `approved-tap`, `decline-matrix`, `duplicate-request`, `race-last-funds`, `reversal` |
+
+  Amounts are text parsed into integer cents (`ParseAmount`): `100.00` is 10000, `4.5` is 450, and `1.005`, a sign or an exponent is refused. No float is involved.
+
+- **Calls:** `accounts-api` (`DRIZZLE_ACCOUNTS_URL`, default `http://127.0.0.1:8090`), `network-sim` (`DRIZZLE_NETWORK_SIM_URL`, default `http://127.0.0.1:8091`) and the ledger's gRPC (`DRIZZLE_LEDGER_TARGET`, default `127.0.0.1:9101`, plaintext). Later: `bank-sim`, `pour` and `recon` ops gRPC (behind basic auth when hosted).
 - **Events:** None.
 
 ## Data
 
-None.
+One file: `session.json` in the user's config directory, holding the JWT. Delete it to log out.
+
+## Operator funding
+
+`fund` is the only way to put money on an account until `treasury` (M4) and `bank-sim` (M6) exist. The ledger idempotency key is `fund:<--key>`, and `--key` is required: the same key funds once. The ledger returns the stored posting for a repeated key whatever the amount says, so a second run with a different `--amount` and the same `--key` changes nothing. `--reason` (default "operator funding") and `--authorized-by` (default the OS user) go into the posting's reference.
+
+Anyone who can reach the ledger's gRPC port can fund an account: the local and demo stacks publish it on `127.0.0.1` only, which is why this is acceptable there and wrong for a hosted setup. The posting code is in `fund/`, an exported package the end-to-end harness uses too.
 
 ## Failure modes
 
-- Every acceptance scenario is also a `drizzlectl scenario <name>` command.
+- A tap right after `card issue` can answer `14` until `policy` has seen the card through Kafka. `scenario` waits for that (up to 240 taps, a minute); `tap` by hand does not, so repeat it.
+- The session lasts 15 minutes. A `401` prints "run drizzlectl login again".
+- `card issue` and `scenario` use a fresh `Idempotency-Key` per run, so a retry after a lost reply issues a second card.
+- Every acceptance scenario is meant to be a `drizzlectl scenario <name>` command; the five card scenarios are there, the rest arrive with their milestones.
+- Errors never repeat the request body, which could hold a password or a card number.
 
 ## Layout
 
-- `cmd/drizzlectl/`: the binary's entry point.
-- `internal/`: code private to this component. Nothing outside this folder can import it.
+- `cmd/drizzlectl/`: the binary's entry point; wires the real HTTP client, ledger connection and config directory.
+- `fund/`: the funding posting (`Funder.Credit`), exported.
+- `internal/cli/`: the commands, `ParseAmount` and the scenario setup. Nothing outside this folder can import it.

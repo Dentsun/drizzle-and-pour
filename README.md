@@ -65,6 +65,7 @@ flowchart TB
 
   apps --> api
   apps --> pr
+  apps -->|"operator funding"| led
 
   style world fill:#f8fafc,stroke:#94a3b8,stroke-dasharray:5 5
   style drizzle fill:#eff6ff,stroke:#2563eb,stroke-width:2px
@@ -74,7 +75,7 @@ flowchart TB
 Not drawn, to keep the picture readable:
 
 - **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard uses them for live updates.
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`.
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
 - **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
 
 ### Drizzle: one tap
