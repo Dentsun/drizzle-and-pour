@@ -14,9 +14,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/internal/cli"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
@@ -42,6 +44,14 @@ func run() int {
 				return nil, nil, err
 			}
 			return ledgerv1.NewLedgerServiceClient(conn), conn.Close, nil
+		},
+		DialPour: func(target string) (closeday.Pour, func() error, error) {
+			// Plaintext gRPC, like the ledger: pour's ops port is local or on the demo network.
+			conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				return nil, nil, err
+			}
+			return pourv1.NewPourServiceClient(conn), conn.Close, nil
 		},
 		Poll:   250 * time.Millisecond,
 		Stdout: os.Stdout,

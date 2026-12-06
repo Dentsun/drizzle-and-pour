@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
@@ -19,6 +20,7 @@ import (
 const (
 	defaultAccountsURL  = "http://127.0.0.1:8090"
 	defaultLedgerTarget = "127.0.0.1:9101"
+	defaultPourTarget   = "127.0.0.1:9121"
 	defaultSimURL       = "http://127.0.0.1:8091"
 	defaultMerchant     = "SIMCOFFEE000001" // MCC 5814
 )
@@ -33,8 +35,11 @@ const usage = `usage: drizzlectl <command> [flags]
   tap      --card NUMBER --expiry YYMM --amount 4.50 [--merchant ID]
   status   --account ID
   scenario NAME                          approved-tap, decline-matrix, duplicate-request, race-last-funds, reversal
+  capture  --lifecycle ID --amount 5.40 [--final=false]
+                                         queue a clearing record on network-sim's open business date
+  close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
 
-environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `)`
+environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `)`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {
@@ -43,6 +48,7 @@ type Deps struct {
 	ConfigDir  string // holds session.json
 	Clock      clock.Clock
 	DialLedger func(target string) (fund.Ledger, func() error, error)
+	DialPour   func(target string) (closeday.Pour, func() error, error)
 	Operator   string        // who funding is attributed to; empty means "drizzlectl"
 	Poll       time.Duration // the wait between taps while a scenario waits for policy
 	Stdout     io.Writer
@@ -51,7 +57,7 @@ type Deps struct {
 
 type app struct {
 	Deps
-	accountsURL, ledgerTarget, simURL string
+	accountsURL, ledgerTarget, simURL, pourTarget string
 }
 
 // usageError is a mistake in how the command was called: it exits 2 and prints the usage.
@@ -65,6 +71,7 @@ func Run(ctx context.Context, args []string, d Deps) int {
 	a.accountsURL = a.env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL)
 	a.ledgerTarget = a.env("DRIZZLE_LEDGER_TARGET", defaultLedgerTarget)
 	a.simURL = a.env("DRIZZLE_NETWORK_SIM_URL", defaultSimURL)
+	a.pourTarget = a.env("DRIZZLE_POUR_TARGET", defaultPourTarget)
 	if a.Operator == "" {
 		a.Operator = "drizzlectl"
 	}
@@ -111,6 +118,10 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.status(ctx, rest)
 	case "scenario":
 		return a.scenario(ctx, rest)
+	case "capture":
+		return a.capture(ctx, rest)
+	case "close-day":
+		return a.closeDay(ctx, rest)
 	}
 	return usageError{fmt.Sprintf("unknown command %q", name)}
 }
