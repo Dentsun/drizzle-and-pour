@@ -31,3 +31,13 @@ Each holds at all times and has a test and a runtime check.
 - Simulators (`sims/`) and apps (`apps/`) never import a service's code. They use its public interfaces like any outside client.
 - A service reads only its own database.
 - Money is `int64` minor units with a currency code. No floats.
+
+## Context and command output
+
+Each agent works from its task brief and the code it touches. The brief carries the rules, facts and spec excerpts the task needs (ADR 0053).
+
+- Coders do not read the shared sprint log, the stream file or the whole spec. The spec is read only through excerpts in the brief.
+- Reviewers judge a change from `git diff --stat`, the changed files and the brief's acceptance section.
+- Search before reading: grep for the name or line, then read only the range needed with an offset and limit. Do not `cat` a file longer than about 300 lines.
+- Run `go test` quietly. Use `-v` only to inspect a failure. Tail or filter long logs, for example `docker compose logs --tail 200` and errors only.
+- Review a diff with `git diff --stat` first, then per-file diffs. Do not run `git log -p` over a whole history.
