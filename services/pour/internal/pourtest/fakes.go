@@ -297,6 +297,9 @@ type FakeTreasury struct {
 	loseOnce     map[string]bool
 	startAs      map[string]string
 	calls        []*treasuryv1.SendSettlementRequest
+	rampStatus   string
+	rampOrderKey string
+	rearms       []int32
 }
 
 // NewFakeTreasury returns a FakeTreasury holding nothing, with no buffer.
@@ -346,15 +349,31 @@ func (f *FakeTreasury) LoseReplyOnce(key string) {
 	f.loseOnce[key] = true
 }
 
-// EnsureLiquidity answers ready when the balance covers the net plus the buffer, and the shortfall otherwise.
+// SetRamp makes EnsureLiquidity answer with this ramp_status and ramp_order_key; by default both are empty.
+func (f *FakeTreasury) SetRamp(status, orderKey string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rampStatus, f.rampOrderKey = status, orderKey
+}
+
+// Rearms are the rearm values of every EnsureLiquidity request, in order.
+func (f *FakeTreasury) Rearms() []int32 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int32(nil), f.rearms...)
+}
+
+// EnsureLiquidity answers ready when the balance covers the net plus the buffer, and the shortfall otherwise, with the
+// ramp status set by SetRamp.
 func (f *FakeTreasury) EnsureLiquidity(_ context.Context, in *treasuryv1.EnsureLiquidityRequest, _ ...grpc.CallOption) (*treasuryv1.EnsureLiquidityResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.rearms = append(f.rearms, in.GetRearm())
 	need := in.GetNetMinor() + f.buffer
 	if f.balance >= need {
-		return &treasuryv1.EnsureLiquidityResponse{Ready: true, BalanceMinor: f.balance}, nil
+		return &treasuryv1.EnsureLiquidityResponse{Ready: true, BalanceMinor: f.balance, RampStatus: f.rampStatus, RampOrderKey: f.rampOrderKey}, nil
 	}
-	return &treasuryv1.EnsureLiquidityResponse{BalanceMinor: f.balance, ShortfallMinor: need - f.balance}, nil
+	return &treasuryv1.EnsureLiquidityResponse{BalanceMinor: f.balance, ShortfallMinor: need - f.balance, RampStatus: f.rampStatus, RampOrderKey: f.rampOrderKey}, nil
 }
 
 // SendSettlement stores one transfer per intent key, submitted with a hash made from the key, and returns it again on

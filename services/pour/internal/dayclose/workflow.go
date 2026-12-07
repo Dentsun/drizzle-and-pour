@@ -3,6 +3,7 @@
 package dayclose
 
 import (
+	"errors"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -38,7 +39,7 @@ var closeActivityOptions = workflow.ActivityOptions{
 // address; the posting stays stl:<date>, so the day is posted once.
 //
 // A rejected file fails the run, so a close with a corrected file can start a new one. Every other problem (an unknown
-// card, an advice mismatch, a failed, cancelled or unverified transfer) blocks the batch and waits for ResumeSignal, then checks
+// card, an advice mismatch, a failed Ramp order, a failed, cancelled or unverified transfer) blocks the batch and waits for ResumeSignal, then checks
 // again; a blocked run never completes, because a completed run can never restart. It never continues as new: the batch row matches
 // runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
@@ -138,9 +139,23 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 		return run(ctx, a.RunRecon, recon, nil)
 	}
 
-	drain()
-	if err := run(polling, a.EnsureLiquidity, LiquidityInput{Key: "liq:" + businessDate, BusinessDate: businessDate, NetMinor: net.NetMinor}, nil); err != nil {
-		return err
+	// shortcut: Rearm lives in this run's state, so a new close run for the date starts at 0 and cannot re-arm treasury's
+	// order until it passes the old run's count; a blocked run never completes, so this needs an operator to terminate
+	// it. Read the count back from treasury if a date ever needs a second run.
+	liquidity := LiquidityInput{Key: "liq:" + businessDate, BusinessDate: businessDate, NetMinor: net.NetMinor}
+	for {
+		drain()
+		err := run(polling, a.EnsureLiquidity, liquidity, nil)
+		if !isType(err, ErrTypeRampFailed) {
+			if err != nil {
+				return err
+			}
+			break
+		}
+		if err := wait(); err != nil {
+			return err
+		}
+		liquidity.Rearm++
 	}
 	intent := "settlement:" + businessDate
 	send := func() error {
@@ -185,4 +200,9 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 		return err
 	}
 	return run(ctx, a.RunRecon, recon, nil)
+}
+
+func isType(err error, typ string) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.Type() == typ
 }

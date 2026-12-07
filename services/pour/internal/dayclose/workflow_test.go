@@ -45,6 +45,8 @@ type standIns struct {
 	unknownCard        bool // ComputeNet answers blocked while set
 	adviceMismatch     bool // CheckAdvice answers a mismatch while set
 	liquidityShort     int  // EnsureLiquidity fails retryably this many times
+	rampFailed         int  // EnsureLiquidity then answers ramp_failed (non-retryable) this many times
+	rearms             []int32
 	sendFails          int  // SendSettlement fails this many times after treasury stored the intent
 	sends              []dayclose.SendInput
 	transferPending    int                                // WaitTransfer fails retryably this many times
@@ -126,9 +128,14 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 	})
 	reg("EnsureLiquidity", func(_ context.Context, in dayclose.LiquidityInput) error {
 		s.calls, s.keys = append(s.calls, "EnsureLiquidity"), append(s.keys, in.Key)
+		s.rearms = append(s.rearms, in.Rearm)
 		if s.liquidityShort > 0 {
 			s.liquidityShort--
 			return errors.New("treasury is short")
+		}
+		if s.rampFailed > 0 {
+			s.rampFailed--
+			return temporal.NewNonRetryableApplicationError("ramp order failed", dayclose.ErrTypeRampFailed, nil)
 		}
 		return nil
 	})
@@ -363,6 +370,34 @@ func TestDailyClose_RetryAfterSendSettlement_OneTransfer(t *testing.T) {
 	if n := countIn(s.calls, "SendSettlement"); n != 2 {
 		t.Fatalf("%d SendSettlement calls, want 2 (one retry)", n)
 	}
+}
+
+// A failed Ramp order stops the close until an operator resumes; each resume re-arms the order once, by asking again
+// with the next rearm count.
+func TestRamp_ResumeAfterFailed_RearmsOnce(t *testing.T) {
+	s := newStandIns()
+	s.rampFailed = 2
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			if !slices.Equal(s.rearms, []int32{0}) {
+				t.Errorf("rearms before the first resume = %v, want one call with 0 and a wait", s.rearms)
+			}
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			if !slices.Equal(s.rearms, []int32{0, 1}) {
+				t.Errorf("rearms before the second resume = %v, want 0 then 1 and a wait", s.rearms)
+			}
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, 2*time.Hour)
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.rearms, []int32{0, 1, 2}) {
+		t.Fatalf("rearms = %v, want 0, 1, 2: one more per resume", s.rearms)
+	}
+	requireCalls(t, s.calls, joined(closeSteps[:7], []string{"EnsureLiquidity", "EnsureLiquidity"}, settleSteps[2:])...)
 }
 
 func TestDailyClose_AdviceMismatch_BlocksAndPaysNothing(t *testing.T) {
