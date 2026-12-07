@@ -42,12 +42,12 @@ type standIns struct {
 	netFails    int
 
 	net                dayclose.Net
-	unknownCard        bool // ComputeNet answers blocked while set
-	adviceMismatch     bool // CheckAdvice answers a mismatch while set
-	liquidityShort     int  // EnsureLiquidity fails retryably this many times
-	rampFailed         int  // EnsureLiquidity then answers ramp_failed (non-retryable) this many times
-	rearms             []int32
-	sendFails          int // SendSettlement fails this many times after treasury stored the intent
+	unknownCard        bool     // ComputeNet answers blocked while set
+	adviceMismatch     bool     // CheckAdvice answers a mismatch while set
+	liquidityShort     int      // EnsureLiquidity fails retryably this many times
+	liquidity          []string // then answers these in order: "failed" (ramp_failed, non-retryable) or "pending" (retryable)
+	rearms             []int32  // the Rearm of every EnsureLiquidity call
+	sendFails          int      // SendSettlement fails this many times after treasury stored the intent
 	sends              []dayclose.SendInput
 	transferPending    int                                // WaitTransfer fails retryably this many times
 	transferFailed     bool                               // WaitTransfer answers failed while set
@@ -133,11 +133,15 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 			s.liquidityShort--
 			return errors.New("treasury is short")
 		}
-		if s.rampFailed > 0 {
-			s.rampFailed--
+		if len(s.liquidity) == 0 {
+			return nil
+		}
+		answer := s.liquidity[0]
+		s.liquidity = s.liquidity[1:]
+		if answer == "failed" {
 			return temporal.NewNonRetryableApplicationError("ramp order failed", dayclose.ErrTypeRampFailed, nil)
 		}
-		return nil
+		return errors.New("ramp order in progress")
 	})
 	reg("SendSettlement", func(_ context.Context, in dayclose.SendInput) error {
 		s.calls, s.keys = append(s.calls, "SendSettlement"), append(s.keys, in.Key)
@@ -376,7 +380,7 @@ func TestDailyClose_RetryAfterSendSettlement_OneTransfer(t *testing.T) {
 // with the next rearm count.
 func TestRamp_ResumeAfterFailed_RearmsOnce(t *testing.T) {
 	s := newStandIns()
-	s.rampFailed = 2
+	s.liquidity = []string{"failed", "failed"}
 	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
 		env.RegisterDelayedCallback(func() {
 			if !slices.Equal(s.rearms, []int32{0}) {
@@ -398,6 +402,34 @@ func TestRamp_ResumeAfterFailed_RearmsOnce(t *testing.T) {
 		t.Fatalf("rearms = %v, want 0, 1, 2: one more per resume", s.rearms)
 	}
 	requireCalls(t, s.calls, joined(closeSteps[:7], []string{"EnsureLiquidity", "EnsureLiquidity"}, settleSteps[2:])...)
+}
+
+// A resume sent while the re-armed order is still working (the batch stays blocked, so ResumeDay accepts it: a double
+// click, or a retry after a lost reply) must not re-arm the order again when it fails again.
+func TestRamp_ResumeDuringRearmedOrder_DoesNotApproveTheNextFailure(t *testing.T) {
+	s := newStandIns()
+	s.liquidity = []string{"failed", "pending", "pending", "pending", "pending", "pending", "pending", "pending", "failed"}
+	waitsAfter := func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, nil) }, time.Hour)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, nil) }, time.Hour+10*time.Second)
+		env.RegisterDelayedCallback(func() {
+			if len(s.liquidity) != 0 {
+				t.Errorf("%d scripted answers left, want the second failure reached", len(s.liquidity))
+			}
+			for _, r := range s.rearms[1:] {
+				if r != 1 {
+					t.Errorf("rearms = %v, want 1 after the first failure and no re-arm without a resume after the second", s.rearms)
+					break
+				}
+			}
+			env.CancelWorkflow()
+		}, 3*time.Hour)
+	}
+	env := start(t, s, waitsAfter)
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting for a new resume after the second failure", err)
+	}
 }
 
 func TestDailyClose_AdviceMismatch_BlocksAndPaysNothing(t *testing.T) {

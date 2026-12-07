@@ -152,6 +152,9 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 			}
 			break
 		}
+		// The batch stays blocked while a re-armed order works, so a resume can arrive then; only one sent after this
+		// failure re-arms it again.
+		drain()
 		if err := wait(); err != nil {
 			return err
 		}
