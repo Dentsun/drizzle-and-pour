@@ -108,6 +108,32 @@ func TestPaymentToken_OriginNotForMerchant_Refused(t *testing.T) {
 	}
 }
 
+// A body with no readable merchant cannot be checked against one merchant's origins: an origin some merchant allows
+// reads the 400, any other gets the 403.
+func TestPaymentToken_UnreadableMerchant_AllowedOriginReads400(t *testing.T) {
+	a := newAcq(t)
+	for name, body := range map[string]string{"truncated body": `{"allowance":`, "ill-formed merchant": a.tokenBody("  bad id  ", 3500)} {
+		rec := a.tokenFrom(t, shopOrigin, "k1", body)
+		if rec.Code != http.StatusBadRequest || field(t, rec.Body.String(), "error") != "invalid_request" ||
+			rec.Header().Get("Access-Control-Allow-Origin") != shopOrigin || rec.Header().Get("Vary") != "Origin" {
+			t.Errorf("%s from the shop: %d %s allow-origin %q, want a readable 400", name, rec.Code, rec.Body.String(), rec.Header().Get("Access-Control-Allow-Origin"))
+		}
+		rec = a.tokenFrom(t, "https://evil.example", "k1", body)
+		if rec.Code != http.StatusForbidden || len(corsHeaders(rec.Header())) != 0 {
+			t.Errorf("%s from an unknown origin: %d with CORS headers %v, want 403 and none", name, rec.Code, corsHeaders(rec.Header()))
+		}
+	}
+}
+
+// The key is read before the body, so its 400 comes before the origin check: Vary but no CORS headers.
+func TestPaymentToken_MissingKey_400VariesOnOrigin(t *testing.T) {
+	a := newAcq(t)
+	rec := a.tokenFrom(t, shopOrigin, "", a.tokenBody(shopID, 3500))
+	if rec.Code != http.StatusBadRequest || rec.Header().Get("Vary") != "Origin" || len(corsHeaders(rec.Header())) != 0 {
+		t.Errorf("%d vary %q CORS headers %v, want 400 with Vary: Origin and no CORS headers", rec.Code, rec.Header().Get("Vary"), corsHeaders(rec.Header()))
+	}
+}
+
 // burst sends calls with fresh keys until one is refused, and returns how many were created.
 func (a *acq) burst(t *testing.T, origin, merchant, remote string, upTo int) (created int, refused *httptest.ResponseRecorder) {
 	t.Helper()

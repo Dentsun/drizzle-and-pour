@@ -124,16 +124,18 @@ const minMerchantKeyLen = 24
 const defaultMerchantOrigins = "SHOP30000000001=http://localhost:8082"
 
 // parseMerchantOrigins reads `ID=origin,ID=origin`. An origin is written exactly as a browser sends it: a lowercase
-// http or https scheme and host, an optional port, nothing after. The browser's Origin is compared as a plain string, so
-// any other spelling could never match, and `*` or `null` would let any page in.
+// http or https scheme and host, an optional port other than the scheme's default (a browser drops :80 and :443),
+// nothing after. The browser's Origin is compared as a plain string, so any other spelling could never match, and `*`
+// or `null` would let any page in.
 func parseMerchantOrigins(s string) (map[string][]string, error) {
 	origins := map[string][]string{}
 	for _, pair := range strings.Split(s, ",") {
 		id, origin, ok := strings.Cut(strings.TrimSpace(pair), "=")
 		u, err := url.Parse(origin)
 		if !ok || id == "" || err != nil || !slices.Contains([]string{"http", "https"}, u.Scheme) || u.Host == "" ||
-			origin != u.Scheme+"://"+u.Host || origin != strings.ToLower(origin) {
-			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS entries are ID=origin, an origin such as http://localhost:8082 with no path, no trailing slash and no capitals")
+			origin != u.Scheme+"://"+u.Host || origin != strings.ToLower(origin) ||
+			u.Port() == map[string]string{"http": "80", "https": "443"}[u.Scheme] {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS entries are ID=origin, an origin such as http://localhost:8082 with no path, no trailing slash, no capitals and no default port")
 		}
 		if slices.Contains(origins[id], origin) {
 			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS repeats an origin for a merchant")

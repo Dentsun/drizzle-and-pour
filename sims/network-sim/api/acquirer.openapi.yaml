@@ -69,14 +69,18 @@ paths:
         merchant allows, written exactly as the browser sends it (`http://localhost:8082`); any
         other origin is `403 origin_not_allowed` and no token is made. An allowed origin gets
         `Access-Control-Allow-Origin` set to that origin and
-        `Access-Control-Expose-Headers: Retry-After` on every reply, a refusal included. There is
+        `Access-Control-Expose-Headers: Retry-After` on every reply after the origin check, a
+        refusal included. A body whose merchant cannot be read (it does not parse, or the
+        `merchant_id` is ill-formed) is checked against every merchant's origins instead: an
+        origin some merchant allows reads the `400 invalid_request`, any other gets `403`. There is
         never a wildcard origin and never `Access-Control-Allow-Credentials`; every reply carries
         `Vary: Origin`. A call with no `Origin` header (server to server) is not checked against
         the origins.
 
         Every call that passes the origin check, browser or server, is rate-limited per client
         address and merchant: a burst of 10, then 20 a minute (429 with `Retry-After`). A request
-        without a usable `Idempotency-Key` is refused (400) before either check.
+        without a usable `Idempotency-Key`, or with a body over 1 MiB, is refused (400) before
+        either check, so that reply has no `Access-Control-*` headers and a page cannot read it.
 
         The token is bound to one merchant, one checkout session, a maximum amount, a currency and
         an expiry time that is at most five minutes after the call. It is random and spent by the

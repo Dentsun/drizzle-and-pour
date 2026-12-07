@@ -129,6 +129,7 @@ type tokenReply struct {
 }
 
 func (h *Handler) createPaymentToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Origin")
 	key, body, ok := h.acquirerCall(w, r)
 	if !ok {
 		return

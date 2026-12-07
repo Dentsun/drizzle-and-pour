@@ -53,7 +53,7 @@ func TestLoad_BadValuesRefused(t *testing.T) {
 			"SHOP30000000001", "=http://localhost:8082", "SHOP30000000001=*", "SHOP30000000001=null", "SHOP30000000001=localhost:8082",
 			"SHOP30000000001=http://localhost:8082/", "SHOP30000000001=http://localhost:8082/bag", "SHOP30000000001=http://localhost:8082?a=1",
 			"SHOP30000000001=ftp://localhost", "SHOP30000000001=HTTP://LOCALHOST:8082", "SHOP30000000001=http://user@localhost:8082",
-			"SHOP30000000001=http://localhost:8082,SHOP30000000001=http://localhost:8082",
+			"SHOP30000000001=http://localhost:8082,SHOP30000000001=http://localhost:8082", "SHOP30000000001=http://localhost:80", "SHOP30000000001=https://shop.example:443",
 		},
 	} {
 		for _, v := range bad {

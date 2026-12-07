@@ -56,6 +56,10 @@ func TestLimiter_FullMapRefusesNewKeysAndServesKnownOnes(t *testing.T) {
 	if _, ok := l.allow("7"); !ok {
 		t.Error("a known key at the cap was refused")
 	}
+	l.full["8"] = clk.Now()
+	if _, ok := l.allow("other"); ok || len(l.full) != maxBuckets {
+		t.Errorf("a second new key within one interval of a prune: allowed %v, %d buckets, want a refusal with no new prune", ok, len(l.full))
+	}
 	clk.Advance(tokenInterval)
 	if _, ok := l.allow("new"); !ok || len(l.full) != 2 {
 		t.Errorf("once the buckets refill, a new key: allowed %v with %d buckets, want the refilled ones dropped", ok, len(l.full))

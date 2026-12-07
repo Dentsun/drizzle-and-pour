@@ -22,16 +22,18 @@ const (
 	// tokenBurst and tokenInterval are the payment-token limit per client and merchant: a burst of 10, then 20 a minute.
 	tokenBurst    = 10
 	tokenInterval = 3 * time.Second
-	// maxBuckets bounds the limiter's memory. At the cap, buckets that have refilled are dropped; if none has, a new
-	// key waits, since merchant IDs only need to be well formed and one client could otherwise make keys at will.
+	// maxBuckets bounds the limiter's memory. At the cap, buckets that have refilled are dropped, at most once per
+	// tokenInterval so a stream of new keys cannot turn every call into a full scan under the lock; if none has refilled,
+	// a new key waits, since merchant IDs only need to be well formed and one client could otherwise make keys at will.
 	maxBuckets = 100_000
 )
 
 // limiter is a token bucket per key, kept as the time the bucket would next be full (GCRA).
 type limiter struct {
-	clock clock.Clock
-	mu    sync.Mutex
-	full  map[string]time.Time
+	clock  clock.Clock
+	mu     sync.Mutex
+	full   map[string]time.Time
+	pruned time.Time
 }
 
 func newLimiter(clk clock.Clock) *limiter {
@@ -51,9 +53,12 @@ func (l *limiter) allow(key string) (time.Duration, bool) {
 		return wait, false
 	}
 	if _, known := l.full[key]; !known && len(l.full) >= maxBuckets {
-		for k, t := range l.full {
-			if !t.After(now) {
-				delete(l.full, k)
+		if now.Sub(l.pruned) >= tokenInterval {
+			l.pruned = now
+			for k, t := range l.full {
+				if !t.After(now) {
+					delete(l.full, k)
+				}
 			}
 		}
 		if len(l.full) >= maxBuckets {
@@ -108,19 +113,22 @@ func (h *Handler) paymentTokenPreflight(w http.ResponseWriter, r *http.Request) 
 }
 
 // admitToken runs the origin check and the rate limit of a payment-token call, writing the refusal when it fails.
-// merchant is the body's, or empty when the body did not parse. An allowed origin gets its CORS headers before any
-// reply, so the merchant's page can read a refusal and a 429's Retry-After too.
+// merchant is the body's, or empty when the body did not parse or names no well-formed merchant. An allowed origin
+// gets its CORS headers before any reply, so the merchant's page can read a refusal and a 429's Retry-After too.
 func (h *Handler) admitToken(w http.ResponseWriter, r *http.Request, merchant string) bool {
-	w.Header().Set("Vary", "Origin")
 	if origin := r.Header.Get("Origin"); origin != "" {
-		allowed := false
+		var allowed bool
+		var err error
 		if merchant != "" {
-			var err error
-			if allowed, err = h.q.MerchantAllowsOrigin(r.Context(), db.MerchantAllowsOriginParams{MerchantID: merchant, Origin: origin}); err != nil {
-				slog.Error("origin check failed", "err", err)
-				write(w, unavailable(), false)
-				return false
-			}
+			allowed, err = h.q.MerchantAllowsOrigin(r.Context(), db.MerchantAllowsOriginParams{MerchantID: merchant, Origin: origin})
+		} else {
+			// No merchant to check against: the body is refused next with 400, and an origin some merchant allows may read why.
+			allowed, err = h.q.AnyMerchantAllowsOrigin(r.Context(), origin)
+		}
+		if err != nil {
+			slog.Error("origin check failed", "err", err)
+			write(w, unavailable(), false)
+			return false
 		}
 		if !allowed {
 			write(w, originNotAllowed(), false)
@@ -147,6 +155,8 @@ func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
 }
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 type merchantKey struct{}
 

@@ -66,7 +66,7 @@ The bar for the whole ecosystem: not a production app (testnet, no clients), so 
 
 | Service | Does |
 | --- | --- |
-| `network-sim` | Plays merchant, acquirer and card network: sends ISO 8583 to `card-auth`, owns the business date, writes clearing files. Also the acquirer API for outside merchants. |
+| `network-sim` | Plays merchant, acquirer and card network: sends ISO 8583 to `card-auth`, owns the business date, writes clearing files. Also the acquirer API for outside merchants, whose payment-token route the payer's browser calls directly (ADR 0087). |
 | `card-auth` | Takes `0100`, `0400` and `0800` messages, dedupes, asks `policy`, places the hold in `ledger`, replies within 80 ms (late replies get code 91 and the hold is voided). |
 | `policy` | Card controls: card active and not expired, category and merchant rules, per-transaction and daily limits; owns the limit counters; returns the ledger account. |
 | `accounts-api` | Public REST (Chi, OpenAPI): customers, accounts, cards, sub-accounts, JWT. Publishes `account`, `card` and `subaccount` events. |
@@ -95,6 +95,8 @@ Other pieces: a dashboard and the `drizzlectl` CLI, a mock USDC contract (Foundr
 **Flow 2, day close (Pour).** `network-sim` closes the business day and writes a clearing file with control totals; `pour` pulls it, matches each record to a hold by lifecycle ID, calls `CaptureHold` (posts the spend, releases the hold), books interchange revenue, computes the net, and asks `treasury` for one settlement transfer signed by `signer`; `recon` matches ledger, file and chain.
 
 **Flow 3, deposits.** A deposit address per customer; `treasury` scans the chain, posts `deposit_usdc` and later `sweep` postings into the ledger by gRPC with keys built from the transaction hash and log index.
+
+**Flow 4, a browser card payment (outside merchant, ADR 0087).** The payer's browser on the merchant's page sends a CORS preflight (`OPTIONS /v1/acquirer/payment_tokens`), then posts the card with its `Origin` straight to `network-sim`, which checks the origin against the body's merchant (`merchants.allowed_origins`, set at start-up from `DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS`), rate-limits per client address and merchant, and returns a one-time token to the page. The page hands only the token to the merchant's server, which calls `POST /v1/acquirer/authorizations` with its API key. The card number never reaches the merchant.
 
 **Invariants** (tested, never weakened):
 
@@ -305,3 +307,4 @@ Found during the 2026-12-04 review; none is a code bug.
 | 2026-12-06 | Sprint 2 task C5: `dashboard` v0 described and ADR 0058 row added. |
 | 2026-12-06 | Sprint 2 task 3.1: `network-sim` clearing described and ADR 0063 row added; `platform/clock.EndOfDate` is the one end-of-date instant for hold expiry and the day's cut-off. |
 | 2026-12-06 | Sprint 3 task R.1: ADR 0077 row added; sections 1 and 3 say sub-account where they meant Drizzle's sub-wallet (routes, scope, events, dashboard, `drizzlectl`). |
+| 2026-12-07 | Sprint 4 task T.1: section 3 gains the browser tokenizer (flow 4, the payer's browser as a `network-sim` caller, `merchants.allowed_origins`). |
