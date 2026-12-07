@@ -197,6 +197,12 @@ services:
       DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
       DRIZZLE_LEDGER_TARGET: ledger:9101
       DRIZZLE_POLICY_TARGET: policy:9111
+      # The close's settlement steps call treasury and recon; neither is a depends_on, because an activity that cannot
+      # reach one retries until it answers.
+      DRIZZLE_POUR_TREASURY_TARGET: treasury:9131
+      DRIZZLE_POUR_RECON_TARGET: recon:9151
+      # Empty is the service's own default.
+      DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT: ${DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT:-}
     ports:
       - "127.0.0.1:${DRIZZLE_POUR_PORT:-9121}:9121"
     healthcheck:
@@ -277,6 +283,30 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9131"]
+
+  # The three-way match and the exception queue: gRPC plus the Kafka consumer of the exception events. It reads ledger,
+  # pour, treasury and network-sim only when a run asks, and a run that cannot reach one answers Unavailable for the
+  # caller to retry, so it waits only for the setup.
+  recon:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: recon }
+    depends_on: *after-setup
+    environment:
+      <<: *service-env
+      DRIZZLE_RECON_ADDR: 0.0.0.0:9151
+      DRIZZLE_RECON_PG_PASSWORD: ${DRIZZLE_RECON_PG_PASSWORD:-recon_app}
+      DRIZZLE_KAFKA_BROKERS: kafka:9092
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POUR_TARGET: pour:9121
+      DRIZZLE_TREASURY_TARGET: treasury:9131
+      DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+    ports:
+      - "127.0.0.1:${DRIZZLE_RECON_PORT:-9151}:9151"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:9151"]
 
   # Reads only accounts-api, over REST (ADR 0058); no database, no keys.
   dashboard:
