@@ -178,9 +178,29 @@ func TestRun_SettlementAmountDiffers_Exception(t *testing.T) {
 	e.only(match.BatchTransferMismatch, "settlement:"+date)
 }
 
+func TestRecon_SettlementCheck_UsesBatchIntentKey(t *testing.T) {
+	e := newEnv(t)
+	retry := "settlement:" + date + ":2"
+	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 2, NetMinor: 430, AdviceNetMinor: 430,
+		TransferIntentKey: retry, TxHash: "0xdef"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 2, Kind: "refund", AmountMinor: 100, Status: "posted", LedgerTransactionId: "tx2"},
+	)
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: "settlement:" + date, Kind: "settlement", To: settleAddr, AmountBase: 4_300_000, Status: "failed"})
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: retry, Kind: "settlement", To: settleAddr, AmountBase: 4_300_000, Status: "confirmed"})
+	e.run("recon:1")
+	if ex := e.exceptions(); len(ex) != 0 {
+		t.Fatalf("exceptions %v, want none: the retry confirmed the day's net", ex)
+	}
+
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: retry, Kind: "settlement", To: settleAddr, AmountBase: 4_310_000, Status: "confirmed"})
+	e.run("recon:2")
+	e.only(match.BatchTransferMismatch, retry)
+}
+
 func TestRun_RecordWithoutLedgerTx_Exception(t *testing.T) {
 	e := newEnv(t)
-	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 3, NetMinor: 430},
+	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 3, NetMinor: 430, TransferIntentKey: "settlement:" + date},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1"},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 2, Kind: "refund", AmountMinor: 100, Status: "posted", LedgerTransactionId: "tx2"},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 3, Kind: "purchase", AmountMinor: 200, Status: "posted", LedgerTransactionId: "tx-missing"},

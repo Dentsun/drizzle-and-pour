@@ -219,13 +219,16 @@ func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	if err != nil {
 		return match.Day{}, unavailable("network-sim", err)
 	}
+	// The batch names its current intent: after an operator's retry it is settlement:<date>:<n>, not the first one.
 	var transfer *treasuryv1.Transfer
-	t, err := s.deps.Treasury.GetTransfer(ctx, &treasuryv1.GetTransferRequest{IntentKey: "settlement:" + date})
-	switch {
-	case err == nil:
-		transfer = t.GetTransfer()
-	case status.Code(err) != codes.NotFound:
-		return match.Day{}, unavailable("treasury", err)
+	if key := batch.GetBatch().GetTransferIntentKey(); key != "" {
+		t, err := s.deps.Treasury.GetTransfer(ctx, &treasuryv1.GetTransferRequest{IntentKey: key})
+		switch {
+		case err == nil:
+			transfer = t.GetTransfer()
+		case status.Code(err) != codes.NotFound:
+			return match.Day{}, unavailable("treasury", err)
+		}
 	}
 	return match.Day{
 		Date: date, Batch: batch.GetBatch(), Records: records.GetRecords(), NetworkPayable: np, Advice: advice,
