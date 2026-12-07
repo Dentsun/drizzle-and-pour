@@ -23,7 +23,7 @@ import (
 )
 
 // testWebhookSecret is the bank webhook secret the test server runs with.
-const testWebhookSecret = "bank-webhook-secret-for-tests"
+const testWebhookSecret = "bank-webhook-secret-for-tests" //nolint:gosec // a test-only secret
 
 func depositBody(id string, account uuid.UUID, minor int64) string {
 	return fmt.Sprintf(`{"type":"deposit","bank_transfer_id":%q,"account_id":%q,"amount_minor":%d}`, id, account, minor)

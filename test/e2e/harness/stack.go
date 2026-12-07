@@ -130,7 +130,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
-	panKey, jwtKey, merchantKey := randomHex(32), randomHex(32), randomHex(16)
+	panKey, jwtKey, merchantKey, webhookSecret := randomHex(32), randomHex(32), randomHex(16), randomHex(16)
 	s := &Stack{
 		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey, dir: dir,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
@@ -145,6 +145,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"policy", "./services/policy/cmd/policy", policyAddr, []string{"DRIZZLE_POLICY_ADDR=" + policyAddr}},
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
+			"DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET=" + webhookSecret,
 		}},
 		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{
 			"DRIZZLE_CARD_AUTH_ADDR=" + cardAuthAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,

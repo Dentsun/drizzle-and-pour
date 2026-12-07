@@ -109,6 +109,8 @@ services:
       DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
+      # The same variable and placeholder as bank-sim's below, so the two always agree.
+      DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
     ports:
       - "127.0.0.1:${DRIZZLE_ACCOUNTS_PORT:-8090}:8090"
     healthcheck:
@@ -173,7 +175,7 @@ services:
 
   # The simulated bank (ADR 0089). It keeps its statement in its own database and sends each ACH webhook to accounts-api
   # until it answers 2xx, so it does not wait for accounts-api. The webhook secret is a local placeholder like the role
-  # passwords: accounts-api must be given the same value as DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET (the ACH task wires that),
+  # passwords: accounts-api verifies with the same value (its DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET reads this variable),
   # and a hosted run sets its own.
   bank-sim:
     <<: *service
