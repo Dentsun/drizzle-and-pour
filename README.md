@@ -79,7 +79,7 @@ flowchart TB
 Not drawn, to keep the picture readable:
 
 - **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy`, `ledger`, `recon` and `accounts-api` consume them (accounts-api reads card events for activity and merchant names, ADR 0096), and the dashboard will use them for live updates (from M7; v0 polls `accounts-api`, ADR 0058).
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` (v0, ADR 0058) and sends its Add funds transfers to `bank-sim`; its ops view reads `ledger`, `pour` and `recon` and moves a blocked day through `pour` (ADR 0095). `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` (v0, ADR 0058) and sends its Add funds transfers to `bank-sim`; its ops view reads `ledger`, `pour` and `recon` and moves a blocked day through `pour` (ADR 0095). `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056) or by an ACH transfer from `bank-sim` (`fund --via ach`).
 - **Internal links:** treasury to signer is the one mutual-TLS link (ADR 0083): the signer, which holds the keys, answers only a client with treasury's certificate. Every other internal link is plaintext inside the private network.
 - **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
 
@@ -170,6 +170,20 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 - Daily three-way reconciliation (ledger, clearing, chain) with an exception queue
 - Idempotency and crash safety: no double hold, posting or on-chain transfer
 - Demo surface: web dashboard and the `drizzlectl` CLI
+
+## Run the demo
+
+`make demo` starts the whole local stack in Compose (Postgres, Kafka, Temporal, the observability stack, Anvil with the mock token and every service), builds `drizzlectl` into `bin/` and runs [`scripts/demo.sh`](scripts/demo.sh). It needs Docker, Make and a POSIX shell (Git Bash on Windows). The script calls `drizzlectl` and nothing else, and tells one story ([ADR 0093](docs/adr/0093-make-demo-is-a-script-over-drizzlectl.md)):
+
+1. Ada signs up and gets a card.
+2. Her bank sends $100.00 by ACH, and the script waits until it is posted.
+3. She taps $4.50 for a coffee, and the issuer holds it.
+4. Three taps are declined: more than she has, a blocked category, over her daily limit.
+5. The same coffee sent three more times is still one purchase.
+6. The merchant clears it at $5.40 with a tip, the day is closed, and treasury pays the net in USDC on the local chain.
+7. The script prints her balance and the links: the dashboard (sign in as `ada@example.test`; the generated password is in the state file the script names), the ops view, Grafana and the Temporal UI.
+
+Running it again is safe. Sign-up replays by email, the bank transfer, the coffee tap and the clearing record carry keys derived from Ada's account and card, and the closed day is remembered, so the second run repeats the checks and changes nothing. The API shows a card number once, so the script keeps the card, the password and the closed day in an owner-only file under `~/.config/drizzlectl-demo/` (set `DRIZZLE_DEMO_STATE` to move it). After `make down STACKS="postgres kafka temporal obs chain services"` the file no longer matches the new database, and the story starts over. `make demo-check` checks the script's syntax and line endings and runs as part of `make test`.
 
 ## Planned stack
 
