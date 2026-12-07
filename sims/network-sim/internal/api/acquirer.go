@@ -19,6 +19,7 @@ import (
 
 func (h *Handler) acquirerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/acquirer/payment_tokens", h.createPaymentToken)
+	mux.HandleFunc("OPTIONS /v1/acquirer/payment_tokens", h.paymentTokenPreflight)
 	mux.HandleFunc("POST /v1/acquirer/authorizations", h.acquirerAuthorize)
 	mux.HandleFunc("POST /v1/acquirer/reversals", h.acquirerReverse)
 	mux.HandleFunc("POST /v1/acquirer/captures", h.acquirerCapture)
@@ -81,6 +82,7 @@ func (h *Handler) merchantOfKey(w http.ResponseWriter, r *http.Request) (string,
 	if raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && raw != "" {
 		switch id, err := h.sim.MerchantForKey(r.Context(), raw); {
 		case err == nil:
+			noteMerchant(r, id)
 			return id, true
 		case !errors.Is(err, sim.ErrNotFound):
 			write(w, acquirerFailure(err), false)
@@ -127,12 +129,21 @@ type tokenReply struct {
 }
 
 func (h *Handler) createPaymentToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Origin")
 	key, body, ok := h.acquirerCall(w, r)
 	if !ok {
 		return
 	}
 	var in sim.TokenRequest
 	err := decodeStrict(body, &in)
+	merchant := in.Allowance.MerchantID
+	if err != nil || !sim.ValidMerchantID(merchant) {
+		merchant = "" // only a well-formed ID keys the rate limit and goes into the log
+	}
+	noteMerchant(r, merchant)
+	if !h.admitToken(w, r, merchant) {
+		return
+	}
 	if err == nil {
 		err = in.Validate(h.clock.Now())
 	}

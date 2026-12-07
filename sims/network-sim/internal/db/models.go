@@ -76,10 +76,11 @@ type IdempotencyReply struct {
 }
 
 type Merchant struct {
-	MerchantID string
-	Name       string
-	Mcc        string
-	ApiKeyHash []byte
+	MerchantID     string
+	Name           string
+	Mcc            string
+	ApiKeyHash     []byte
+	AllowedOrigins []string
 }
 
 type PaymentToken struct {

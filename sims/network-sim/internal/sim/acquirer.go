@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 )
 
@@ -48,12 +50,19 @@ func KeyHash(secret string) []byte {
 	return sum[:]
 }
 
+// TokenCard is the card of a payment-token request. Logged or printed, it shows the last four digits only.
+type TokenCard struct {
+	Number string `json:"number"`
+	Expiry string `json:"expiry"`
+}
+
+func (c TokenCard) String() string       { return "card ending " + pan.Last4(c.Number) }
+func (c TokenCard) GoString() string     { return c.String() }
+func (c TokenCard) LogValue() slog.Value { return slog.StringValue(c.String()) }
+
 // TokenRequest is the body of POST /v1/acquirer/payment_tokens.
 type TokenRequest struct {
-	Card struct {
-		Number string `json:"number"`
-		Expiry string `json:"expiry"`
-	} `json:"card"`
+	Card      TokenCard `json:"card"`
 	Allowance struct {
 		MerchantID        string    `json:"merchant_id"`
 		CheckoutSessionID string    `json:"checkout_session_id"`
@@ -61,6 +70,11 @@ type TokenRequest struct {
 		Currency          string    `json:"currency"`
 		ExpiresAt         time.Time `json:"expires_at"`
 	} `json:"allowance"`
+}
+
+// LogValue keeps the card's own redaction under a JSON log handler, which would otherwise marshal its fields.
+func (r TokenRequest) LogValue() slog.Value {
+	return slog.GroupValue(slog.Any("card", r.Card), slog.String("merchant_id", r.Allowance.MerchantID))
 }
 
 // Validate checks the shape the contract fixes. A message never repeats the card number.
@@ -71,7 +85,7 @@ func (r TokenRequest) Validate(now time.Time) error {
 		return fmt.Errorf("%w: card.number must be 12 to 19 digits", ErrInvalid)
 	case !cardExpiry.MatchString(r.Card.Expiry):
 		return fmt.Errorf("%w: card.expiry must be YYMM", ErrInvalid)
-	case !validMerchantID(a.MerchantID):
+	case !ValidMerchantID(a.MerchantID):
 		return fmt.Errorf("%w: allowance.merchant_id must be 1 to 15 characters with no leading or trailing space", ErrInvalid)
 	case !validSession(a.CheckoutSessionID):
 		return fmt.Errorf("%w: allowance.checkout_session_id must be 1 to %d characters", ErrInvalid, maxSession)
@@ -85,7 +99,8 @@ func (r TokenRequest) Validate(now time.Time) error {
 	return nil
 }
 
-func validMerchantID(s string) bool { return len(s) >= 1 && len(s) <= 15 && merchantID.MatchString(s) }
+// ValidMerchantID reports whether s is a merchant ID: 1 to 15 characters with no leading or trailing space.
+func ValidMerchantID(s string) bool { return len(s) >= 1 && len(s) <= 15 && merchantID.MatchString(s) }
 func validSession(s string) bool    { return len(s) >= 1 && len(s) <= maxSession }
 func validCurrency(s string) bool   { _, ok := currencies[s]; return ok && currencyISO.MatchString(s) }
 
@@ -145,7 +160,7 @@ func (r TokenAuthRequest) Validate() error {
 	switch {
 	case len(r.Token) < minToken || len(r.Token) > maxToken:
 		return fmt.Errorf("%w: token must be %d to %d characters", ErrInvalid, minToken, maxToken)
-	case !validMerchantID(r.MerchantID):
+	case !ValidMerchantID(r.MerchantID):
 		return fmt.Errorf("%w: merchant_id must be 1 to 15 characters with no leading or trailing space", ErrInvalid)
 	case !validSession(r.CheckoutSessionID):
 		return fmt.Errorf("%w: checkout_session_id must be 1 to %d characters", ErrInvalid, maxSession)
@@ -276,6 +291,30 @@ func SetMerchantKeys(ctx context.Context, pool *pgxpool.Pool, keys map[string]st
 		}
 		if n != 1 {
 			return fmt.Errorf("merchant keys: %q is not a known merchant", strings.TrimSpace(id))
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// SetMerchantOrigins makes origins (merchant ID to browser origins) the only origins allowed to call the payment-token
+// route, in one transaction. A merchant left out gets none; an unknown merchant is an error.
+func SetMerchantOrigins(ctx context.Context, pool *pgxpool.Pool, origins map[string][]string) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := db.New(tx)
+	if err := q.ClearMerchantOrigins(ctx); err != nil {
+		return err
+	}
+	for id, list := range origins {
+		n, err := q.SetMerchantOrigins(ctx, db.SetMerchantOriginsParams{Origins: list, MerchantID: id})
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("merchant origins: %q is not a known merchant", id)
 		}
 	}
 	return tx.Commit(ctx)

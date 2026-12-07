@@ -30,10 +30,13 @@ import (
 const (
 	shopID     = "SHOP30000000001"
 	shopKey    = "test-merchant-key-shop-aaaaaaaaaaaaaaaa"
+	shopOrigin = "http://localhost:8082"
 	otherID    = "SIMGROCER000001"
 	otherKey   = "test-merchant-key-grocer-bbbbbbbbbbbbbb"
-	sessionID  = "cs_01JEXAMPLE"
-	contractFn = "../../api/acquirer.openapi.yaml"
+	// otherOrigin is allowed for the other merchant only.
+	otherOrigin = "https://grocer.example"
+	sessionID   = "cs_01JEXAMPLE"
+	contractFn  = "../../api/acquirer.openapi.yaml"
 )
 
 // acq is an environment with merchant keys set and a Luhn-valid test card.
@@ -48,9 +51,9 @@ type acq struct {
 func newAcq(t *testing.T) *acq {
 	t.Helper()
 	e := newEnv(t)
-	for id, key := range map[string]string{shopID: shopKey, otherID: otherKey} {
-		sum := sha256.Sum256([]byte(key))
-		if _, err := e.db.Owner.Exec(context.Background(), "update merchants set api_key_hash = $1 where merchant_id = $2", sum[:], id); err != nil {
+	for id, m := range map[string]struct{ key, origin string }{shopID: {shopKey, shopOrigin}, otherID: {otherKey, otherOrigin}} {
+		sum := sha256.Sum256([]byte(m.key))
+		if _, err := e.db.Owner.Exec(context.Background(), "update merchants set api_key_hash = $1, allowed_origins = $2 where merchant_id = $3", sum[:], []string{m.origin}, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,10 +83,29 @@ func (a *acq) post(t *testing.T, path, bearer, key, body string) (int, string) {
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
+	rec := a.serve(t, req)
+	return rec.Code, rec.Body.String()
+}
+
+// serve sends one request and fails the test when the reply does not match the contract.
+func (a *acq) serve(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	a.srv.ServeHTTP(rec, req)
 	a.matchContract(t, req, rec)
-	return rec.Code, rec.Body.String()
+	return rec
+}
+
+// tokenFrom sends a payment-token call as a browser on origin would ("" for a server-to-server call).
+func (a *acq) tokenFrom(t *testing.T, origin, key, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/acquirer/payment_tokens", strings.NewReader(body))
+	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("Content-Type", "application/json")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	return a.serve(t, req)
 }
 
 func (a *acq) matchContract(t *testing.T, req *http.Request, rec *httptest.ResponseRecorder) {
@@ -166,14 +188,15 @@ func TestPaymentToken_CreatesAHashedOneTimeToken(t *testing.T) {
 
 func sha256Of(s string) []byte { sum := sha256.Sum256([]byte(s)); return sum[:] }
 
+// The browser call from the merchant's own page: every reply, the replayed one too, names the origin.
 func TestPaymentToken_Duplicate(t *testing.T) {
 	a := newAcq(t)
 	idempotencytest.Duplicate(t, func() (string, error) {
-		status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 3500))
-		if status != http.StatusCreated {
-			return "", fmt.Errorf("status %d: %s", status, body)
+		rec := a.tokenFrom(t, shopOrigin, "k1", a.tokenBody(shopID, 3500))
+		if rec.Code != http.StatusCreated || rec.Header().Get("Access-Control-Allow-Origin") != shopOrigin {
+			return "", fmt.Errorf("status %d, allow-origin %q: %s", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"), rec.Body.String())
 		}
-		return body, nil
+		return rec.Body.String(), nil
 	})
 	if n := a.count(t, "payment_tokens"); n != 1 {
 		t.Errorf("%d tokens for one key, want 1", n)
@@ -183,11 +206,11 @@ func TestPaymentToken_Duplicate(t *testing.T) {
 func TestPaymentToken_Concurrent(t *testing.T) {
 	a := newAcq(t)
 	idempotencytest.Concurrent(t, 8, func() (string, error) {
-		status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 3500))
-		if status != http.StatusCreated {
-			return "", fmt.Errorf("status %d: %s", status, body)
+		rec := a.tokenFrom(t, shopOrigin, "k1", a.tokenBody(shopID, 3500))
+		if rec.Code != http.StatusCreated || rec.Header().Get("Access-Control-Allow-Origin") != shopOrigin {
+			return "", fmt.Errorf("status %d, allow-origin %q: %s", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"), rec.Body.String())
 		}
-		return body, nil
+		return rec.Body.String(), nil
 	})
 	if n := a.count(t, "payment_tokens"); n != 1 {
 		t.Errorf("%d tokens for one key under 8 concurrent calls, want 1", n)

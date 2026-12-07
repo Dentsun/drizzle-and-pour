@@ -49,7 +49,7 @@ flowchart TB
 
   net -->|"ISO 8583"| ca
   bank -->|ACH| api
-  shop -->|"acquirer API, REST"| net
+  shop -->|"acquirer API, REST<br/>(payment tokens from the payer's browser)"| net
   net -->|"watches its settlement wallet"| chain
   allow -->|"sub-account API, client token"| api
   ca --> pol

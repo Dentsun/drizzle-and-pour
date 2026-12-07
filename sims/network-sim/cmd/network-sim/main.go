@@ -78,6 +78,9 @@ func run(ctx context.Context) error {
 	if err := sim.SetMerchantKeys(ctx, pool, cfg.MerchantKeys); err != nil {
 		return err
 	}
+	if err := sim.SetMerchantOrigins(ctx, pool, cfg.MerchantOrigins); err != nil {
+		return err
+	}
 	// Dialing over HTTP connects on the first call, so the chain can come up after network-sim.
 	chain, err := ethclient.DialContext(ctx, cfg.RPCURL)
 	if err != nil {

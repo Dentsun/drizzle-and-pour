@@ -21,8 +21,8 @@ info:
     - Every POST needs an `Idempotency-Key`. A key belongs to one merchant and one operation: the
       merchant of the API key on merchant calls, and `allowance.merchant_id` on `payment_tokens`.
       The same key on another operation, or from another merchant, is an unrelated key. The key is
-      looked up only after authentication, body validation and the merchant match, so a 400, 401
-      or 403 never touches it.
+      looked up only after authentication, the origin check, the rate limit, body validation and
+      the merchant match, so a 400, 401, 403 or 429 never touches it.
     - Only 2xx replies are stored, a decline and the `91` timeout reply included. No 4xx or 5xx
       reply is stored, so a repeat with the same key is evaluated again. None leaves an effect a
       repeat could double: the only one that may have sent a card message is a reversal's 503, and
@@ -62,7 +62,25 @@ paths:
         Served by `network-sim` from milestone M2 (authorization).
 
         Called by the payer, never by the merchant, and takes no API key: the cards are test cards.
-        The call is rate-limited when `network-sim` is hosted (429).
+        The payer is usually the browser on the merchant's own page, so the card goes straight to
+        `network-sim` and the merchant receives only the token.
+
+        A browser call carries an `Origin` header. It must be one of the origins the body's
+        merchant allows, written exactly as the browser sends it (`http://localhost:8082`); any
+        other origin is `403 origin_not_allowed` and no token is made. An allowed origin gets
+        `Access-Control-Allow-Origin` set to that origin and
+        `Access-Control-Expose-Headers: Retry-After` on every reply after the origin check, a
+        refusal included. A body whose merchant cannot be read (it does not parse, or the
+        `merchant_id` is ill-formed) is checked against every merchant's origins instead: an
+        origin some merchant allows reads the `400 invalid_request`, any other gets `403`. There is
+        never a wildcard origin and never `Access-Control-Allow-Credentials`; every reply carries
+        `Vary: Origin`. A call with no `Origin` header (server to server) is not checked against
+        the origins.
+
+        Every call that passes the origin check, browser or server, is rate-limited per client
+        address and merchant: a burst of 10, then 20 a minute (429 with `Retry-After`). A request
+        without a usable `Idempotency-Key`, or with a body over 1 MiB, is refused (400) before
+        either check, so that reply has no `Access-Control-*` headers and a page cannot read it.
 
         The token is bound to one merchant, one checkout session, a maximum amount, a currency and
         an expiry time that is at most five minutes after the call. It is random and spent by the
@@ -104,6 +122,8 @@ paths:
                 expires_at: '2026-12-05T10:05:00Z'
         '400':
           $ref: '#/components/responses/InvalidRequest'
+        '403':
+          $ref: '#/components/responses/OriginNotAllowed'
         '409':
           $ref: '#/components/responses/IdempotencyConflict'
         '422':
@@ -119,6 +139,61 @@ paths:
                 message: merchant_id is not a known merchant
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/AcquirerUnavailable'
+    options:
+      tags: [payer]
+      operationId: preflightPaymentToken
+      summary: CORS preflight for a browser payment-token call
+      description: |
+        Sent by the browser before a payment-token call from a merchant's page. It carries no
+        body and so no merchant: an origin passes when any merchant allows it, and the POST then
+        checks the body's merchant. Not rate-limited.
+      security: []
+      parameters:
+        - name: Origin
+          in: header
+          required: true
+          description: The page's origin, such as `http://localhost:8082`.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: The origin is allowed. No body.
+          headers:
+            Access-Control-Allow-Origin:
+              description: The request's own origin, never `*`.
+              schema:
+                type: string
+            Access-Control-Allow-Methods:
+              description: '`POST`.'
+              schema:
+                type: string
+                enum: [POST]
+            Access-Control-Allow-Headers:
+              description: '`Content-Type, Idempotency-Key, traceparent`, so a trace continues from the browser.'
+              schema:
+                type: string
+            Access-Control-Max-Age:
+              description: Seconds the browser may cache the answer.
+              schema:
+                type: integer
+                enum: [600]
+            Vary:
+              schema:
+                type: string
+                enum: [Origin]
+        '403':
+          description: >-
+            No merchant allows the origin, or there is none (`error: origin_not_allowed`). The reply
+            carries no `Access-Control-*` header, so the browser stops before the POST.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: origin_not_allowed
+                message: this page's origin may not call the payment-token route for this merchant
         '503':
           $ref: '#/components/responses/AcquirerUnavailable'
 
@@ -371,7 +446,8 @@ components:
       description: |
         Chosen by the caller, unique per intended effect. A key belongs to one merchant and one
         operation: the merchant of the API key, or `allowance.merchant_id` on `payment_tokens`. It
-        is looked up only after authentication, body validation and the merchant match. Only 2xx
+        is looked up only after authentication, the origin check, the rate limit, body validation
+        and the merchant match. Only 2xx
         replies are stored; no 4xx or 5xx reply is stored, so a repeat is evaluated again. The same
         key with the same body returns the stored reply; two bodies are the same when they parse
         to the same field values, and whitespace and key order do not count. With a different body
@@ -424,6 +500,18 @@ components:
           example:
             error: merchant_mismatch
             message: merchant_id does not match the API key
+    OriginNotAllowed:
+      description: >-
+        The call comes from a browser page whose origin the body's merchant does not allow
+        (`error: origin_not_allowed`). No token is made and the reply has no `Access-Control-*`
+        header.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: origin_not_allowed
+            message: this page's origin may not call the payment-token route for this merchant
     NotFound:
       description: >-
         The lifecycle ID is unknown or belongs to another merchant (`error: not_found`).
@@ -517,6 +605,7 @@ components:
             - token_rejected
             - amount_exceeds_limit
             - rate_limited
+            - origin_not_allowed
             - acquirer_unavailable
         message:
           type: string
