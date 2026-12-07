@@ -1,5 +1,6 @@
 // Package harness starts the Drizzle services as host processes for the end-to-end tests (ADR 0048). The tests need
-// `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka, Kafka Connect and Temporal are the only containers.
+// `make host-stack` to have run: Postgres, Kafka, Kafka Connect, Temporal, Anvil with the mock token and the signer (it needs
+// cgo and SoftHSM2, so it is never a host process) are the containers, and the migrations and connectors are applied.
 // Each service is built from source into a temporary directory and started with the same environment variables a
 // deployment would set, so what runs is what ships. With DRIZZLE_E2E_EXTERNAL=1 nothing is started: the services are the
 // containers of the services stack (ADR 0057) on their default host ports. Nothing here is imported by a service.
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -27,11 +29,12 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
-// ErrInfraDown means Postgres, Kafka, Kafka Connect or Temporal is not reachable: the Compose stack is not up.
-var ErrInfraDown = errors.New("harness: the Compose stack is not running (make up STACKS=\"postgres kafka temporal obs\", make migrate, make connectors)")
+// ErrInfraDown means Postgres, Kafka, Kafka Connect, Temporal, Anvil or the signer is not reachable: the Compose stack is not up.
+var ErrInfraDown = errors.New("harness: the Compose stack is not running (make host-stack, or DRIZZLE_E2E_EXTERNAL=1 make test-e2e)")
 
 // Host ports of the services. They are the defaults of each service's own configuration.
 const (
@@ -42,7 +45,15 @@ const (
 	cardAuthAddr   = "127.0.0.1:8583"
 	networkSimAddr = "127.0.0.1:8091"
 	pourAddr       = "127.0.0.1:9121"
+	treasuryAddr   = "127.0.0.1:9131"
+	// signerAddr is always a container: no host process listens here.
+	signerAddr = "127.0.0.1:9141"
 )
+
+// chainURL is the Compose Anvil, which the host-process treasury and the tests share; DRIZZLE_ANVIL_PORT moves it like Compose.
+func chainURL() string {
+	return "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545"))
+}
 
 // InvariantInterval is how often the ledger checks its invariants in a harness run (its own default; each check scans
 // the whole ledger, so a shorter one would compete with a load run for the database); the load test waits two of them
@@ -60,15 +71,25 @@ type Stack struct {
 	KafkaBrokers  []string
 	TempoURL      string
 	NetworkSimURL string
+	// ChainURL is the Compose Anvil's JSON-RPC endpoint; treasury and the tests read the same chain.
+	ChainURL string
 	// MerchantKey is Shop3's acquirer API key for this run, random like the other secrets.
 	MerchantKey string
 	Ledger      ledgerv1.LedgerServiceClient
 	Pour        pourv1.PourServiceClient
+	Treasury    treasuryv1.TreasuryServiceClient
 	Funder      fund.Funder
 
 	procs []*proc
 	conns []*grpc.ClientConn
 	dir   string
+	// ctl is drizzlectl, built on first use (DrizzleCtl).
+	ctl struct {
+		once sync.Once
+		bin  string
+		dir  string
+		err  error
+	}
 }
 
 type proc struct {
@@ -81,8 +102,9 @@ type proc struct {
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
-// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim and pour, in that order, and waits for each
-// to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect or Temporal) is missing.
+// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, pour and treasury, in that order, and waits for
+// each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
+// or the signer) is missing.
 func Start(ctx context.Context) (*Stack, error) {
 	if err := checkInfra(); err != nil {
 		return nil, err
@@ -90,7 +112,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	if os.Getenv(ExternalEnv) == "1" {
 		return attach(ctx)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr} {
 		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("harness: %s is already in use: stop the process that holds it before running the end-to-end tests", a)
@@ -107,7 +129,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
 	panKey, jwtKey, merchantKey := randomHex(32), randomHex(32), randomHex(16)
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey, dir: dir,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey, dir: dir,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -131,6 +153,11 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"pour", "./services/pour/cmd/pour", pourAddr, []string{
 			"DRIZZLE_POUR_ADDR=" + pourAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
 			"DRIZZLE_NETWORK_SIM_URL=http://" + networkSimAddr, "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
+		}},
+		// The chain URL is set here, not inherited: a testnet URL in the developer's environment must not reach the e2e run.
+		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
+			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + signerAddr,
+			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
 		}},
 	}
 	for _, svc := range services {
@@ -170,13 +197,13 @@ func attach(ctx context.Context) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, signerAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
 			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
 		}
 	}
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -205,6 +232,7 @@ func (s *Stack) dialClients() error {
 	}{
 		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
 		{pourAddr, func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
+		{treasuryAddr, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
 	} {
 		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -226,6 +254,9 @@ func (s *Stack) Stop() {
 		s.procs[i].stop()
 	}
 	_ = os.RemoveAll(s.dir)
+	if s.ctl.dir != "" {
+		_ = os.RemoveAll(s.ctl.dir)
+	}
 }
 
 // Dump prints the last lines of every service's log, for a failing test.
@@ -315,6 +346,8 @@ func checkInfra() error {
 		{"localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")},
 		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
 		{"localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")},
+		{"127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545")},
+		{"127.0.0.1", strings.TrimPrefix(signerAddr, "127.0.0.1:")},
 	} {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
 		if err != nil {
