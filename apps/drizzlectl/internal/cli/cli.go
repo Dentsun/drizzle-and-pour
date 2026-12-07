@@ -1,5 +1,5 @@
 // Package cli is drizzlectl's command layer. It holds no logic of its own: each command is a call to accounts-api,
-// network-sim or the ledger's funding posting, with the reply printed as plain lines (ADR 0056).
+// network-sim, the ledger, pour, treasury or recon, or a mint on the local chain, with the reply printed as plain lines (ADR 0056).
 package cli
 
 import (
@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	defaultAccountsURL  = "http://127.0.0.1:8090"
-	defaultLedgerTarget = "127.0.0.1:9101"
-	defaultPourTarget   = "127.0.0.1:9121"
-	defaultSimURL       = "http://127.0.0.1:8091"
-	defaultMerchant     = "SIMCOFFEE000001" // MCC 5814
+	defaultAccountsURL    = "http://127.0.0.1:8090"
+	defaultLedgerTarget   = "127.0.0.1:9101"
+	defaultPourTarget     = "127.0.0.1:9121"
+	defaultTreasuryTarget = "127.0.0.1:9131"
+	defaultReconTarget    = "127.0.0.1:9151"
+	defaultSimURL         = "http://127.0.0.1:8091"
+	defaultMerchant       = "SIMCOFFEE000001" // MCC 5814
 )
 
 const usage = `usage: drizzlectl <command> [flags]
@@ -38,8 +40,14 @@ const usage = `usage: drizzlectl <command> [flags]
   capture  --lifecycle ID --amount 5.40 [--final=false]
                                          queue a clearing record on network-sim's open business date
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
+  deposit-address --account ID           the account's USDC deposit address, from treasury
+  treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
+  resume-day --date YYYY-MM-DD           wake a blocked day close so it re-checks and goes on
+  exceptions [--date D] [--open]         list recon's exceptions
+  resolve  --id ID --note N              close an exception with a note
 
-environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `)`
+environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
+             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `)`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {
@@ -49,15 +57,19 @@ type Deps struct {
 	Clock      clock.Clock
 	DialLedger func(target string) (fund.Ledger, func() error, error)
 	DialPour   func(target string) (closeday.Pour, func() error, error)
-	Operator   string        // who funding is attributed to; empty means "drizzlectl"
-	Poll       time.Duration // the wait between taps while a scenario waits for policy
-	Stdout     io.Writer
-	Stderr     io.Writer
+	// DialPourOps, DialTreasury and DialRecon connect the operator commands to the services' ops gRPC.
+	DialPourOps  func(target string) (PourOps, func() error, error)
+	DialTreasury func(target string) (Treasury, func() error, error)
+	DialRecon    func(target string) (Recon, func() error, error)
+	Operator     string        // who funding is attributed to; empty means "drizzlectl"
+	Poll         time.Duration // the wait between taps while a scenario waits for policy
+	Stdout       io.Writer
+	Stderr       io.Writer
 }
 
 type app struct {
 	Deps
-	accountsURL, ledgerTarget, simURL, pourTarget string
+	accountsURL, ledgerTarget, simURL, pourTarget, treasuryTarget, reconTarget string
 }
 
 // usageError is a mistake in how the command was called: it exits 2 and prints the usage.
@@ -72,6 +84,8 @@ func Run(ctx context.Context, args []string, d Deps) int {
 	a.ledgerTarget = a.env("DRIZZLE_LEDGER_TARGET", defaultLedgerTarget)
 	a.simURL = a.env("DRIZZLE_NETWORK_SIM_URL", defaultSimURL)
 	a.pourTarget = a.env("DRIZZLE_POUR_TARGET", defaultPourTarget)
+	a.treasuryTarget = a.env("DRIZZLE_TREASURY_TARGET", defaultTreasuryTarget)
+	a.reconTarget = a.env("DRIZZLE_RECON_TARGET", defaultReconTarget)
 	if a.Operator == "" {
 		a.Operator = "drizzlectl"
 	}
@@ -122,6 +136,16 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.capture(ctx, rest)
 	case "close-day":
 		return a.closeDay(ctx, rest)
+	case "deposit-address":
+		return a.depositAddress(ctx, rest)
+	case "treasury":
+		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances})
+	case "resume-day":
+		return a.resumeDay(ctx, rest)
+	case "exceptions":
+		return a.exceptions(ctx, rest)
+	case "resolve":
+		return a.resolve(ctx, rest)
 	}
 	return usageError{fmt.Sprintf("unknown command %q", name)}
 }
