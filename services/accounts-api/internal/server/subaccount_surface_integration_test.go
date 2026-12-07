@@ -19,16 +19,18 @@ import (
 
 const (
 	allocate = `{"amount_minor":1500}`
-	smallBot = `{"name":"Bot","external_ref":"bot-1","opening_allocation_minor":2000}`
+	smallBot = `{"name":"Bot","reference":"bot-1","opening_allocation_minor":2000}`
 )
 
-func movePath(a api.Agent, kind string) string { return "/v1/agents/" + a.Id.String() + "/" + kind }
+func movePath(a api.Subaccount, kind string) string {
+	return "/v1/sub-accounts/" + a.Id.String() + "/" + kind
+}
 
-// botFor is a customer with 10000 on the main account and an agent holding 2000.
-func (e *env) botFor(t *testing.T, name string) (customer, api.Agent) {
+// botFor is a customer with 10000 on the main account and a sub-account holding 2000.
+func (e *env) botFor(t *testing.T, name string) (customer, api.Subaccount) {
 	t.Helper()
 	c := e.funded(t, name, 10000)
-	return c, e.createAgent(t, http.StatusCreated, c, smallBot).Agent
+	return c, e.createSubaccount(t, http.StatusCreated, c, smallBot).Subaccount
 }
 
 func moveCall(e *env, token, path, key, body string) func() (string, error) {
@@ -41,22 +43,22 @@ func moveCall(e *env, token, path, key, body string) func() (string, error) {
 	}
 }
 
-func TestAllocateToAgent_MovesMoneyFromMainToSubAccount(t *testing.T) {
+func TestAllocateToSubaccount_MovesMoneyFromMainToSubAccount(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
-	var got api.AgentMovement
+	var got api.SubaccountMovement
 	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), c.Token, "k1", allocate)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.AgentId != a.Id || got.Kind != api.AgentMovementKindAllocation || got.AmountMinor != 1500 || got.TransactionId == uuid.Nil {
-		t.Errorf("reply = %+v, want an allocation of 1500 to the agent with its ledger transaction", got)
+	if got.SubaccountId != a.Id || got.Kind != api.SubaccountMovementKindAllocation || got.AmountMinor != 1500 || got.TransactionId == uuid.Nil {
+		t.Errorf("reply = %+v, want an allocation of 1500 to the sub-account with its ledger transaction", got)
 	}
 	if main, sub := e.ledger.PostedBalance(t, c.Code), e.ledger.PostedBalance(t, subCode(c, a)); main != 6500 || sub != 3500 {
 		t.Errorf("main %d sub %d, want 6500 and 3500", main, sub)
 	}
 }
 
-func TestAllocateToAgent_Duplicate(t *testing.T) {
+func TestAllocateToSubaccount_Duplicate(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Duplicate(t, moveCall(e, c.Token, movePath(a, "allocations"), "k1", allocate))
@@ -68,7 +70,7 @@ func TestAllocateToAgent_Duplicate(t *testing.T) {
 	}
 }
 
-func TestAllocateToAgent_Concurrent(t *testing.T) {
+func TestAllocateToSubaccount_Concurrent(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Concurrent(t, 8, moveCall(e, c.Token, movePath(a, "allocations"), "k1", allocate))
@@ -77,7 +79,7 @@ func TestAllocateToAgent_Concurrent(t *testing.T) {
 	}
 }
 
-func TestAllocateToAgent_SameKeyOtherAmount_Conflict(t *testing.T) {
+func TestAllocateToSubaccount_SameKeyOtherAmount_Conflict(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), c.Token, "k1", allocate)
@@ -85,7 +87,7 @@ func TestAllocateToAgent_SameKeyOtherAmount_Conflict(t *testing.T) {
 }
 
 // The ledger key of a request must not meet the keys the service itself uses for the opening allocation and the closing.
-func TestAllocateToAgent_KeyNamedLikeAnInternalKey_IsARealAllocation(t *testing.T) {
+func TestAllocateToSubaccount_KeyNamedLikeAnInternalKey_IsARealAllocation(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	for _, key := range []string{"open", "close:2000"} {
@@ -96,7 +98,7 @@ func TestAllocateToAgent_KeyNamedLikeAnInternalKey_IsARealAllocation(t *testing.
 	}
 }
 
-func TestAllocateToAgent_TwoClientsWithTheSameKeyAreSeparate(t *testing.T) {
+func TestAllocateToSubaccount_TwoClientsWithTheSameKeyAreSeparate(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	t1 := e.clientToken(t, e.createClient(t, c, "c1", clientBody))
@@ -122,7 +124,7 @@ func TestMoveMoney_LongestKeyReachesTheLedger(t *testing.T) {
 
 // The accounts transaction can roll back after the ledger commits. A retry then meets the ledger's first posting for the
 // key, and must not report an amount that was never moved.
-func TestAllocateToAgent_LedgerKeptAnotherAmount_IsAConflict(t *testing.T) {
+func TestAllocateToSubaccount_LedgerKeptAnotherAmount_IsAConflict(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), c.Token, "k1", allocate)
@@ -138,7 +140,7 @@ func TestAllocateToAgent_LedgerKeptAnotherAmount_IsAConflict(t *testing.T) {
 	}
 }
 
-func TestAllocateToAgent_RefusedAboveTheMainBalance(t *testing.T) {
+func TestAllocateToSubaccount_RefusedAboveTheMainBalance(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	reply := e.mustDo(t, http.StatusUnprocessableEntity, "POST", movePath(a, "allocations"), c.Token, "k1", `{"amount_minor":8001}`)
@@ -165,18 +167,18 @@ func TestMoveMoney_RefusesBadRequests(t *testing.T) {
 		}
 		e.mustDo(t, http.StatusBadRequest, "POST", movePath(a, kind), c.Token, "", allocate)
 		e.mustDo(t, http.StatusNotFound, "POST", movePath(a, kind), bob.Token, "k1", allocate)
-		e.mustDo(t, http.StatusNotFound, "POST", "/v1/agents/"+uuid.NewString()+"/"+kind, c.Token, "k1", allocate)
+		e.mustDo(t, http.StatusNotFound, "POST", "/v1/sub-accounts/"+uuid.NewString()+"/"+kind, c.Token, "k1", allocate)
 	}
 	if n := e.ledger.PostCount("agent_allocate") + e.ledger.PostCount("agent_return"); n != 1 {
 		t.Errorf("%d postings after refusals, want only the opening allocation", n)
 	}
 }
 
-func TestMoveMoney_RefusedForAClosingAgent(t *testing.T) {
+func TestMoveMoney_RefusedForAClosingSubaccount(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.ledger.Hold(t, subCode(c, a), "000000000000001", 100) // keeps the closing job from finishing
-	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
+	e.mustDo(t, http.StatusAccepted, "DELETE", subaccountPath(a), c.Token, "", "")
 	for _, kind := range []string{"allocations", "returns"} {
 		reply := e.mustDo(t, http.StatusConflict, "POST", movePath(a, kind), c.Token, "k-"+kind, allocate)
 		if !strings.Contains(reply, "invalid_state") {
@@ -185,7 +187,7 @@ func TestMoveMoney_RefusedForAClosingAgent(t *testing.T) {
 	}
 }
 
-func TestReturnFromAgent_MovesMoneyBackAndNeverHeldFunds(t *testing.T) {
+func TestReturnFromSubaccount_MovesMoneyBackAndNeverHeldFunds(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.ledger.Hold(t, subCode(c, a), "000000000000001", 1500)
@@ -193,11 +195,11 @@ func TestReturnFromAgent_MovesMoneyBackAndNeverHeldFunds(t *testing.T) {
 	if !strings.Contains(reply, `"reason":"insufficient_funds"`) {
 		t.Errorf("reply = %s, want insufficient_funds: held funds cannot be returned", reply)
 	}
-	var got api.AgentMovement
+	var got api.SubaccountMovement
 	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", movePath(a, "returns"), c.Token, "k2", `{"amount_minor":500}`)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != api.AgentMovementKindReturn || got.AmountMinor != 500 {
+	if got.Kind != api.SubaccountMovementKindReturn || got.AmountMinor != 500 {
 		t.Errorf("reply = %+v, want a return of 500", got)
 	}
 	if main, sub := e.ledger.PostedBalance(t, c.Code), e.ledger.PostedBalance(t, subCode(c, a)); main != 8500 || sub != 1500 {
@@ -205,7 +207,7 @@ func TestReturnFromAgent_MovesMoneyBackAndNeverHeldFunds(t *testing.T) {
 	}
 }
 
-func TestReturnFromAgent_Duplicate(t *testing.T) {
+func TestReturnFromSubaccount_Duplicate(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Duplicate(t, moveCall(e, c.Token, movePath(a, "returns"), "k1", `{"amount_minor":500}`))
@@ -214,7 +216,7 @@ func TestReturnFromAgent_Duplicate(t *testing.T) {
 	}
 }
 
-func TestReturnFromAgent_Concurrent(t *testing.T) {
+func TestReturnFromSubaccount_Concurrent(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Concurrent(t, 8, moveCall(e, c.Token, movePath(a, "returns"), "k1", `{"amount_minor":500}`))
@@ -223,7 +225,7 @@ func TestReturnFromAgent_Concurrent(t *testing.T) {
 	}
 }
 
-func replaceCall(e *env, c customer, a api.Agent, key string) func() (string, error) {
+func replaceCall(e *env, c customer, a api.Subaccount, key string) func() (string, error) {
 	return func() (string, error) {
 		status, got, err := e.do("POST", movePath(a, "card"), c.Token, key, "")
 		if err != nil || status != http.StatusCreated {
@@ -237,10 +239,10 @@ func replaceCall(e *env, c customer, a api.Agent, key string) func() (string, er
 	}
 }
 
-func TestReplaceAgentCard_ClosesTheOldCardAndPublishesTheNewOne(t *testing.T) {
+func TestReplaceSubaccountCard_ClosesTheOldCardAndPublishesTheNewOne(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
-	old := e.getAgentCardID(t, a)
+	old := e.getSubaccountCardID(t, a)
 	var card api.Card
 	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", movePath(a, "card"), c.Token, "k1", "")), &card); err != nil {
 		t.Fatal(err)
@@ -252,20 +254,20 @@ func TestReplaceAgentCard_ClosesTheOldCardAndPublishesTheNewOne(t *testing.T) {
 	if err := e.db.Owner.QueryRow(t.Context(), "select status from cards where id = $1", old).Scan(&oldStatus); err != nil || oldStatus != "closed" {
 		t.Errorf("old card status %q (%v), want closed", oldStatus, err)
 	}
-	updated := e.eventsOfType(t, "agent.updated")
+	updated := e.eventsOfType(t, "subaccount.updated")
 	if len(updated) != 1 {
-		t.Fatalf("%d agent.updated events, want 1", len(updated))
+		t.Fatalf("%d subaccount.updated events, want 1", len(updated))
 	}
-	var ev eventsv1.AgentUpdated
+	var ev eventsv1.SubaccountUpdated
 	updated[0].payload(t, &ev)
-	if ev.GetAgent().GetVersion() != 2 || len(ev.GetAgent().GetCardPanHmac()) != 32 || ev.GetAgent().GetCardExpiry() != card.Expiry {
-		t.Errorf("event agent = %+v, want version 2 and the new card's hash and expiry", ev.GetAgent())
+	if ev.GetSubaccount().GetVersion() != 2 || len(ev.GetSubaccount().GetCardPanHmac()) != 32 || ev.GetSubaccount().GetCardExpiry() != card.Expiry {
+		t.Errorf("event sub-account = %+v, want version 2 and the new card's hash and expiry", ev.GetSubaccount())
 	}
-	if want := pan.Hash(testPANKey, *card.Number); string(ev.GetAgent().GetCardPanHmac()) != string(want) {
+	if want := pan.Hash(testPANKey, *card.Number); string(ev.GetSubaccount().GetCardPanHmac()) != string(want) {
 		t.Error("the event carries a hash that is not the new card's")
 	}
 	if n := len(e.eventsOfType(t, "card.created")) + len(e.eventsOfType(t, "card.updated")); n != 0 {
-		t.Errorf("%d card events, want none: an agent's card publishes only agent events", n)
+		t.Errorf("%d card events, want none: a sub-account's card publishes only sub-account events", n)
 	}
 	// The reply to a repeat has no number.
 	var again api.Card
@@ -274,16 +276,16 @@ func TestReplaceAgentCard_ClosesTheOldCardAndPublishesTheNewOne(t *testing.T) {
 	}
 }
 
-func (e *env) getAgentCardID(t *testing.T, a api.Agent) uuid.UUID {
+func (e *env) getSubaccountCardID(t *testing.T, a api.Subaccount) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
-	if err := e.db.Owner.QueryRow(t.Context(), "select id from cards where agent_id = $1 and status <> 'closed'", a.Id).Scan(&id); err != nil {
+	if err := e.db.Owner.QueryRow(t.Context(), "select id from cards where subaccount_id = $1 and status <> 'closed'", a.Id).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id
 }
 
-func TestReplaceAgentCard_Duplicate(t *testing.T) {
+func TestReplaceSubaccountCard_Duplicate(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Duplicate(t, replaceCall(e, c, a, "k1"))
@@ -292,23 +294,23 @@ func TestReplaceAgentCard_Duplicate(t *testing.T) {
 	}
 }
 
-func TestReplaceAgentCard_Concurrent(t *testing.T) {
+func TestReplaceSubaccountCard_Concurrent(t *testing.T) {
 	e := newEnvWithPool(t, 2)
 	c, a := e.botFor(t, "alice")
 	idempotencytest.Concurrent(t, 8, replaceCall(e, c, a, "k1"))
-	if n, ev := e.count(t, "cards"), len(e.eventsOfType(t, "agent.updated")); n != 2 || ev != 1 {
-		t.Errorf("%d cards and %d agent.updated under 8 concurrent calls, want 2 and 1", n, ev)
+	if n, ev := e.count(t, "cards"), len(e.eventsOfType(t, "subaccount.updated")); n != 2 || ev != 1 {
+		t.Errorf("%d cards and %d subaccount.updated under 8 concurrent calls, want 2 and 1", n, ev)
 	}
 }
 
-func TestReplaceAgentCard_RefusedForAClosedOrOtherCustomersAgent(t *testing.T) {
+func TestReplaceSubaccountCard_RefusedForAClosedOrOtherCustomersSubaccount(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	bob := e.funded(t, "bob", 100)
 	e.mustDo(t, http.StatusNotFound, "POST", movePath(a, "card"), bob.Token, "k1", "")
 	e.mustDo(t, http.StatusBadRequest, "POST", movePath(a, "card"), c.Token, "", "")
-	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), c.Token, "", "")
-	if _, err := e.srv.CloseAgents(t.Context()); err != nil {
+	e.mustDo(t, http.StatusAccepted, "DELETE", subaccountPath(a), c.Token, "", "")
+	if _, err := e.srv.CloseSubaccounts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	reply := e.mustDo(t, http.StatusConflict, "POST", movePath(a, "card"), c.Token, "k2", "")
@@ -317,87 +319,87 @@ func TestReplaceAgentCard_RefusedForAClosedOrOtherCustomersAgent(t *testing.T) {
 	}
 }
 
-func TestListAgents_ShowsBalancesNewestFirstWithPaging(t *testing.T) {
+func TestListSubaccounts_ShowsBalancesNewestFirstWithPaging(t *testing.T) {
 	e := newEnv(t)
 	c := e.funded(t, "alice", 10000)
 	for i := range 3 {
-		e.createAgent(t, http.StatusCreated, c, fmt.Sprintf(`{"name":"Bot %d","external_ref":"bot-%d","opening_allocation_minor":%d}`, i, i, 100*(i+1)))
+		e.createSubaccount(t, http.StatusCreated, c, fmt.Sprintf(`{"name":"Bot %d","reference":"bot-%d","opening_allocation_minor":%d}`, i, i, 100*(i+1)))
 	}
-	list := func(query string) api.AgentList {
-		var got api.AgentList
-		if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", agentsPath(c)+query, c.Token, "", "")), &got); err != nil {
+	list := func(query string) api.SubaccountList {
+		var got api.SubaccountList
+		if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", subaccountsPath(c)+query, c.Token, "", "")), &got); err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
 	all := list("")
-	if len(all.Agents) != 3 || all.Agents[0].ExternalRef != "bot-2" || all.Agents[0].Balance == nil || all.Agents[0].Balance.PostedMinor != 300 || all.NextCursor != nil {
-		t.Fatalf("list = %+v, want three agents, newest first, with balances", all)
+	if len(all.Subaccounts) != 3 || all.Subaccounts[0].Reference != "bot-2" || all.Subaccounts[0].Balance == nil || all.Subaccounts[0].Balance.PostedMinor != 300 || all.NextCursor != nil {
+		t.Fatalf("list = %+v, want three sub-accounts, newest first, with balances", all)
 	}
 	first := list("?limit=2")
-	if len(first.Agents) != 2 || first.NextCursor == nil {
-		t.Fatalf("first page = %+v, want two agents and a cursor", first)
+	if len(first.Subaccounts) != 2 || first.NextCursor == nil {
+		t.Fatalf("first page = %+v, want two sub-accounts and a cursor", first)
 	}
 	rest := list("?limit=2&cursor=" + *first.NextCursor)
-	if len(rest.Agents) != 1 || rest.Agents[0].ExternalRef != "bot-0" || rest.NextCursor != nil {
-		t.Fatalf("second page = %+v, want the oldest agent and no cursor", rest)
+	if len(rest.Subaccounts) != 1 || rest.Subaccounts[0].Reference != "bot-0" || rest.NextCursor != nil {
+		t.Fatalf("second page = %+v, want the oldest sub-account and no cursor", rest)
 	}
 	for _, q := range []string{"?limit=0", "?limit=101", "?cursor=nope"} {
-		e.mustDo(t, http.StatusBadRequest, "GET", agentsPath(c)+q, c.Token, "", "")
+		e.mustDo(t, http.StatusBadRequest, "GET", subaccountsPath(c)+q, c.Token, "", "")
 	}
 	bob := e.funded(t, "bob", 100)
-	e.mustDo(t, http.StatusNotFound, "GET", agentsPath(c), bob.Token, "", "")
+	e.mustDo(t, http.StatusNotFound, "GET", subaccountsPath(c), bob.Token, "", "")
 }
 
-func TestListAgentTransactions_ShowsTheSubAccountOnly(t *testing.T) {
+func TestListSubaccountTransactions_ShowsTheSubAccountOnly(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.ledger.Hold(t, subCode(c, a), "000000000000007", 300)
 	e.ledger.Hold(t, c.Code, "000000000000008", 900)
 	var page api.ActivityPage
-	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", agentPath(a)+"/transactions", c.Token, "", "")), &page); err != nil {
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", subaccountPath(a)+"/transactions", c.Token, "", "")), &page); err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Holds) != 1 || page.Holds[0].LifecycleId != "000000000000007" || page.Holds[0].HeldMinor != 300 {
-		t.Errorf("holds = %+v, want the agent's one hold and not the main account's", page.Holds)
+		t.Errorf("holds = %+v, want the sub-account's one hold and not the main account's", page.Holds)
 	}
-	if len(page.Transactions) != 1 || page.Transactions[0].Type != "agent_allocate" || page.Transactions[0].AmountMinor != 2000 {
+	if len(page.Transactions) != 1 || page.Transactions[0].Type != "subaccount_allocate" || page.Transactions[0].AmountMinor != 2000 {
 		t.Errorf("transactions = %+v, want the opening allocation as +2000 on the sub-account", page.Transactions)
 	}
 	bob := e.funded(t, "bob", 100)
-	e.mustDo(t, http.StatusNotFound, "GET", agentPath(a)+"/transactions", bob.Token, "", "")
-	e.mustDo(t, http.StatusBadRequest, "GET", agentPath(a)+"/transactions?limit=0", c.Token, "", "")
+	e.mustDo(t, http.StatusNotFound, "GET", subaccountPath(a)+"/transactions", bob.Token, "", "")
+	e.mustDo(t, http.StatusBadRequest, "GET", subaccountPath(a)+"/transactions?limit=0", c.Token, "", "")
 }
 
-func TestAgentAPI_ClientTokenDrivesTheWholeAgentSurface(t *testing.T) {
+func TestSubaccountAPI_ClientTokenDrivesTheWholeSubaccountSurface(t *testing.T) {
 	e := newEnv(t)
 	c := e.funded(t, "alice", 10000)
 	cl := e.createClient(t, c, "c1", clientBody)
 	token := e.clientToken(t, cl)
-	var created api.AgentWithCard
-	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", agentsPath(c), token, "", smallBot)), &created); err != nil {
+	var created api.SubaccountWithCard
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", subaccountsPath(c), token, "", smallBot)), &created); err != nil {
 		t.Fatal(err)
 	}
-	a := created.Agent
+	a := created.Subaccount
 	var by *uuid.UUID
-	if err := e.db.Owner.QueryRow(t.Context(), "select created_by_client_id from agents where id = $1", a.Id).Scan(&by); err != nil || by == nil || *by != cl.Id {
+	if err := e.db.Owner.QueryRow(t.Context(), "select created_by_client_id from subaccounts where id = $1", a.Id).Scan(&by); err != nil || by == nil || *by != cl.Id {
 		t.Fatalf("created_by_client_id = %v (%v), want the client %v", by, err, cl.Id)
 	}
-	e.mustDo(t, http.StatusOK, "GET", agentsPath(c), token, "", "")
-	e.mustDo(t, http.StatusOK, "GET", agentPath(a), token, "", "")
-	e.mustDo(t, http.StatusOK, "GET", agentPath(a)+"/transactions", token, "", "")
-	e.mustDo(t, http.StatusOK, "PATCH", agentPath(a), token, "", `{"status":"frozen"}`)
+	e.mustDo(t, http.StatusOK, "GET", subaccountsPath(c), token, "", "")
+	e.mustDo(t, http.StatusOK, "GET", subaccountPath(a), token, "", "")
+	e.mustDo(t, http.StatusOK, "GET", subaccountPath(a)+"/transactions", token, "", "")
+	e.mustDo(t, http.StatusOK, "PATCH", subaccountPath(a), token, "", `{"status":"frozen"}`)
 	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "allocations"), token, "k1", allocate)
 	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "returns"), token, "k2", `{"amount_minor":100}`)
 	e.mustDo(t, http.StatusCreated, "POST", movePath(a, "card"), token, "k3", "")
-	e.mustDo(t, http.StatusAccepted, "DELETE", agentPath(a), token, "", "")
+	e.mustDo(t, http.StatusAccepted, "DELETE", subaccountPath(a), token, "", "")
 }
 
-func TestCreateAgent_ByTheOwner_RecordsNoClient(t *testing.T) {
+func TestCreateSubaccount_ByTheOwner_RecordsNoClient(t *testing.T) {
 	e := newEnv(t)
 	_, a := e.botFor(t, "alice")
 	var by *uuid.UUID
-	if err := e.db.Owner.QueryRow(t.Context(), "select created_by_client_id from agents where id = $1", a.Id).Scan(&by); err != nil || by != nil {
+	if err := e.db.Owner.QueryRow(t.Context(), "select created_by_client_id from subaccounts where id = $1", a.Id).Scan(&by); err != nil || by != nil {
 		t.Errorf("created_by_client_id = %v (%v), want null for the owner's own request", by, err)
 	}
 }

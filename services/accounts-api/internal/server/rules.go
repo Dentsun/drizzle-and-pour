@@ -12,13 +12,13 @@ import (
 const (
 	// maxMinor is the largest amount ISO 8583 field 4 holds (twelve digits).
 	maxMinor = 999_999_999_999
-	// Defaults for a new agent, equal to the cards table's column defaults.
+	// Defaults for a new sub-account, equal to the cards table's column defaults.
 	defaultPerTxnLimitMinor = 50_000
 	defaultDailyLimitMinor  = 200_000
 
 	maxListLen         = 100
 	maxMerchantIDLen   = 15 // DE42
-	maxAgentNameRunes  = 100
+	maxNameRunes       = 100
 	maxPANKeyAttempts  = 5
 	cardExpiryYears    = 3
 	expiryLayout       = "0601" // YYMM
@@ -81,8 +81,8 @@ func sortedUnique(in []string) []string {
 	return out
 }
 
-// validName is the rule for the names of agents and API clients: 1 to 100 characters, no control characters.
+// validName is the rule for the names of sub-accounts and API clients: 1 to 100 characters, no control characters.
 func validName(name string) bool {
 	n := utf8.RuneCountInString(name)
-	return n >= 1 && n <= maxAgentNameRunes && strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
+	return n >= 1 && n <= maxNameRunes && strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
 }

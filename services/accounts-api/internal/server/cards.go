@@ -29,14 +29,14 @@ func cardBody(c db.Card, number string) api.Card {
 
 // newCard issues a card number and inserts the card with its HMAC and last four digits; the number itself is returned
 // to the caller and kept nowhere. A number that collides with another card's is replaced by a new draw.
-func (s *Server) newCard(ctx context.Context, q *db.Queries, accountID uuid.UUID, agentID *uuid.UUID) (db.Card, string, *refusal) {
+func (s *Server) newCard(ctx context.Context, q *db.Queries, accountID uuid.UUID, subaccountID *uuid.UUID) (db.Card, string, *refusal) {
 	for range maxPANKeyAttempts {
 		number, err := pan.Generate(nil)
 		if err != nil {
 			return db.Card{}, "", internalFailure("generate card number", err)
 		}
 		card, err := q.InsertCard(ctx, db.InsertCardParams{
-			AccountID: accountID, AgentID: agentID, PanHmac: pan.Hash(s.panKey, number), Last4: pan.Last4(number),
+			AccountID: accountID, SubaccountID: subaccountID, PanHmac: pan.Hash(s.panKey, number), Last4: pan.Last4(number),
 			Expiry: cardExpiry(s.clock.Now()),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {

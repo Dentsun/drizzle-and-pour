@@ -56,15 +56,15 @@ type (
 		Currency string `json:"currency"`
 		balance
 	}
-	agent struct {
+	subaccount struct {
 		ID      string   `json:"id"`
 		Name    string   `json:"name"`
 		Status  string   `json:"status"`
 		Balance *balance `json:"balance"`
 	}
-	agentPage struct {
-		Agents     []agent `json:"agents"`
-		NextCursor string  `json:"next_cursor"`
+	subaccountPage struct {
+		Subaccounts []subaccount `json:"subaccounts"`
+		NextCursor  string       `json:"next_cursor"`
 	}
 	hold struct {
 		LifecycleID string    `json:"lifecycle_id"`
@@ -169,28 +169,28 @@ func (c *client) account(ctx context.Context, bearer, id string) (account, error
 	return a, err
 }
 
-// maxAgentPages bounds one page view; more agents than this many pages hold are cut off and the page says so.
-// shortcut: no paging in the UI and one ledger read per agent behind each call, so a customer with hundreds of agents
-// shows the newest ones only. Add paging when the agents page is built for real.
+// maxSubaccountPages bounds one page view; more sub-accounts than this many pages hold are cut off and the page says so.
+// shortcut: no paging in the UI and one ledger read per sub-account behind each call, so a customer with hundreds of sub-accounts
+// shows the newest ones only. Add paging when the sub-accounts page is built for real.
 const (
-	agentPageSize = 50
-	maxAgentPages = 4
+	subaccountPageSize = 50
+	maxSubaccountPages = 4
 )
 
-// agents lists the account's agents, newest first, following next_cursor up to maxAgentPages pages. more is true when
+// subaccounts lists the account's sub-accounts, newest first, following next_cursor up to maxSubaccountPages pages. more is true when
 // it stopped with pages left.
-func (c *client) agents(ctx context.Context, bearer, accountID string) (all []agent, more bool, err error) {
+func (c *client) subaccounts(ctx context.Context, bearer, accountID string) (all []subaccount, more bool, err error) {
 	cursor := ""
-	for range maxAgentPages {
-		q := url.Values{"limit": {fmt.Sprint(agentPageSize)}}
+	for range maxSubaccountPages {
+		q := url.Values{"limit": {fmt.Sprint(subaccountPageSize)}}
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
-		var p agentPage
-		if err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/agents?"+q.Encode(), bearer, "", nil, &p); err != nil {
+		var p subaccountPage
+		if err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/sub-accounts?"+q.Encode(), bearer, "", nil, &p); err != nil {
 			return nil, false, err
 		}
-		all = append(all, p.Agents...)
+		all = append(all, p.Subaccounts...)
 		if p.NextCursor == "" {
 			return all, false, nil
 		}

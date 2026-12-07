@@ -113,9 +113,9 @@ func cardState(cardID string) *eventsv1.CardState {
 	}
 }
 
-func agentState(agentID string, version int64) *eventsv1.AgentState {
-	return &eventsv1.AgentState{
-		AgentId: agentID, AccountId: uuid.NewString(), LedgerAccountId: uuid.NewString(), Status: "active",
+func subaccountState(subaccountID string, version int64) *eventsv1.SubaccountState {
+	return &eventsv1.SubaccountState{
+		SubaccountId: subaccountID, AccountId: uuid.NewString(), LedgerAccountId: uuid.NewString(), Status: "active",
 		PerTxnLimitMinor: 1000, DailyLimitMinor: 5000, BlockedMccs: []string{"5967"}, AllowedMerchants: []string{"MERCHANT0000001"},
 		ExpiresAt: timestamppb.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)), Version: version, CardPanHmac: hmacB, CardExpiry: "2912",
 	}
@@ -184,57 +184,57 @@ func TestPolicy_CardUpdated_ChangesStatusLimitsAndCategories(t *testing.T) {
 	}
 }
 
-func TestPolicy_AgentCreated_BuildsTheSpenderFromTheEventAlone(t *testing.T) {
+func TestPolicy_SubaccountCreated_BuildsTheSpenderFromTheEventAlone(t *testing.T) {
 	e := newEnv(t)
-	agent := agentState(uuid.NewString(), 1)
+	sub := subaccountState(uuid.NewString(), 1)
 
-	e.mustHandle(newEvent(t, "agent.created", &eventsv1.AgentCreated{Agent: agent}))
+	e.mustHandle(newEvent(t, "subaccount.created", &eventsv1.SubaccountCreated{Subaccount: sub}))
 
-	got := e.spender(agent.AgentId)
-	if got.Kind != "agent" || got.Status != "active" || got.Version != 1 || got.PerTxn != 1000 || got.Daily != 5000 {
+	got := e.spender(sub.SubaccountId)
+	if got.Kind != "subaccount" || got.Status != "active" || got.Version != 1 || got.PerTxn != 1000 || got.Daily != 5000 {
 		t.Fatalf("spender = %+v", got)
 	}
-	if got.LedgerAccountID.String() != agent.LedgerAccountId || !bytes.Equal(got.PanHmac, hmacB) || got.Expiry != "2912" {
-		t.Fatalf("spender = %+v, want the agent's sub-account, card hash and card expiry", got)
+	if got.LedgerAccountID.String() != sub.LedgerAccountId || !bytes.Equal(got.PanHmac, hmacB) || got.Expiry != "2912" {
+		t.Fatalf("spender = %+v, want the sub-account's ledger account, card hash and card expiry", got)
 	}
 	if !slices.Equal(got.AllowedMerchants, []string{"MERCHANT0000001"}) || !slices.Equal(got.BlockedMccs, []string{"5967"}) ||
-		got.ExpiresAt == nil || !got.ExpiresAt.Equal(agent.ExpiresAt.AsTime()) {
-		t.Fatalf("spender = %+v, want the agent's lists and expiry", got)
+		got.ExpiresAt == nil || !got.ExpiresAt.Equal(sub.ExpiresAt.AsTime()) {
+		t.Fatalf("spender = %+v, want the sub-account's lists and expiry", got)
 	}
 }
 
-func TestPolicy_AgentUpdated_IgnoresAnOlderOrEqualVersion(t *testing.T) {
+func TestPolicy_SubaccountUpdated_IgnoresAnOlderOrEqualVersion(t *testing.T) {
 	e := newEnv(t)
-	agent := agentState(uuid.NewString(), 3)
-	e.mustHandle(newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: agent}))
+	sub := subaccountState(uuid.NewString(), 3)
+	e.mustHandle(newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: sub}))
 
 	for _, version := range []int64{2, 3} {
-		stale := proto.Clone(agent).(*eventsv1.AgentState)
+		stale := proto.Clone(sub).(*eventsv1.SubaccountState)
 		stale.Version, stale.Status, stale.DailyLimitMinor = version, "frozen", 1
-		e.mustHandle(newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: stale}))
-		if got := e.spender(agent.AgentId); got.Status != "active" || got.Daily != 5000 || got.Version != 3 {
+		e.mustHandle(newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: stale}))
+		if got := e.spender(sub.SubaccountId); got.Status != "active" || got.Daily != 5000 || got.Version != 3 {
 			t.Fatalf("after version %d: %+v, want the version 3 state kept", version, got)
 		}
 	}
 
-	newer := proto.Clone(agent).(*eventsv1.AgentState)
+	newer := proto.Clone(sub).(*eventsv1.SubaccountState)
 	newer.Version, newer.Status = 4, "frozen"
-	e.mustHandle(newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: newer}))
-	if got := e.spender(agent.AgentId); got.Status != "frozen" || got.Version != 4 {
+	e.mustHandle(newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: newer}))
+	if got := e.spender(sub.SubaccountId); got.Status != "frozen" || got.Version != 4 {
 		t.Fatalf("spender = %+v, want version 4 frozen", got)
 	}
 }
 
-func TestPolicy_AgentClosed_KeepsItsCardHashForALateClearing(t *testing.T) {
+func TestPolicy_SubaccountClosed_KeepsItsCardHashForALateClearing(t *testing.T) {
 	e := newEnv(t)
-	agent := agentState(uuid.NewString(), 1)
-	e.mustHandle(newEvent(t, "agent.created", &eventsv1.AgentCreated{Agent: agent}))
-	closed := proto.Clone(agent).(*eventsv1.AgentState)
+	sub := subaccountState(uuid.NewString(), 1)
+	e.mustHandle(newEvent(t, "subaccount.created", &eventsv1.SubaccountCreated{Subaccount: sub}))
+	closed := proto.Clone(sub).(*eventsv1.SubaccountState)
 	closed.Version, closed.Status, closed.CardPanHmac, closed.CardExpiry = 2, "closed", nil, ""
 
-	e.mustHandle(newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: closed}))
+	e.mustHandle(newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: closed}))
 
-	got := e.spender(agent.AgentId)
+	got := e.spender(sub.SubaccountId)
 	if got.Status != "closed" || !bytes.Equal(got.PanHmac, hmacB) || got.Expiry != "2912" {
 		t.Fatalf("spender = %+v, want closed with its card hash and expiry kept", got)
 	}

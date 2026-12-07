@@ -1,0 +1,85 @@
+syntax = "proto3";
+
+package drizzle.recon.v1;
+
+import "drizzle/treasury/v1/treasury.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1;reconv1";
+
+// ReconService matches clearing records with ledger transactions, each batch with its transfer and with the network's
+// advice, and ledger assets with chain balances; it owns the exceptions table. Ops gRPC, never public. A business date
+// is YYYY-MM-DD. InvalidArgument for a malformed field. Unavailable when a service it reads cannot be reached, so the
+// caller retries. Internal for anything else.
+service ReconService {
+  // Run reconciles one business date. The idempotency key ("recon:<date>") makes a repeat, even a concurrent one,
+  // return the first run and open nothing twice; another key starts the next run (run_no + 1).
+  rpc Run(RunRequest) returns (RunResponse);
+  // ListExceptions returns exceptions in the order they opened. An empty business_date means every date, an empty
+  // status means either.
+  rpc ListExceptions(ListExceptionsRequest) returns (ListExceptionsResponse);
+  // ResolveException closes an exception with the operator's note. A repeat with the same idempotency key returns the
+  // exception unchanged; resolving a resolved exception under another key is FailedPrecondition. NotFound for an
+  // unknown ID.
+  rpc ResolveException(ResolveExceptionRequest) returns (ResolveExceptionResponse);
+}
+
+message RunRequest {
+  string business_date = 1;
+  string idempotency_key = 2;
+}
+
+message RunResponse {
+  ReconRun run = 1;
+}
+
+message ListExceptionsRequest {
+  string business_date = 1;
+  // open or resolved.
+  string status = 2;
+}
+
+message ListExceptionsResponse {
+  repeated Exception exceptions = 1;
+}
+
+message ResolveExceptionRequest {
+  string id = 1;
+  string note = 2;
+  string idempotency_key = 3;
+}
+
+message ResolveExceptionResponse {
+  Exception exception = 1;
+}
+
+message ReconRun {
+  string business_date = 1;
+  // 1 for the first run of the date.
+  int32 run_no = 2;
+  // The chain block the asset comparison used.
+  uint64 block_number = 3;
+  // Exceptions this run opened; one already open is not counted again.
+  int32 exceptions_opened = 4;
+  // In-flight items at that block: listed, not breaks.
+  repeated drizzle.treasury.v1.Pending pending = 5;
+}
+
+// Exception is one thing an operator must look at. At most one exists per (business_date, type, ref).
+message Exception {
+  string id = 1;
+  string business_date = 2;
+  // From recon's own checks: unmatched_clearing, batch_transfer_mismatch, advice_mismatch, asset_break. From events:
+  // the clearing.exception types, liquidity_shortfall, network_unconfirmed, transfer_failed.
+  string type = 3;
+  // What it is about: a clearing record "<file_id>:<seq>", a transfer's intent key, or empty for the whole day.
+  string ref = 4;
+  // A short reason, never file content.
+  string detail = 5;
+  // open or resolved.
+  string status = 6;
+  // The operator's note; empty while open.
+  string note = 7;
+  google.protobuf.Timestamp opened_at = 8;
+  google.protobuf.Timestamp resolved_at = 9;
+}

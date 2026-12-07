@@ -67,8 +67,8 @@ func (s *Server) CreateApiClient(w http.ResponseWriter, r *http.Request, params 
 		scopes[i] = string(sc)
 	}
 	scopes = sortedUnique(scopes)
-	if !validName(req.Name) || len(scopes) == 0 || slices.ContainsFunc(scopes, func(sc string) bool { return sc != agentsScope }) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "name must be 1 to 100 characters with no control characters, and scopes must be agents")
+	if !validName(req.Name) || len(scopes) == 0 || slices.ContainsFunc(scopes, func(sc string) bool { return sc != subaccountsScope }) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "name must be 1 to 100 characters with no control characters, and scopes must be sub-accounts")
 		return
 	}
 	spec, err := json.Marshal(struct {

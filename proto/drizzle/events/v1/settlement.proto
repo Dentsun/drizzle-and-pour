@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads pour publishes while it settles a day with the network. Each travels as the payload of an Envelope
+// (envelope.proto), on topic drizzle.settlement.v1, keyed by business_date (YYYY-MM-DD). Money is int64 minor units
+// (USD cents).
+
+// SettlementConfirmed (settlement.confirmed): the day's net was paid on chain, the settlement was posted to the ledger
+// and the network confirmed it.
+message SettlementConfirmed {
+  string business_date = 1;
+  int64 net_minor = 2;
+  string transfer_intent_key = 3;
+  string tx_hash = 4;
+}
+
+// SettlementBlocked (settlement.blocked): the close stopped and waits for an operator's ResumeDay. reason is the
+// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed.
+message SettlementBlocked {
+  string business_date = 1;
+  string reason = 2;
+}
+
+// SettlementException (settlement.exception): a settlement step found a difference. type is advice_mismatch (the
+// network's advice differs from the day's net), liquidity_shortfall (treasury holds less than needed) or
+// network_unconfirmed (the network did not confirm the payment in time; the close goes on and does not block).
+// expected_minor is what Drizzle needs or computed and actual_minor what it found; both are 0 for network_unconfirmed.
+message SettlementException {
+  string business_date = 1;
+  string type = 2;
+  int64 expected_minor = 3;
+  int64 actual_minor = 4;
+}

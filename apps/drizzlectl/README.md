@@ -15,7 +15,7 @@ A thin client over the public API, the simulators' control APIs and the ledger's
   | `signup --email --password` | `POST /v1/customers`; prints the account ID. A retry with the same email replays the stored reply |
   | `login --email --password` | `POST /v1/sessions`; saves the 15-minute JWT to `session.json` under the user's config directory (`os.UserConfigDir()/drizzlectl`), owner-only. It is never printed |
   | `card issue --account` | Issues a card and prints the number and expiry once; the API never shows the number again |
-  | `agent create --account --name --ref [--allocate 20.00]` | Creates an agent, keyed by `--ref` (the route ignores `Idempotency-Key`), with an optional opening allocation |
+  | `sub-account create --account --name --ref [--allocate 20.00]` | Creates a sub-account, keyed by `--ref` (sent as `reference`; the route ignores `Idempotency-Key`), with an optional opening allocation, and prints `subaccount_id` |
   | `fund --account --amount 100.00 --key [--reason] [--authorized-by]` | Operator funding: a ledger `adjustment` debiting `bank_cash` and crediting `customer:<account>` (ADR 0056) |
   | `tap --card --expiry --amount 4.50 [--merchant]` | One authorization through network-sim. The merchant sets the category (default `SIMCOFFEE000001`, MCC 5814; `SIMCASINO000001` is 7995), so there is no `--mcc` flag |
   | `status --account` | Posted, held and available in minor units, and the active holds |

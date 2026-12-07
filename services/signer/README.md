@@ -9,6 +9,7 @@ Holds keys in SoftHSM2 and signs for `treasury` only. Keys never leave the HSM.
 ## Interfaces
 
 - **Serves:** gRPC: `CreateKey`, `GetAddress`, `SignTransaction` (EIP-1559 fields), `SignTransferAuthorization` (EIP-3009 fields).
+  - A refusal is `PermissionDenied` with a `SignerError` whose reason is `TOKEN_NOT_ALLOWED`, `RECIPIENT_NOT_ALLOWED`, `OVER_CAP`, `UNKNOWN_KEY`, `MALFORMED` or `KEY_REUSED`. Signing is idempotent by `idempotency_key` (`<intent_key>:<attempt>`): a repeat returns the stored signature. The shapes are frozen in `proto/drizzle/signer/v1`.
 - **Calls:** The HSM over PKCS#11.
 - **Events:** None.
 

@@ -1,4 +1,4 @@
-// Command dashboard serves the bare-bones web pages for a Drizzle customer: sign up, log in, the account, its agents and
+// Command dashboard serves the bare-bones web pages for a Drizzle customer: sign up, log in, the account, its sub-accounts and
 // its holds and postings. It reads only accounts-api.
 package main
 
