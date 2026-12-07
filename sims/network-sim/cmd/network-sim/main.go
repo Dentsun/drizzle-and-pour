@@ -17,6 +17,7 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/config"
@@ -44,6 +45,15 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	shutdownTelemetry, err := otel.Setup(ctx, "network-sim")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		_ = shutdownTelemetry(flush)
+	}()
 	pool, err := pg.NewPool(ctx, cfg.PG)
 	if err != nil {
 		return err
