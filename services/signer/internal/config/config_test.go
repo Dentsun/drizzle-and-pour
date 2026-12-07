@@ -8,8 +8,16 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/signer/internal/config"
 )
 
-func TestLoad_Defaults(t *testing.T) {
+// required sets the variables that have no default.
+func required(t *testing.T) {
 	t.Setenv("DRIZZLE_HSM_PIN", "1234")
+	t.Setenv("DRIZZLE_SIGNER_TLS_CERT", "/certs/signer.pem")
+	t.Setenv("DRIZZLE_SIGNER_TLS_KEY", "/certs/signer-key.pem")
+	t.Setenv("DRIZZLE_SIGNER_TLS_CLIENT_CA", "/certs/ca.pem")
+}
+
+func TestLoad_Defaults(t *testing.T) {
+	required(t)
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -30,10 +38,13 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.HSM.Token != "drizzle" || cfg.HSM.PIN != "1234" || cfg.HSM.Lib == "" {
 		t.Errorf("hsm = %s %s", cfg.HSM.Lib, cfg.HSM.Token)
 	}
+	if cfg.TLS != (config.TLS{Cert: "/certs/signer.pem", Key: "/certs/signer-key.pem", ClientCA: "/certs/ca.pem"}) {
+		t.Errorf("tls = %+v", cfg.TLS)
+	}
 }
 
 func TestLoad_Overrides(t *testing.T) {
-	t.Setenv("DRIZZLE_HSM_PIN", "1234")
+	required(t)
 	t.Setenv("DRIZZLE_CHAIN_ID", "84532")
 	t.Setenv("DRIZZLE_SIGNER_ALLOWED_RECIPIENTS", "0x0000000000000000000000000000000000000001, 0x0000000000000000000000000000000000000002")
 	t.Setenv("DRIZZLE_SIGNER_CAP_MINOR", "500")
@@ -49,6 +60,9 @@ func TestLoad_Overrides(t *testing.T) {
 func TestLoad_RejectsBadValues(t *testing.T) {
 	cases := map[string][2]string{
 		"no pin":             {"DRIZZLE_HSM_PIN", ""},
+		"no tls cert":        {"DRIZZLE_SIGNER_TLS_CERT", ""},
+		"no tls key":         {"DRIZZLE_SIGNER_TLS_KEY", ""},
+		"no client ca":       {"DRIZZLE_SIGNER_TLS_CLIENT_CA", ""},
 		"chain id":           {"DRIZZLE_CHAIN_ID", "0"},
 		"token":              {"DRIZZLE_USDC_ADDRESS", "0x1234"},
 		"recipient":          {"DRIZZLE_SIGNER_ALLOWED_RECIPIENTS", "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65,nope"},
@@ -58,7 +72,7 @@ func TestLoad_RejectsBadValues(t *testing.T) {
 	}
 	for name, kv := range cases {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("DRIZZLE_HSM_PIN", "1234")
+			required(t)
 			t.Setenv(kv[0], kv[1])
 			if _, err := config.Load(); err == nil {
 				t.Fatalf("%s=%q loaded", kv[0], kv[1])

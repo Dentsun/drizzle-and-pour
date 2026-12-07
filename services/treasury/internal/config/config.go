@@ -24,6 +24,8 @@ type Config struct {
 	TemporalTarget string
 	// SignerTarget is the signer's gRPC address (DRIZZLE_SIGNER_TARGET, default localhost:9141).
 	SignerTarget string
+	// SignerTLS is the client side of the signer link, the one mTLS link; there is no plaintext mode (ADR 0083).
+	SignerTLS SignerTLS
 	// ChainID is the chain transactions are signed for (DRIZZLE_CHAIN_ID, default 31337, Anvil).
 	ChainID uint64
 	// ChainRPCURL is the chain's JSON-RPC endpoint (DRIZZLE_CHAIN_RPC_URL, default http://127.0.0.1:8545). It may carry
@@ -60,6 +62,12 @@ type Config struct {
 	CrashPoint, CrashMarker string
 }
 
+// SignerTLS names treasury's client certificate and key (DRIZZLE_TREASURY_TLS_CERT and _KEY) and the CA the signer's
+// certificate must chain to (DRIZZLE_TREASURY_TLS_CA), PEM file paths, all required.
+type SignerTLS struct {
+	Cert, Key, CA string
+}
+
 // CrashAfterSubmit is the one known CrashPoint.
 const CrashAfterSubmit = "after_submit"
 
@@ -81,6 +89,12 @@ func Load() (Config, error) {
 		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
 		TokenName:      env("DRIZZLE_TREASURY_EIP712_NAME", "USDC"),
 		TokenVersion:   env("DRIZZLE_TREASURY_EIP712_VERSION", "2"),
+		SignerTLS: SignerTLS{
+			Cert: os.Getenv("DRIZZLE_TREASURY_TLS_CERT"), Key: os.Getenv("DRIZZLE_TREASURY_TLS_KEY"), CA: os.Getenv("DRIZZLE_TREASURY_TLS_CA"),
+		},
+	}
+	if cfg.SignerTLS.Cert == "" || cfg.SignerTLS.Key == "" || cfg.SignerTLS.CA == "" {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_TLS_CERT, _KEY and _CA are required for the signer link (make certs)")
 	}
 	if cfg.ChainID, err = strconv.ParseUint(env("DRIZZLE_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID == 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_CHAIN_ID must be a positive integer")

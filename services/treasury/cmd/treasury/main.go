@@ -20,6 +20,7 @@ import (
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -27,6 +28,7 @@ import (
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
+	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
@@ -57,6 +59,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	signerTLS, err := mtls.ClientConfig(cfg.SignerTLS.Cert, cfg.SignerTLS.Key, cfg.SignerTLS.CA)
+	if err != nil {
+		return err
+	}
 	shutdownTelemetry, err := otel.Setup(ctx, "treasury")
 	if err != nil {
 		return err
@@ -80,7 +86,8 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("temporal %s: %w", cfg.TemporalTarget, err)
 	}
 	defer tc.Close()
-	signerConn, err := grpc.NewClient(cfg.SignerTarget, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+	// The signer is the one mTLS link (ADR 0083); ledger, pour and recon stay plaintext inside the private network.
+	signerConn, err := grpc.NewClient(cfg.SignerTarget, grpc.WithTransportCredentials(credentials.NewTLS(signerTLS)), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
 	if err != nil {
 		return fmt.Errorf("dial signer %s: %w", cfg.SignerTarget, err)
 	}

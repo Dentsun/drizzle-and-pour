@@ -17,10 +17,14 @@ var vars = []string{
 	"DRIZZLE_TREASURY_CRASH_POINT", "DRIZZLE_TREASURY_CRASH_MARKER",
 }
 
+// clearEnv unsets every variable, then sets the signer-link certificates, which have no default.
 func clearEnv(t *testing.T) {
 	for _, v := range vars {
 		t.Setenv(v, "")
 	}
+	t.Setenv("DRIZZLE_TREASURY_TLS_CERT", "/certs/treasury.pem")
+	t.Setenv("DRIZZLE_TREASURY_TLS_KEY", "/certs/treasury-key.pem")
+	t.Setenv("DRIZZLE_TREASURY_TLS_CA", "/certs/ca.pem")
 }
 
 func TestLoad_Defaults(t *testing.T) {
@@ -34,7 +38,8 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.ChainID != 31337 || cfg.ChainRPCURL != "http://127.0.0.1:8545" ||
 		cfg.USDC.Hex() != "0x5FbDB2315678afecb367f032d93F642f64180aa3" || cfg.Confirmations != 10 ||
 		cfg.StuckAfter != 2*time.Minute || cfg.ConfirmTimeout != 30*time.Minute || cfg.MaxAttempts != 5 || cfg.BufferMinor != 5000 || cfg.LedgerTarget != "localhost:9101" ||
-		!slices.Equal(cfg.CapitalSources, []common.Address{{}}) || cfg.TokenName != "USDC" || cfg.TokenVersion != "2" {
+		!slices.Equal(cfg.CapitalSources, []common.Address{{}}) || cfg.TokenName != "USDC" || cfg.TokenVersion != "2" ||
+		cfg.SignerTLS != (SignerTLS{Cert: "/certs/treasury.pem", Key: "/certs/treasury-key.pem", CA: "/certs/ca.pem"}) {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 }
@@ -59,6 +64,9 @@ func TestLoad_BadValues_Error(t *testing.T) {
 		{"DRIZZLE_TREASURY_BUFFER_MINOR", "1.5"},
 		{"DRIZZLE_TREASURY_CAPITAL_SOURCES", "0x123"},
 		{"DRIZZLE_TREASURY_CAPITAL_SOURCES", "0x0000000000000000000000000000000000000000,bob"},
+		{"DRIZZLE_TREASURY_TLS_CERT", ""},
+		{"DRIZZLE_TREASURY_TLS_KEY", ""},
+		{"DRIZZLE_TREASURY_TLS_CA", ""},
 	} {
 		t.Run(c.name+"="+c.value, func(t *testing.T) {
 			clearEnv(t)

@@ -34,6 +34,14 @@ type Config struct {
 	Policy policy.Config
 	// HSM is the PKCS#11 token holding the keys.
 	HSM HSM
+	// TLS is the mTLS server side; there is no plaintext mode (ADR 0083).
+	TLS TLS
+}
+
+// TLS names the signer's certificate and key (DRIZZLE_SIGNER_TLS_CERT and _KEY) and the CA a client certificate must
+// chain to (DRIZZLE_SIGNER_TLS_CLIENT_CA), PEM file paths, all required.
+type TLS struct {
+	Cert, Key, ClientCA string
 }
 
 // HSM says where the keys are: the PKCS#11 library (DRIZZLE_HSM_LIB, default SoftHSM2's on Debian), the token label
@@ -67,9 +75,13 @@ func Load() (Config, error) {
 			Token: env("DRIZZLE_HSM_TOKEN", "drizzle"),
 			PIN:   os.Getenv("DRIZZLE_HSM_PIN"),
 		},
+		TLS: TLS{Cert: os.Getenv("DRIZZLE_SIGNER_TLS_CERT"), Key: os.Getenv("DRIZZLE_SIGNER_TLS_KEY"), ClientCA: os.Getenv("DRIZZLE_SIGNER_TLS_CLIENT_CA")},
 	}
 	if cfg.HSM.PIN == "" {
 		return Config{}, errors.New("config: DRIZZLE_HSM_PIN is required")
+	}
+	if cfg.TLS.Cert == "" || cfg.TLS.Key == "" || cfg.TLS.ClientCA == "" {
+		return Config{}, errors.New("config: DRIZZLE_SIGNER_TLS_CERT, _KEY and DRIZZLE_SIGNER_TLS_CLIENT_CA are required (make certs)")
 	}
 	chainID, err := strconv.ParseInt(env("DRIZZLE_CHAIN_ID", "31337"), 10, 64)
 	if err != nil || chainID < 1 {
