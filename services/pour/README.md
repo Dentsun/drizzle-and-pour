@@ -42,7 +42,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 
 ## Closing a day by hand
 
-`drizzlectl close-day [--days N]` is the operator's way in ([ADR 0067](../../docs/adr/0067-clearing-scenarios-end-to-end.md)): it asks network-sim to cut the open business date (`POST /v1/days/close`), calls `CloseDay` for the date that came back, and polls `GetBatch` until the batch is `computed` or `blocked`. `drizzlectl capture` queues a clearing record first, so a coffee tapped at $4.50 and captured at $5.40 is posted, tip included, by the next close. `DRIZZLE_POUR_TARGET` (default `127.0.0.1:9121`) points the command at `pour`.
+`drizzlectl close-day [--days N]` is the operator's way in ([ADR 0067](../../docs/adr/0067-clearing-scenarios-end-to-end.md)): it asks network-sim to cut the open business date (`POST /v1/days/close`), calls `CloseDay` for the date that came back, and polls `GetBatch` through `computed` and `settling` until the batch is `settled`, `receivable` or `blocked` (printing the block reason). `drizzlectl capture` queues a clearing record first, so a coffee tapped at $4.50 and captured at $5.40 is posted, tip included, by the next close. `DRIZZLE_POUR_TARGET` (default `127.0.0.1:9121`) points the command at `pour`.
 
 ## Interfaces
 
@@ -98,14 +98,13 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 
 ## Not yet
 
-- Treasury and recon in the Compose stack, and `drizzlectl resume-day`.
 - Collecting a negative net, and consuming `transfer.failed` (a failed transfer is read through `GetTransfer`).
 
 ## Tests
 
 - `go test ./services/pour/...`: workflow tests on Temporal's test suite (every settlement path, blocks and resumes included, and the schedule), config, the file parser and the posting rules. No Docker.
 - `go test -tags integration -count=1 ./services/pour/...`: activities on testcontainers Postgres with fake policy, ledger, treasury and recon clients, and `PourService` against the Compose Temporal (`make up STACKS="postgres temporal"`). Without Temporal those tests skip; with `CI` set they fail.
-- `make test-e2e` plays the clearing scenarios on the real services (`test/e2e/clearing_test.go`), each through network-sim's control API and a close through `pour`: `TestScenario_Tip` (authorized 4.50, cleared 5.40: posted 5.40, hold gone), `_Incremental` (one hold of 150.00, 142.00 posted), `_SplitShipment` (35.00 held after the first close, none after the second) and again after a week of closes, `_ForcePost` (12.00 posted and a `force_post` event), `_HoldExpiry` (held through seven closes, expired at the eighth), `_Refund` (the balance up and the day's net down by the refund), `_BadControlTotal` (rejected, nothing posted, then the corrected file for the same date closes), `_InterchangeOn` (the net equals the network's advice). They need Temporal in the stack, which `make test-e2e` starts.
+- `make test-e2e` plays the clearing scenarios on the real services (`test/e2e/clearing_test.go`), each through network-sim's control API and a close through `pour`: `TestScenario_Tip` (authorized 4.50, cleared 5.40: posted 5.40, hold gone), `_Incremental` (one hold of 150.00, 142.00 posted), `_SplitShipment` (35.00 held after the first close, none after the second) and again after a week of closes, `_ForcePost` (12.00 posted and a `force_post` event), `_HoldExpiry` (held through seven closes, expired at the eighth), `_Refund` (the balance up and the day's net down by the refund), `_BadControlTotal` (rejected, nothing posted, then the corrected file for the same date closes), `_InterchangeOn` (the net equals the network's advice). They need Temporal in the stack, which `make test-e2e` starts. Every positive close now pays on chain, so the run tops treasury up first. `test/e2e/settlement_test.go` plays the settlement itself: `TestScenario_DayCloseSettlesOnChain` (one transfer of the net, network-sim confirms it, `network_payable` back where it was, recon clean), `_ReconCleanDay`, `_ShortfallThenTopUp` (blocked until the top-up, then paid by itself) and `_ReconFaults` (a rejected file; an advice 100 cents off, blocked until `drizzlectl resume-day`; an off-ledger outflow). In the services stack pour reaches treasury as `treasury:9131` and recon as `recon:9151`. `make test-chaos` kills treasury between sending the settlement and recording it, and the day still pays once.
 
 ## Layout
 
