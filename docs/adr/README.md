@@ -105,6 +105,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0075 Recon without the bank leg (extends 0061)
 - 0076 Operator actions and the scheduled close
 - 0077 Sub-accounts, not agents, in Drizzle's public contract (supersedes the names in 0031, 0032, 0042, 0043, 0044, 0051, 0058)
+- 0079 The design system and the new dashboard front end (extends 0058)
 
 ## Adding one
 
