@@ -27,7 +27,7 @@ import (
 
 const (
 	shutdownGrace = 10 * time.Second
-	// closingInterval is how often the job that finishes closing agents runs (ADR 0043).
+	// closingInterval is how often the job that finishes closing sub-accounts runs (ADR 0043).
 	closingInterval = time.Minute
 )
 

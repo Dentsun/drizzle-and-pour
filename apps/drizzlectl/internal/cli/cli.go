@@ -30,7 +30,7 @@ const usage = `usage: drizzlectl <command> [flags]
   signup   --email E --password P
   login    --email E --password P        stores a 15-minute session under the user's config directory
   card issue   --account ID
-  agent create --account ID --name N --ref R [--allocate 20.00]
+  sub-account create --account ID --name N --ref R [--allocate 20.00]
   fund     --account ID --amount 100.00 --key K [--reason R] [--authorized-by A]
   tap      --card NUMBER --expiry YYMM --amount 4.50 [--merchant ID]
   status   --account ID
@@ -108,8 +108,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.login(ctx, rest)
 	case "card":
 		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"issue": a.cardIssue})
-	case "agent":
-		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"create": a.agentCreate})
+	case "sub-account":
+		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"create": a.subaccountCreate})
 	case "fund":
 		return a.fund(ctx, rest)
 	case "tap":

@@ -40,16 +40,16 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-// accounts-api publishes agent.updated(closed) with no ledger account for an agent that never activated; policy has
+// accounts-api publishes subaccount.updated(closed) with no ledger account for a sub-account that never activated; policy has
 // no row to close. The nil queries prove neither path reaches the database.
-func TestUpsertAgent_EmptyLedgerAccount(t *testing.T) {
-	agent := func(status string) *eventsv1.AgentState {
-		return &eventsv1.AgentState{AgentId: uuid.NewString(), AccountId: uuid.NewString(), Status: status}
+func TestUpsertSubaccount_EmptyLedgerAccount(t *testing.T) {
+	sub := func(status string) *eventsv1.SubaccountState {
+		return &eventsv1.SubaccountState{SubaccountId: uuid.NewString(), AccountId: uuid.NewString(), Status: status}
 	}
-	if err := upsertAgent(context.Background(), nil, agent("closed")); err != nil {
-		t.Fatalf("closed agent that never activated: %v, want nil", err)
+	if err := upsertSubaccount(context.Background(), nil, sub("closed")); err != nil {
+		t.Fatalf("closed sub-account that never activated: %v, want nil", err)
 	}
-	if err := upsertAgent(context.Background(), nil, agent("active")); !kafka.IsPermanent(err) {
-		t.Fatalf("active agent without a ledger account: %v, want permanent", err)
+	if err := upsertSubaccount(context.Background(), nil, sub("active")); !kafka.IsPermanent(err) {
+		t.Fatalf("active sub-account without a ledger account: %v, want permanent", err)
 	}
 }

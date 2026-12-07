@@ -59,3 +59,15 @@ func TestLedgerFailure_ClientGoneIsNotAnErrorLogEntry(t *testing.T) {
 		t.Fatalf("a cancelled call gave %d and log %q; a client that left is not a server error", got.status, logs.String())
 	}
 }
+
+func TestPublicType_TranslatesSubaccountPostings(t *testing.T) {
+	for stored, want := range map[string]string{
+		"agent_allocate": "subaccount_allocate",
+		"agent_return":   "subaccount_return",
+		"clearing":       "clearing",
+	} {
+		if got := publicType(stored); got != want {
+			t.Errorf("publicType(%q) = %q, want %q", stored, got, want)
+		}
+	}
+}

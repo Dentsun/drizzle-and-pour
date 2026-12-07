@@ -362,7 +362,7 @@ func pageIDs(ids []string, token string, newestFirst bool, limit int) (page []st
 }
 
 // PostTransaction applies a posting once per idempotency key and refuses a debit of a customer account beyond its
-// available funds with FailedPrecondition and a LedgerError of INSUFFICIENT_FUNDS, as the ledger does for the agent
+// available funds with FailedPrecondition and a LedgerError of INSUFFICIENT_FUNDS, as the ledger does for the sub-account
 // postings, and a key over 256 bytes with InvalidArgument. It checks nothing else about the entries.
 func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransactionRequest) (*ledgerv1.PostTransactionResponse, error) {
 	f.mu.Lock()

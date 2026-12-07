@@ -18,23 +18,23 @@ var publicRoutes = map[string]bool{
 	"POST /v1/oauth/token": true,
 }
 
-// agentsScope is the one client scope (ADR 0051).
-const agentsScope = "agents"
+// subaccountsScope is the one client scope (ADR 0051).
+const subaccountsScope = "sub-accounts"
 
-// clientRoutes are the routes a client token with the agents scope may call: the agent API and reading the account.
+// clientRoutes are the routes a client token with the sub-accounts scope may call: the sub-account API and reading the account.
 // A client token on any other route is 403, and a customer token works on every route.
 var clientRoutes = map[string]bool{
-	"GET /v1/me":                       true,
-	"GET /v1/accounts/{id}":            true,
-	"POST /v1/accounts/{id}/agents":    true,
-	"GET /v1/accounts/{id}/agents":     true,
-	"GET /v1/agents/{id}":              true,
-	"GET /v1/agents/{id}/transactions": true,
-	"PATCH /v1/agents/{id}":            true,
-	"DELETE /v1/agents/{id}":           true,
-	"POST /v1/agents/{id}/allocations": true,
-	"POST /v1/agents/{id}/returns":     true,
-	"POST /v1/agents/{id}/card":        true,
+	"GET /v1/me":                             true,
+	"GET /v1/accounts/{id}":                  true,
+	"POST /v1/accounts/{id}/sub-accounts":    true,
+	"GET /v1/accounts/{id}/sub-accounts":     true,
+	"GET /v1/sub-accounts/{id}":              true,
+	"GET /v1/sub-accounts/{id}/transactions": true,
+	"PATCH /v1/sub-accounts/{id}":            true,
+	"DELETE /v1/sub-accounts/{id}":           true,
+	"POST /v1/sub-accounts/{id}/allocations": true,
+	"POST /v1/sub-accounts/{id}/returns":     true,
+	"POST /v1/sub-accounts/{id}/card":        true,
 }
 
 // guard answers 401 unless the route is public or the bearer token verifies, and 403 when a client token meets a route
@@ -57,7 +57,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		if p.IsClient() {
-			if !clientRoutes[route] || !p.HasScope(agentsScope) {
+			if !clientRoutes[route] || !p.HasScope(subaccountsScope) {
 				writeError(w, http.StatusForbidden, "forbidden", "this token cannot call this route")
 				return
 			}

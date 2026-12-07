@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// APIClient is an API client of a customer, with a token for the agent routes.
+// APIClient is an API client of a customer, with a token for the sub-account routes.
 type APIClient struct {
 	ID    string
 	Token string
@@ -27,8 +27,8 @@ type ClientCredentials struct {
 	Secret string   `json:"secret"`
 }
 
-// Agent is an agent as the API shows it; Balance is set on a read.
-type Agent struct {
+// Subaccount is a sub-account as the API shows it; Balance is set on a read.
+type Subaccount struct {
 	ID         string `json:"id"`
 	Status     string `json:"status"`
 	Allocation struct {
@@ -37,13 +37,13 @@ type Agent struct {
 	Balance Balance `json:"balance"`
 }
 
-// AgentWithCard is the reply that creates an agent; the card number is in it only once.
-type AgentWithCard struct {
-	Agent Agent `json:"agent"`
-	Card  Card  `json:"card"`
+// SubaccountWithCard is the reply that creates a sub-account; the card number is in it only once.
+type SubaccountWithCard struct {
+	Subaccount Subaccount `json:"subaccount"`
+	Card       Card       `json:"card"`
 }
 
-// Activity is an agent sub-account's page of active holds and posted transactions.
+// Activity is a sub-account's page of active holds and posted transactions.
 type Activity struct {
 	Holds        []Hold `json:"holds"`
 	Transactions []struct {
@@ -57,7 +57,7 @@ type Activity struct {
 func (s *Stack) CreateAPIClient(t testing.TB, c Customer, key string) (ClientCredentials, []byte) {
 	t.Helper()
 	var created ClientCredentials
-	raw := callRaw(t, 2*time.Minute, http.MethodPost, s.AccountsURL+"/v1/api-clients", c.session, key, map[string]any{"name": "e2e", "scopes": []string{"agents"}}, http.StatusCreated, &created)
+	raw := callRaw(t, 2*time.Minute, http.MethodPost, s.AccountsURL+"/v1/api-clients", c.session, key, map[string]any{"name": "e2e", "scopes": []string{"sub-accounts"}}, http.StatusCreated, &created)
 	return created, raw
 }
 
@@ -115,65 +115,65 @@ func (s *Stack) NewAPIClient(t testing.TB, c Customer) APIClient {
 	return APIClient{ID: created.ID, Token: s.ClientToken(t, created.ID, created.Secret, http.StatusOK)}
 }
 
-// CreateAgent creates an agent on the customer's account as the API client.
-func (s *Stack) CreateAgent(t testing.TB, cl APIClient, c Customer, body map[string]any) AgentWithCard {
+// CreateSubaccount creates a sub-account on the customer's account as the API client.
+func (s *Stack) CreateSubaccount(t testing.TB, cl APIClient, c Customer, body map[string]any) SubaccountWithCard {
 	t.Helper()
-	a := s.CreateAgentWant(t, cl, c, body, http.StatusCreated)
+	a := s.CreateSubaccountWant(t, cl, c, body, http.StatusCreated)
 	if a.Card.Number == "" {
 		t.Fatal("the creating reply carried no card number")
 	}
 	return a
 }
 
-// CreateAgentWant is CreateAgent for any expected status; a repeat of a finished create is 200 and carries no card number.
-func (s *Stack) CreateAgentWant(t testing.TB, cl APIClient, c Customer, body map[string]any, want int) AgentWithCard {
+// CreateSubaccountWant is CreateSubaccount for any expected status; a repeat of a finished create is 200 and carries no card number.
+func (s *Stack) CreateSubaccountWant(t testing.TB, cl APIClient, c Customer, body map[string]any, want int) SubaccountWithCard {
 	t.Helper()
-	var a AgentWithCard
-	call(t, http.MethodPost, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/agents", cl.Token, body, want, &a)
+	var a SubaccountWithCard
+	call(t, http.MethodPost, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/sub-accounts", cl.Token, body, want, &a)
 	return a
 }
 
-// ListAgents lists the account's agents as the API client.
-func (s *Stack) ListAgents(t testing.TB, cl APIClient, c Customer) []Agent {
+// ListSubaccounts lists the account's sub-accounts as the API client.
+func (s *Stack) ListSubaccounts(t testing.TB, cl APIClient, c Customer) []Subaccount {
 	t.Helper()
 	var page struct {
-		Agents []Agent `json:"agents"`
+		Subaccounts []Subaccount `json:"subaccounts"`
 	}
-	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/agents", cl.Token, nil, http.StatusOK, &page)
-	return page.Agents
+	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/sub-accounts", cl.Token, nil, http.StatusOK, &page)
+	return page.Subaccounts
 }
 
-// AgentActivity lists the agent sub-account's active holds and posted transactions as the API client.
-func (s *Stack) AgentActivity(t testing.TB, cl APIClient, agentID string) Activity {
+// SubaccountActivity lists the sub-account's active holds and posted transactions as the API client.
+func (s *Stack) SubaccountActivity(t testing.TB, cl APIClient, subaccountID string) Activity {
 	t.Helper()
 	var a Activity
-	call(t, http.MethodGet, s.AccountsURL+"/v1/agents/"+agentID+"/transactions", cl.Token, nil, http.StatusOK, &a)
+	call(t, http.MethodGet, s.AccountsURL+"/v1/sub-accounts/"+subaccountID+"/transactions", cl.Token, nil, http.StatusOK, &a)
 	return a
 }
 
-// PatchAgent changes an agent's status or rules as the API client.
-func (s *Stack) PatchAgent(t testing.TB, cl APIClient, agentID string, patch map[string]any) {
+// PatchSubaccount changes a sub-account's status or rules as the API client.
+func (s *Stack) PatchSubaccount(t testing.TB, cl APIClient, subaccountID string, patch map[string]any) {
 	t.Helper()
-	call(t, http.MethodPatch, s.AccountsURL+"/v1/agents/"+agentID, cl.Token, patch, http.StatusOK, nil)
+	call(t, http.MethodPatch, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, patch, http.StatusOK, nil)
 }
 
-// AllocateToAgent moves amountMinor from the account's main balance to the agent as the API client.
-func (s *Stack) AllocateToAgent(t testing.TB, cl APIClient, agentID string, amountMinor int64) {
+// AllocateToSubaccount moves amountMinor from the account's main balance to the sub-account as the API client.
+func (s *Stack) AllocateToSubaccount(t testing.TB, cl APIClient, subaccountID string, amountMinor int64) {
 	t.Helper()
-	s.AllocateToAgentWant(t, cl, agentID, amountMinor, http.StatusCreated)
+	s.AllocateToSubaccountWant(t, cl, subaccountID, amountMinor, http.StatusCreated)
 }
 
-// AllocateToAgentWant is AllocateToAgent for any expected status, such as 422 when the main balance cannot cover it.
-func (s *Stack) AllocateToAgentWant(t testing.TB, cl APIClient, agentID string, amountMinor int64, want int) {
+// AllocateToSubaccountWant is AllocateToSubaccount for any expected status, such as 422 when the main balance cannot cover it.
+func (s *Stack) AllocateToSubaccountWant(t testing.TB, cl APIClient, subaccountID string, amountMinor int64, want int) {
 	t.Helper()
-	call(t, http.MethodPost, s.AccountsURL+"/v1/agents/"+agentID+"/allocations", cl.Token, map[string]any{"amount_minor": amountMinor}, want, nil)
+	call(t, http.MethodPost, s.AccountsURL+"/v1/sub-accounts/"+subaccountID+"/allocations", cl.Token, map[string]any{"amount_minor": amountMinor}, want, nil)
 }
 
-// GetAgent reads an agent with its balance as the API client.
-func (s *Stack) GetAgent(t testing.TB, cl APIClient, agentID string) Agent {
+// GetSubaccount reads a sub-account with its balance as the API client.
+func (s *Stack) GetSubaccount(t testing.TB, cl APIClient, subaccountID string) Subaccount {
 	t.Helper()
-	var a Agent
-	call(t, http.MethodGet, s.AccountsURL+"/v1/agents/"+agentID, cl.Token, nil, http.StatusOK, &a)
+	var a Subaccount
+	call(t, http.MethodGet, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, nil, http.StatusOK, &a)
 	return a
 }
 

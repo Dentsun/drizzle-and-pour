@@ -91,6 +91,17 @@ func activityPaging(w http.ResponseWriter, limitParam *int, cursorParam *string)
 	return limit, cursor, true
 }
 
+// publicType is the posting type as the API names it. The ledger keeps its stored names (ADR 0077).
+func publicType(stored string) string {
+	switch stored {
+	case "agent_allocate":
+		return "subaccount_allocate"
+	case "agent_return":
+		return "subaccount_return"
+	}
+	return stored
+}
+
 // writeActivity lists a ledger account's active holds (first page only) and posted transactions, newest first. code is
 // the account's ledger code, which says which entries of a transaction are its own.
 func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, limit int, cursor string) {
@@ -112,7 +123,7 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 			return
 		}
 		page.Transactions = append(page.Transactions, api.Transaction{
-			Id: tid, Type: tx.GetType(), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
+			Id: tid, Type: publicType(tx.GetType()), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
 		})
 	}
 	if next := txs.GetNextPageToken(); next != "" {

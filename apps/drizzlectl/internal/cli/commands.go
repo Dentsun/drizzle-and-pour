@@ -106,9 +106,9 @@ func (a *app) cardIssue(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *app) agentCreate(ctx context.Context, args []string) error {
+func (a *app) subaccountCreate(ctx context.Context, args []string) error {
 	var account, name, ref, allocate string
-	if _, err := flags("agent create", args, []string{"account", "name", "ref"}, func(fs *flag.FlagSet) {
+	if _, err := flags("sub-account create", args, []string{"account", "name", "ref"}, func(fs *flag.FlagSet) {
 		fs.StringVar(&account, "account", "", "")
 		fs.StringVar(&name, "name", "", "")
 		fs.StringVar(&ref, "ref", "", "")
@@ -117,14 +117,14 @@ func (a *app) agentCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	body := struct {
-		Name        string `json:"name"`
-		ExternalRef string `json:"external_ref"`
-		Allocation  *int64 `json:"opening_allocation_minor,omitempty"`
-	}{Name: name, ExternalRef: ref}
+		Name       string `json:"name"`
+		Reference  string `json:"reference"`
+		Allocation *int64 `json:"opening_allocation_minor,omitempty"`
+	}{Name: name, Reference: ref}
 	if allocate != "" {
 		cents, err := ParseAmount(allocate)
 		if err != nil {
-			return usageError{"agent create: " + err.Error()}
+			return usageError{"sub-account create: " + err.Error()}
 		}
 		body.Allocation = &cents
 	}
@@ -133,21 +133,21 @@ func (a *app) agentCreate(ctx context.Context, args []string) error {
 		return err
 	}
 	var out struct {
-		Agent struct {
+		Subaccount struct {
 			ID         string `json:"id"`
 			Status     string `json:"status"`
 			Allocation struct {
 				Status string `json:"status"`
 			} `json:"allocation"`
-		} `json:"agent"`
+		} `json:"subaccount"`
 		Card card `json:"card"`
 	}
-	// The route is keyed by external_ref, so no Idempotency-Key is sent.
-	if err := a.call(ctx, "POST", a.accountsURL+"/v1/accounts/"+url.PathEscape(account)+"/agents", bearer, "", body, &out); err != nil {
+	// The route is keyed by reference, so no Idempotency-Key is sent.
+	if err := a.call(ctx, "POST", a.accountsURL+"/v1/accounts/"+url.PathEscape(account)+"/sub-accounts", bearer, "", body, &out); err != nil {
 		return err
 	}
-	a.printf("agent_id %s\nstatus %s\nallocation %s\n", out.Agent.ID, out.Agent.Status, out.Agent.Allocation.Status)
-	if out.Card.Number != "" { // a repeat of a finished agent has no number
+	a.printf("subaccount_id %s\nstatus %s\nallocation %s\n", out.Subaccount.ID, out.Subaccount.Status, out.Subaccount.Allocation.Status)
+	if out.Card.Number != "" { // a repeat of a finished sub-account has no number
 		a.printf("number %s\nexpiry %s\n", out.Card.Number, out.Card.Expiry)
 	}
 	return nil

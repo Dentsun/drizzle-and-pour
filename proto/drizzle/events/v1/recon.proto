@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads recon publishes. Each travels as the payload of an Envelope (envelope.proto), on topic drizzle.recon.v1,
+// keyed by business_date (YYYY-MM-DD).
+
+// ReconCompleted (recon.completed): a run finished. pending_count is the in-flight items it listed, which are not
+// exceptions.
+message ReconCompleted {
+  string business_date = 1;
+  int32 run_no = 2;
+  uint64 block_number = 3;
+  int32 exceptions_opened = 4;
+  int32 pending_count = 5;
+}
+
+// ReconExceptionOpened (recon.exception.opened): an exception was opened, by a recon check or from another service's
+// event. type and ref are those of the recon Exception.
+message ReconExceptionOpened {
+  string exception_id = 1;
+  string business_date = 2;
+  string type = 3;
+  string ref = 4;
+  string detail = 5;
+}

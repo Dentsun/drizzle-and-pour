@@ -1,4 +1,4 @@
-// Package web serves the dashboard's pages: sign up and log in, the account, its agents and its holds and postings. The
+// Package web serves the dashboard's pages: sign up and log in, the account, its sub-accounts and its holds and postings. The
 // pages are a thin client of accounts-api over REST and keep no state: the session is the API's JWT in an HTTP-only
 // cookie, and every poll asks the API again.
 //
@@ -68,7 +68,7 @@ func New(d Deps) (http.Handler, error) {
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
 	page("GET "+accountPath, s.live("Account", accountPath, s.accountView))
-	page("GET /agents", s.live("Agents", "/agents", s.agentsView))
+	page("GET /sub-accounts", s.live("Sub-accounts", "/sub-accounts", s.subaccountsView))
 	page("GET /transactions", s.live("Transactions", "/transactions", s.transactionsView))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
@@ -166,12 +166,12 @@ func (s *server) accountView(ctx context.Context, bearer string) (templ.Componen
 	if err != nil {
 		return nil, err
 	}
-	agents, more, err := s.api.agents(ctx, bearer, id)
+	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
 		return nil, err
 	}
 	var held int64
-	for _, a := range agents {
+	for _, a := range subaccounts {
 		if a.Balance != nil {
 			held += a.Balance.Held
 		}
@@ -179,7 +179,7 @@ func (s *server) accountView(ctx context.Context, bearer string) (templ.Componen
 	return accountBody(acct, held, more), nil
 }
 
-func (s *server) agentsView(ctx context.Context, bearer string) (templ.Component, error) {
+func (s *server) subaccountsView(ctx context.Context, bearer string) (templ.Component, error) {
 	id, err := s.api.accountID(ctx, bearer)
 	if err != nil {
 		return nil, err
@@ -188,11 +188,11 @@ func (s *server) agentsView(ctx context.Context, bearer string) (templ.Component
 	if err != nil {
 		return nil, err
 	}
-	agents, more, err := s.api.agents(ctx, bearer, id)
+	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
 		return nil, err
 	}
-	return agentsBody(acct.Currency, agents, more), nil
+	return subaccountsBody(acct.Currency, subaccounts, more), nil
 }
 
 func (s *server) transactionsView(ctx context.Context, bearer string) (templ.Component, error) {

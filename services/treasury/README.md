@@ -10,7 +10,7 @@ The only service that touches the chain. Watches deposits, sweeps them, checks l
 
 - **Serves:** gRPC: `GetDepositAddress`, `EnsureLiquidity`, `SendSettlement`, `GetTransfer`, `GetOnChainBalances`.
 - **Calls:** `signer`, the chain RPC (behind `ChainAdapter`), the ramp provider (behind `RampProvider`), `bank-sim`, `ledger`.
-- **Events:** Publishes `deposit.detected`, `deposit.confirmed`, `sweep.confirmed`, `transfer.confirmed`, `ramp.completed`.
+- **Events:** Publishes `deposit.detected`, `deposit.confirmed`, `sweep.confirmed` (topic `drizzle.deposit.v1`, keyed by `<tx_hash>:<log_index>`), `transfer.confirmed`, `transfer.failed` (topic `drizzle.transfer.v1`, keyed by the intent key) and `ramp.completed`. The shapes of the calls and events are frozen in `proto/drizzle/treasury/v1` and `proto/drizzle/events/v1/treasury.proto`.
 
 ## Data
 
