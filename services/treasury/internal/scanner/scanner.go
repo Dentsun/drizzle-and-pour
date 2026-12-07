@@ -29,8 +29,12 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/sweep"
 )
 
-// maxBlocksPerTick bounds one eth_getLogs range: providers cap it.
-const maxBlocksPerTick = 500
+const (
+	// maxBlocksPerTick bounds one eth_getLogs range: providers cap it.
+	maxBlocksPerTick = 500
+	// tickTimeout bounds one tick, so a hung chain or ledger call fails the tick instead of stalling the scanner.
+	tickTimeout = 30 * time.Second
+)
 
 // Scanner turns on-chain inflows into deposits rows and ledger postings.
 type Scanner struct {
@@ -46,12 +50,15 @@ type Scanner struct {
 	Confirmations  int
 }
 
-// Run ticks every interval until ctx is done. A failed tick is logged and the next one tries again.
+// Run ticks every interval until ctx is done. A failed or timed-out tick is logged and the next one tries again.
 func (s *Scanner) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+		tickCtx, cancel := context.WithTimeout(ctx, tickTimeout)
+		err := s.Tick(tickCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
 			slog.Warn("treasury: scanner tick", "err", err)
 		}
 		select {
@@ -131,6 +138,8 @@ func (s *Scanner) scan(ctx context.Context, head uint64, addrs map[string]db.Dep
 	if err != nil {
 		return false, err
 	}
+	// shortcut: one topic filter with every deposit address and providers cap topic list sizes; filter by token and
+	// Transfer topic only and match recipients in memory when addresses grow.
 	recipients := []common.Address{s.Treasury}
 	for a := range addrs {
 		recipients = append(recipients, common.HexToAddress(a))

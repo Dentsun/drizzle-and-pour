@@ -2,6 +2,7 @@ package treasurytest
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -14,9 +15,13 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 )
 
-// FakeStarter records workflow starts the way Temporal answers them under REJECT_DUPLICATE: a second start of an ID is
+// FakeStarter records workflow starts. It fails the first FailFirst starts as if Temporal were down, then answers Err
+// when set; otherwise it answers the way Temporal does under REJECT_DUPLICATE: a second start of an ID is
 // WorkflowExecutionAlreadyStarted.
 type FakeStarter struct {
+	FailFirst int
+	Err       error
+
 	mu     sync.Mutex
 	starts []client.StartWorkflowOptions
 	seen   map[string]bool
@@ -27,6 +32,13 @@ func (f *FakeStarter) ExecuteWorkflow(_ context.Context, o client.StartWorkflowO
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.starts = append(f.starts, o)
+	if f.FailFirst > 0 {
+		f.FailFirst--
+		return nil, errors.New("temporal unavailable")
+	}
+	if f.Err != nil {
+		return nil, f.Err
+	}
 	if f.seen[o.ID] {
 		return nil, serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already started", "", "run-1")
 	}

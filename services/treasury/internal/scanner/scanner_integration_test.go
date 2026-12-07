@@ -154,6 +154,29 @@ func TestScanner_DepositCreditedOnceAtTenConfirmations(t *testing.T) {
 	}
 }
 
+func TestScanner_SweepTransferCancelled_NotStartedAgain(t *testing.T) {
+	f := setup(t)
+	tx := f.Deposit(t, f.customer(t, "acct-1"), 10_000_000)
+	f.Anvil.Mine(9)
+	f.tick(t)
+	f.tick(t)
+	d := f.DepositOf(t, tx)
+	if d.Status != "credited" || len(f.starter.Starts()) == 0 {
+		t.Fatalf("deposit %s with %d sweep starts, want credited and started", d.Status, len(f.starter.Starts()))
+	}
+	if _, err := f.DB.Owner.Exec(context.Background(), `insert into transfers
+		(intent_key, kind, from_address, to_address, amount_base, nonce, call_to, call_data, gas_limit, status, created_at, updated_at)
+		values ($1, 'sweep', $2, $3, 1, 0, $3, '', 1, 'cancelled', now(), now())`,
+		sweep.IntentKey(ref(d)), d.Address, f.Treasury.Hex()); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.starter.Starts())
+	f.tick(t)
+	if after := len(f.starter.Starts()); after != before {
+		t.Fatalf("%d sweep starts after the transfer was cancelled, want %d (no new start)", after, before)
+	}
+}
+
 func TestScanner_DuplicateLog_OnePosting(t *testing.T) {
 	f := setup(t)
 	addr := f.customer(t, "acct-1")

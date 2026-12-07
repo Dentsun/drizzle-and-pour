@@ -132,7 +132,17 @@ func run(ctx context.Context) error {
 		Pool: pool, Chain: evm, Ledger: ledger, Sweeps: tc, TaskQueue: transfer.TaskQueue, Clock: clk, ChainID: cfg.ChainID,
 		Treasury: treasury, CapitalSources: cfg.CapitalSources, Confirmations: cfg.Confirmations,
 	}
-	go scan.Run(ctx, scanEvery)
+	scanCtx, stopScan := context.WithCancel(ctx)
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(scanDone)
+		scan.Run(scanCtx, scanEvery)
+	}()
+	// Runs before the earlier defers, so no tick is in flight when the pool and connections close.
+	defer func() {
+		stopScan()
+		<-scanDone
+	}()
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

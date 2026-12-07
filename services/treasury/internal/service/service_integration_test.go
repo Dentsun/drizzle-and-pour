@@ -4,18 +4,15 @@ package service_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
-	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -31,29 +28,10 @@ func TestMain(m *testing.M) { os.Exit(treasurytest.Main(m)) }
 
 const key = "settlement:2026-12-05"
 
-// fakeStarter records every start. It fails the first failFirst starts, then answers err.
-type fakeStarter struct {
-	mu        sync.Mutex
-	starts    []client.StartWorkflowOptions
-	failFirst int
-	err       error
-}
-
-func (f *fakeStarter) ExecuteWorkflow(_ context.Context, o client.StartWorkflowOptions, _ any, _ ...any) (client.WorkflowRun, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.starts = append(f.starts, o)
-	if f.failFirst > 0 {
-		f.failFirst--
-		return nil, errors.New("temporal unavailable")
-	}
-	return nil, f.err
-}
-
-func setup(t *testing.T) (*treasurytest.Env, *fakeStarter, *service.Service) {
+func setup(t *testing.T) (*treasurytest.Env, *treasurytest.FakeStarter, *service.Service) {
 	t.Helper()
 	e := treasurytest.Start(t)
-	f := &fakeStarter{}
+	f := &treasurytest.FakeStarter{}
 	s := service.New(e.DB.AppPool(2), e.Chain, f, service.Options{
 		TaskQueue: transfer.TaskQueue, Treasury: e.Treasury, Token: e.Anvil.Token, Confirmations: 10, BufferMinor: 5000, Clock: e.Clock,
 	})
@@ -80,7 +58,7 @@ func send(s *service.Service, to string, cents int64) (string, error) {
 
 // requireOneTransfer checks INV-7 after repeated calls: one row, one nonce used, every start under the key with
 // REJECT_DUPLICATE; then it drives the transfer and checks one on-chain transaction paid the recipient once.
-func requireOneTransfer(t *testing.T, e *treasurytest.Env, f *fakeStarter, to common.Address, cents int64) {
+func requireOneTransfer(t *testing.T, e *treasurytest.Env, f *treasurytest.FakeStarter, to common.Address, cents int64) {
 	t.Helper()
 	ctx := context.Background()
 	var rows, next int64
@@ -93,13 +71,11 @@ func requireOneTransfer(t *testing.T, e *treasurytest.Env, f *fakeStarter, to co
 	if rows != 1 || next != 1 {
 		t.Fatalf("%d transfers and next nonce %d, want 1 and 1 (seed 0 plus one intent)", rows, next)
 	}
-	f.mu.Lock()
-	for _, o := range f.starts {
+	for _, o := range f.Starts() {
 		if o.ID != key || o.WorkflowIDReusePolicy != enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE || o.TaskQueue != transfer.TaskQueue {
 			t.Fatalf("start %+v, want ID %s with REJECT_DUPLICATE on %s", o, key, transfer.TaskQueue)
 		}
 	}
-	f.mu.Unlock()
 
 	e.SignAndSubmit(t, key, 1)
 	e.Anvil.Mine(10)
@@ -157,7 +133,7 @@ func TestSendSettlement_SameKeyOtherRecipient_FailedPrecondition(t *testing.T) {
 
 func TestSendSettlement_WorkflowAlreadyCompleted_ReturnsRow(t *testing.T) {
 	e, f, s := setup(t)
-	f.err = serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already completed", "", "run-1")
+	f.Err = serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already completed", "", "run-1")
 	got, err := send(s, recipient(t).Hex(), 100)
 	if err != nil {
 		t.Fatalf("a completed run: %v, want the stored row", err)
@@ -170,7 +146,7 @@ func TestSendSettlement_WorkflowAlreadyCompleted_ReturnsRow(t *testing.T) {
 
 func TestSendSettlement_StartFailedEarlier_RepeatStarts(t *testing.T) {
 	e, f, s := setup(t)
-	f.failFirst = 1
+	f.FailFirst = 1
 	to := recipient(t).Hex()
 	if _, err := send(s, to, 100); status.Code(err) != codes.Unavailable {
 		t.Fatalf("failed start: %v, want Unavailable", err)
@@ -185,8 +161,8 @@ func TestSendSettlement_StartFailedEarlier_RepeatStarts(t *testing.T) {
 	if err := e.DB.Owner.QueryRow(context.Background(), `select count(*) from transfers`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.starts) != 2 || rows != 1 {
-		t.Fatalf("%d starts and %d rows, want 2 starts (the repeat starts the workflow) and 1 row", len(f.starts), rows)
+	if starts := len(f.Starts()); starts != 2 || rows != 1 {
+		t.Fatalf("%d starts and %d rows, want 2 starts (the repeat starts the workflow) and 1 row", starts, rows)
 	}
 }
 
