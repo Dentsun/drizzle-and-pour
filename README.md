@@ -2,7 +2,7 @@
 
 A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
-> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) are built and run end to end on a local chain (Anvil with a mock USDC). The bank leg and the ramp (M6) are not. Testnet only, no real cards or money.
+> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) and USD account mode with a simulated bank, ACH and the just-in-time ramp (M6) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). Testnet only, no real cards or money.
 
 ## Two paths: Drizzle and Pour
 
@@ -125,7 +125,7 @@ sequenceDiagram
   PR->>N: fetch the settlement advice, compare its net
   Note over PR: net zero: settled, nothing paid. Negative: receivable. Either way straight to recon
   PR->>T: EnsureLiquidity (liq:date): net plus buffer on chain?
-  Note over PR,T: short: blocked (liquidity_shortfall) until an operator tops treasury up; the ramp from the bank comes in M6
+  Note over PR,T: short: treasury's Ramp order (ramp:liq:date) debits the bank once and the mock provider sends the shortfall; the close waits for it. A failed order blocks the day (liquidity_shortfall, ramp_failed) until an operator tops treasury up and resumes
   PR->>T: SendSettlement (settlement:date), batch settling
   T->>S: sign the USDC transfer
   T->>CH: submit, wait 10 confirmations
