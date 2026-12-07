@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -186,16 +185,16 @@ func stored(ctx context.Context, q *db.Queries, run db.ReconRun) (*reconv1.Recon
 	return out, nil
 }
 
-// read takes the chain at the newest block with 10 confirmations first, then the ledger, then the rest of the day.
+// read takes the chain at the newest block with 10 confirmations first, then the ledger, then the rest of the day. The
+// ledger is read without as_of: the ledger refuses an as_of ahead of its database clock, and recon's clock may be.
 func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	chain, err := s.deps.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
 	if err != nil {
 		return match.Day{}, unavailable("treasury", err)
 	}
-	asOf := timestamppb.New(s.clock.Now())
 	var assets match.Assets
 	for code, dst := range map[string]*int64{"treasury_usdc": &assets.TreasuryUSDCMinor, "deposit_usdc": &assets.DepositUSDCMinor} {
-		b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: code}, AsOf: asOf})
+		b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: code}})
 		if err != nil {
 			return match.Day{}, unavailable("ledger", err)
 		}

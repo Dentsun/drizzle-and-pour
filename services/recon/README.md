@@ -22,7 +22,7 @@ The daily three-way match (ledger, chain, the network's advice) and the exceptio
 `Run{business_date, idempotency_key}` (the key is `recon:<date>`) reads, in this order:
 
 1. The chain at block B, the newest with 10 confirmations (`GetOnChainBalances(0)`): treasury's and the deposit addresses' USDC, the dust and the items in flight.
-2. The ledger's `treasury_usdc` and `deposit_usdc` at one `as_of`, taken after B.
+2. The ledger's stored `treasury_usdc` and `deposit_usdc` balances, read after B. No `as_of`: the ledger refuses one ahead of its database clock, and recon's clock may be.
 3. The batch, its clearing records, the `network_payable` transactions, the advice and the `settlement:<date>` transfer.
 
 Then it checks (`internal/match`, pure functions):
@@ -33,9 +33,9 @@ Then it checks (`internal/match`, pure functions):
 | Once the net is computed, it equals the advice's net | `advice_mismatch`, empty |
 | A settled day with a positive net has one confirmed `settlement:<date>` transfer of `net * 10_000` base units to the advice's address | `batch_transfer_mismatch`, `settlement:<date>` |
 | Assets in base units (INV-9): `chain - ledger` equals what is in flight, where `ledger = (treasury_usdc + deposit_usdc) * 10_000 + dust_base` and `chain = treasury_base + deposit_addresses_base` | `asset_break`, empty |
-| An item pending now that the previous run also listed as pending | `pending_stale`, the item's ref |
+| An item pending now that the previous run, of any date, also listed as pending | `pending_stale`, the item's ref |
 
-In flight at B, by kind: a `deposit` (seen, not credited) is on chain only and counts plus; a `settlement` (sent, not posted) has left the chain only and counts minus; a `sweep` moves money between the two addresses summed, so it counts nothing. A net of zero is settled with no transfer; a `receivable` or `settling` day has no transfer to check yet. The comparison is exact: one base unit either way is a break.
+Treasury lists an item as pending only when its on-chain effect is at or before B and the ledger has not posted it yet. By kind: a `deposit` (seen, not credited) is on chain only and counts plus; a `settlement` (sent, not posted) has left the chain only and counts minus; a `sweep` moves money between the two addresses summed, so it counts nothing. A net of zero is settled with no transfer; a `receivable` or `settling` day has no transfer to check yet. The comparison is exact: one base unit either way is a break.
 
 ## Data
 
