@@ -20,8 +20,10 @@ import (
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/activity"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/server"
 )
@@ -60,6 +62,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
+	in, err := kafka.NewConsumer(cfg.Brokers, activity.Name, activity.Topics...)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
 
 	// Plaintext gRPC: the ledger and treasury are on the same host or network in v1. Both clients connect lazily, so
 	// treasury need not be up for accounts-api to start.
@@ -91,6 +98,10 @@ func run(ctx context.Context) error {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 	}
+	// The server and the card event consumer run together; the first to stop, with or without an error, stops the other.
+	// A consumer that cannot reach Kafka retries and the API keeps serving, so readiness does not depend on Kafka.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	closingCtx, stopClosing := context.WithCancel(ctx)
 	closingDone := make(chan struct{})
 	go func() {
@@ -110,9 +121,21 @@ func run(ctx context.Context) error {
 			slog.Error("accounts-api shutdown", "err", err)
 		}
 	}()
-	slog.Info("accounts-api listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "ledger", cfg.LedgerTarget, "treasury", cfg.TreasuryTarget)
-	if err := httpSrv.Serve(lis); !errors.Is(err, http.ErrServerClosed) {
-		return err
+	slog.Info("accounts-api listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "ledger", cfg.LedgerTarget, "treasury", cfg.TreasuryTarget,
+		"topics", activity.Topics, "group", activity.Name)
+	stopped := make(chan error, 2)
+	go func() {
+		err := httpSrv.Serve(lis)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		stopped <- err
+	}()
+	go func() { stopped <- kafka.Run(ctx, in, activity.New(pool).Handle) }()
+	first := <-stopped
+	cancel()
+	if second := <-stopped; first == nil {
+		first = second
 	}
-	return nil
+	return first
 }

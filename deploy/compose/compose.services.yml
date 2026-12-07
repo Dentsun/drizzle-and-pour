@@ -102,6 +102,8 @@ services:
       <<: *after-setup
       ledger:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
     environment:
       <<: *service-env
       DRIZZLE_ACCOUNTS_ADDR: 0.0.0.0:8090
@@ -109,6 +111,8 @@ services:
       DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
+      # Card events fill the sub-account activity and the merchant names (ADR 0096).
+      DRIZZLE_KAFKA_BROKERS: kafka:9092
       # Only the deposit address calls treasury, and the client dials lazily, so treasury is not a depends_on.
       DRIZZLE_TREASURY_TARGET: treasury:9131
       # The same variable and placeholder as bank-sim's below, so the two always agree.
