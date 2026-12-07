@@ -15,6 +15,8 @@ Ports bind to 127.0.0.1. Grafana is at `http://localhost:3000` (anonymous viewer
 
 Check the Temporal and observability stacks with `make up` then `go test -tags integration -v ./test/stack/`.
 
+`kustomization.yaml` turns the config files these stacks mount into ConfigMaps for the Kubernetes manifests ([../k8s/README.md](../k8s/README.md)), so a change here reaches both. Compose ignores it.
+
 ## Services stack
 
 `make up STACKS="postgres kafka temporal obs services"` builds and starts the Drizzle services (ADR 0057). One Dockerfile, `deploy/docker/go-service.Dockerfile`, builds every service from a build argument; the images are distroless with no shell, so each carries `/probe`, a small binary Compose uses as its health check (a port that accepts a connection, `/readyz` for accounts-api, or for the signer a gRPC health check over mTLS with treasury's certificate). Two one-shot jobs run first and the services wait for both: `migrate` (goose over every service's migrations, the same `scripts/migrate.sh` as `make migrate`) and `connectors` (registers the Debezium connectors from `debezium/register.sh`, which `make connectors` runs too). Join `obs` for traces (the services send them to `otel-collector`); without it `otel-collector` does not exist, the services still start and reach healthy, and their traces are dropped; `temporal` is required: `pour` runs its DailyClose worker against it and waits for `temporal` and `temporal-namespace`.
