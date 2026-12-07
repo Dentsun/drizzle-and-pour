@@ -10,6 +10,38 @@ import (
 	"github.com/google/uuid"
 )
 
+type ChainCursor struct {
+	ChainID   int64
+	LastBlock int64
+	LastHash  string
+	UpdatedAt time.Time
+}
+
+type Deposit struct {
+	TxHash        string
+	LogIndex      int32
+	Address       string
+	Sender        string
+	Kind          string
+	AmountBase    int64
+	CreditedMinor int64
+	DustBase      int64
+	BlockNumber   int64
+	BlockHash     string
+	BlockTime     *time.Time
+	Status        string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type DepositAddress struct {
+	AccountID         string
+	LedgerAccountCode string
+	Address           string
+	KeyLabel          string
+	CreatedAt         time.Time
+}
+
 type Nonce struct {
 	Address   string
 	NextNonce int64
