@@ -1,5 +1,5 @@
-// Command treasury serves treasury.v1.TreasuryService, runs the Transfer and Sweep Temporal worker and the block
-// scanner, all in the same process.
+// Command treasury serves treasury.v1.TreasuryService, runs the Transfer and Sweep Temporal worker (and Ramp, when the
+// local mock ramp provider is configured) and the block scanner, all in the same process.
 package main
 
 import (
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"os"
 	"os/signal"
@@ -33,6 +34,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/ramp"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/scanner"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/service"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/sweep"
@@ -136,6 +138,20 @@ func run(ctx context.Context) error {
 		Pool: pool, Chain: evm, Signer: signer, Ledger: ledger, Clock: clk, ChainID: cfg.ChainID,
 		Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
 	})
+	rampOn := cfg.RampProvider != (common.Address{})
+	if rampOn {
+		if err := checkRamp(callCtx, eth, cfg.RampProvider, treasury); err != nil {
+			return err
+		}
+		acts.Unlocked = evm
+		mock, err := ramp.NewMock(cfg.ChainID, pool, evm, acts, cfg.RampProvider, cfg.USDC, treasury, clk)
+		if err != nil {
+			return err
+		}
+		w.RegisterWorkflow(ramp.Ramp)
+		w.RegisterActivity(&ramp.Activities{Pool: pool, Ledger: ledger, Bank: ramp.NewBankSim(cfg.RampBankSimURL), Provider: mock, Clock: clk})
+		slog.Warn("treasury: the local mock ramp provider is on", "provider", cfg.RampProvider.Hex())
+	}
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("temporal worker: %w", err)
 	}
@@ -143,7 +159,7 @@ func run(ctx context.Context) error {
 
 	scan := &scanner.Scanner{
 		Pool: pool, Chain: evm, Ledger: ledger, Sweeps: tc, TaskQueue: transfer.TaskQueue, Clock: clk, ChainID: cfg.ChainID,
-		Treasury: treasury, CapitalSources: cfg.CapitalSources, Confirmations: cfg.Confirmations,
+		Treasury: treasury, CapitalSources: cfg.CapitalSources, RampProvider: cfg.RampProvider, Confirmations: cfg.Confirmations,
 	}
 	scanCtx, stopScan := context.WithCancel(ctx)
 	scanDone := make(chan struct{})
@@ -164,11 +180,32 @@ func run(ctx context.Context) error {
 	srv := grpcx.NewServer()
 	treasuryv1.RegisterTreasuryServiceServer(srv.Server, service.New(pool, evm, tc, service.Options{
 		TaskQueue: transfer.TaskQueue, Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
-		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer,
+		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer, Ramp: rampOn,
 	}))
 	slog.Info("treasury listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
 		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "ledger", cfg.LedgerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
 	return srv.Serve(ctx, lis)
+}
+
+// chainIDReader is what checkRamp reads from the node; ethclient.Client satisfies it.
+type chainIDReader interface {
+	ChainID(ctx context.Context) (*big.Int, error)
+}
+
+// checkRamp refuses the mock ramp provider unless the node itself reports Anvil's chain, and when it is the treasury
+// key's address.
+func checkRamp(ctx context.Context, node chainIDReader, provider, treasury common.Address) error {
+	id, err := node.ChainID(ctx)
+	if err != nil {
+		return errors.New("chain rpc: cannot read eth_chainId")
+	}
+	if !id.IsUint64() || id.Uint64() != chain.LocalChainID {
+		return fmt.Errorf("the mock ramp provider runs on chain %d only; the node reports %s", chain.LocalChainID, id)
+	}
+	if provider == treasury {
+		return errors.New("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS must not be the treasury address")
+	}
+	return nil
 }
 
 // crashOnce is the chaos test's after_submit hook: unless marker exists, it creates it and exits with code 3, so a

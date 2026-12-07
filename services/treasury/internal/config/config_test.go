@@ -15,6 +15,51 @@ var vars = []string{
 	"DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "DRIZZLE_TREASURY_MAX_ATTEMPTS",
 	"DRIZZLE_LEDGER_TARGET", "DRIZZLE_TREASURY_CAPITAL_SOURCES", "DRIZZLE_TREASURY_EIP712_NAME", "DRIZZLE_TREASURY_EIP712_VERSION",
 	"DRIZZLE_TREASURY_CRASH_POINT", "DRIZZLE_TREASURY_CRASH_MARKER",
+	"DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", "DRIZZLE_TREASURY_RAMP_BANK_SIM_URL",
+}
+
+const provider = "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
+
+func TestRamp_Config_Defaults(t *testing.T) {
+	clearEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RampProvider != (common.Address{}) || cfg.RampBankSimURL != "http://127.0.0.1:9161" {
+		t.Fatalf("ramp provider %s, bank-sim %q: want off and http://127.0.0.1:9161", cfg.RampProvider, cfg.RampBankSimURL)
+	}
+	t.Setenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", provider)
+	t.Setenv("DRIZZLE_TREASURY_RAMP_BANK_SIM_URL", "http://bank-sim:9161")
+	if cfg, err = Load(); err != nil || cfg.RampProvider != common.HexToAddress(provider) || cfg.RampBankSimURL != "http://bank-sim:9161" {
+		t.Fatalf("cfg %s %q, err %v: want the provider and bank-sim set", cfg.RampProvider, cfg.RampBankSimURL, err)
+	}
+	t.Setenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", "0x123")
+	if _, err := Load(); err == nil {
+		t.Fatal("a malformed provider address was accepted")
+	}
+}
+
+func TestRamp_Config_ProviderOnOtherChain_Refused(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", provider)
+	t.Setenv("DRIZZLE_CHAIN_ID", "1")
+	if _, err := Load(); err == nil {
+		t.Fatal("a ramp provider on chain 1 was accepted")
+	}
+	t.Setenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("chain 1 with the ramp off: %v", err)
+	}
+}
+
+func TestRamp_Config_ProviderInCapitalSources_Refused(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS", provider)
+	t.Setenv("DRIZZLE_TREASURY_CAPITAL_SOURCES", "0x0000000000000000000000000000000000000000,"+provider)
+	if _, err := Load(); err == nil {
+		t.Fatal("a ramp provider listed as a capital source was accepted")
+	}
 }
 
 // clearEnv unsets every variable, then sets the signer-link certificates, which have no default.

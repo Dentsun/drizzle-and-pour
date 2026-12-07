@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 )
 
 // Config is treasury's runtime configuration. A malformed value is an error, never a silent default.
@@ -60,6 +62,13 @@ type Config struct {
 	// process once, right after a settlement transaction is sent and before it is recorded. CrashMarker
 	// (DRIZZLE_TREASURY_CRASH_MARKER, required with it) is the file whose existence stops it firing again.
 	CrashPoint, CrashMarker string
+	// RampProvider is the local mock ramp provider, an account Anvil holds unlocked
+	// (DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS, default empty: the ramp is off). It is refused on any chain but Anvil's
+	// and when it is also a capital source.
+	RampProvider common.Address
+	// RampBankSimURL is bank-sim's base URL, debited for each Ramp order (DRIZZLE_TREASURY_RAMP_BANK_SIM_URL, default
+	// http://127.0.0.1:9161).
+	RampBankSimURL string
 }
 
 // SignerTLS names treasury's client certificate and key (DRIZZLE_TREASURY_TLS_CERT and _KEY) and the CA the signer's
@@ -132,6 +141,19 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT must be empty or %s", CrashAfterSubmit)
 	case cfg.CrashPoint != "" && cfg.CrashMarker == "":
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT needs DRIZZLE_TREASURY_CRASH_MARKER, the file that stops it firing twice")
+	}
+	cfg.RampBankSimURL = env("DRIZZLE_TREASURY_RAMP_BANK_SIM_URL", "http://127.0.0.1:9161")
+	if p := os.Getenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS"); p != "" {
+		if !common.IsHexAddress(p) {
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS %q is not a hex address", p)
+		}
+		cfg.RampProvider = common.HexToAddress(p)
+		switch {
+		case cfg.ChainID != chain.LocalChainID:
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS is the local mock provider: set it only on chain %d, not %d", chain.LocalChainID, cfg.ChainID)
+		case slices.Contains(cfg.CapitalSources, cfg.RampProvider):
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS must not be a capital source: its transfers are ramps, never capital")
+		}
 	}
 	return cfg, nil
 }
