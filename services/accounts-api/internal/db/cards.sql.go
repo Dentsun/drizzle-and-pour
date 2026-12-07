@@ -11,19 +11,19 @@ import (
 	"github.com/google/uuid"
 )
 
-const closeCardOfAgent = `-- name: CloseCardOfAgent :exec
-update cards set status = 'closed', updated_at = now() where agent_id = $1 and status <> 'closed'
+const closeCardOfSubaccount = `-- name: CloseCardOfSubaccount :exec
+update cards set status = 'closed', updated_at = now() where subaccount_id = $1 and status <> 'closed'
 `
 
-func (q *Queries) CloseCardOfAgent(ctx context.Context, agentID *uuid.UUID) error {
-	_, err := q.db.Exec(ctx, closeCardOfAgent, agentID)
+func (q *Queries) CloseCardOfSubaccount(ctx context.Context, subaccountID *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, closeCardOfSubaccount, subaccountID)
 	return err
 }
 
 const getCardForCustomer = `-- name: GetCardForCustomer :one
-select c.id, c.account_id, c.agent_id, c.pan_hmac, c.last4, c.expiry, c.status, c.per_txn_limit_minor, c.daily_limit_minor, c.blocked_mccs, c.created_at, c.updated_at
+select c.id, c.account_id, c.subaccount_id, c.pan_hmac, c.last4, c.expiry, c.status, c.per_txn_limit_minor, c.daily_limit_minor, c.blocked_mccs, c.created_at, c.updated_at
   from cards c join accounts a on a.id = c.account_id
- where c.id = $1 and a.customer_id = $2 and c.agent_id is null
+ where c.id = $1 and a.customer_id = $2 and c.subaccount_id is null
 `
 
 type GetCardForCustomerParams struct {
@@ -31,7 +31,7 @@ type GetCardForCustomerParams struct {
 	CustomerID uuid.UUID
 }
 
-// A customer's own card: an agent's card is no row here, its rules live on the agent. The customer ID comes from the
+// A customer's own card: a sub-account's card is no row here, its rules live on the sub-account. The customer ID comes from the
 // token, so a foreign card is no row, like an unknown one.
 func (q *Queries) GetCardForCustomer(ctx context.Context, arg GetCardForCustomerParams) (Card, error) {
 	row := q.db.QueryRow(ctx, getCardForCustomer, arg.ID, arg.CustomerID)
@@ -39,7 +39,7 @@ func (q *Queries) GetCardForCustomer(ctx context.Context, arg GetCardForCustomer
 	err := row.Scan(
 		&i.ID,
 		&i.AccountID,
-		&i.AgentID,
+		&i.SubaccountID,
 		&i.PanHmac,
 		&i.Last4,
 		&i.Expiry,
@@ -53,17 +53,17 @@ func (q *Queries) GetCardForCustomer(ctx context.Context, arg GetCardForCustomer
 	return i, err
 }
 
-const getOpenCardOfAgent = `-- name: GetOpenCardOfAgent :one
-select id, account_id, agent_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at from cards where agent_id = $1 and status <> 'closed'
+const getOpenCardOfSubaccount = `-- name: GetOpenCardOfSubaccount :one
+select id, account_id, subaccount_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at from cards where subaccount_id = $1 and status <> 'closed'
 `
 
-func (q *Queries) GetOpenCardOfAgent(ctx context.Context, agentID *uuid.UUID) (Card, error) {
-	row := q.db.QueryRow(ctx, getOpenCardOfAgent, agentID)
+func (q *Queries) GetOpenCardOfSubaccount(ctx context.Context, subaccountID *uuid.UUID) (Card, error) {
+	row := q.db.QueryRow(ctx, getOpenCardOfSubaccount, subaccountID)
 	var i Card
 	err := row.Scan(
 		&i.ID,
 		&i.AccountID,
-		&i.AgentID,
+		&i.SubaccountID,
 		&i.PanHmac,
 		&i.Last4,
 		&i.Expiry,
@@ -78,25 +78,25 @@ func (q *Queries) GetOpenCardOfAgent(ctx context.Context, agentID *uuid.UUID) (C
 }
 
 const insertCard = `-- name: InsertCard :one
-insert into cards (account_id, agent_id, pan_hmac, last4, expiry)
+insert into cards (account_id, subaccount_id, pan_hmac, last4, expiry)
 values ($1, $2, $3, $4, $5)
 on conflict (pan_hmac) do nothing
-returning id, account_id, agent_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at
+returning id, account_id, subaccount_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at
 `
 
 type InsertCardParams struct {
-	AccountID uuid.UUID
-	AgentID   *uuid.UUID
-	PanHmac   []byte
-	Last4     string
-	Expiry    string
+	AccountID    uuid.UUID
+	SubaccountID *uuid.UUID
+	PanHmac      []byte
+	Last4        string
+	Expiry       string
 }
 
 // No row back means the number collided with another card's: the caller draws a new one.
 func (q *Queries) InsertCard(ctx context.Context, arg InsertCardParams) (Card, error) {
 	row := q.db.QueryRow(ctx, insertCard,
 		arg.AccountID,
-		arg.AgentID,
+		arg.SubaccountID,
 		arg.PanHmac,
 		arg.Last4,
 		arg.Expiry,
@@ -105,7 +105,7 @@ func (q *Queries) InsertCard(ctx context.Context, arg InsertCardParams) (Card, e
 	err := row.Scan(
 		&i.ID,
 		&i.AccountID,
-		&i.AgentID,
+		&i.SubaccountID,
 		&i.PanHmac,
 		&i.Last4,
 		&i.Expiry,
@@ -120,9 +120,9 @@ func (q *Queries) InsertCard(ctx context.Context, arg InsertCardParams) (Card, e
 }
 
 const lockCardForCustomer = `-- name: LockCardForCustomer :one
-select c.id, c.account_id, c.agent_id, c.pan_hmac, c.last4, c.expiry, c.status, c.per_txn_limit_minor, c.daily_limit_minor, c.blocked_mccs, c.created_at, c.updated_at
+select c.id, c.account_id, c.subaccount_id, c.pan_hmac, c.last4, c.expiry, c.status, c.per_txn_limit_minor, c.daily_limit_minor, c.blocked_mccs, c.created_at, c.updated_at
   from cards c join accounts a on a.id = c.account_id
- where c.id = $1 and a.customer_id = $2 and c.agent_id is null
+ where c.id = $1 and a.customer_id = $2 and c.subaccount_id is null
    for update of c
 `
 
@@ -137,7 +137,7 @@ func (q *Queries) LockCardForCustomer(ctx context.Context, arg LockCardForCustom
 	err := row.Scan(
 		&i.ID,
 		&i.AccountID,
-		&i.AgentID,
+		&i.SubaccountID,
 		&i.PanHmac,
 		&i.Last4,
 		&i.Expiry,
@@ -156,7 +156,7 @@ update cards
    set status = $1, per_txn_limit_minor = $2, daily_limit_minor = $3,
        blocked_mccs = $4, updated_at = now()
  where id = $5
-returning id, account_id, agent_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at
+returning id, account_id, subaccount_id, pan_hmac, last4, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, created_at, updated_at
 `
 
 type UpdateCardParams struct {
@@ -179,7 +179,7 @@ func (q *Queries) UpdateCard(ctx context.Context, arg UpdateCardParams) (Card, e
 	err := row.Scan(
 		&i.ID,
 		&i.AccountID,
-		&i.AgentID,
+		&i.SubaccountID,
 		&i.PanHmac,
 		&i.Last4,
 		&i.Expiry,

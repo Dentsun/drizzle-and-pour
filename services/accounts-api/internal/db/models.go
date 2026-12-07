@@ -20,27 +20,6 @@ type Account struct {
 	CreatedAt       time.Time
 }
 
-type Agent struct {
-	ID                      uuid.UUID
-	AccountID               uuid.UUID
-	Name                    string
-	ExternalRef             string
-	LedgerAccountID         *uuid.UUID
-	Status                  string
-	PerTxnLimitMinor        int64
-	DailyLimitMinor         int64
-	BlockedMccs             []string
-	AllowedMerchants        []string
-	ExpiresAt               *time.Time
-	Version                 int64
-	CreateFingerprint       []byte
-	OpeningAllocationMinor  int64
-	OpeningAllocationStatus string
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	CreatedByClientID       *uuid.UUID
-}
-
 type ApiClient struct {
 	ID         uuid.UUID
 	CustomerID uuid.UUID
@@ -55,7 +34,7 @@ type ApiClient struct {
 type Card struct {
 	ID               uuid.UUID
 	AccountID        uuid.UUID
-	AgentID          *uuid.UUID
+	SubaccountID     *uuid.UUID
 	PanHmac          []byte
 	Last4            string
 	Expiry           string
@@ -91,4 +70,25 @@ type Outbox struct {
 	Payload       []byte
 	Traceparent   *string
 	CreatedAt     time.Time
+}
+
+type Subaccount struct {
+	ID                      uuid.UUID
+	AccountID               uuid.UUID
+	Name                    string
+	Reference               string
+	LedgerAccountID         *uuid.UUID
+	Status                  string
+	PerTxnLimitMinor        int64
+	DailyLimitMinor         int64
+	BlockedMccs             []string
+	AllowedMerchants        []string
+	ExpiresAt               *time.Time
+	Version                 int64
+	CreateFingerprint       []byte
+	OpeningAllocationMinor  int64
+	OpeningAllocationStatus string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+	CreatedByClientID       *uuid.UUID
 }

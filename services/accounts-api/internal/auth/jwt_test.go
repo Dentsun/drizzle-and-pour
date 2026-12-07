@@ -92,16 +92,16 @@ func TestJWT_RejectsWrongKeyMissingExpiryAndBadSubject(t *testing.T) {
 func TestJWT_ClientTokenRoundTrip(t *testing.T) {
 	tk, _ := newTokens()
 	customer, client := uuid.New(), uuid.New()
-	signed, err := tk.IssueClient(customer, client, []string{"agents"})
+	signed, err := tk.IssueClient(customer, client, []string{"sub-accounts"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := tk.Verify(signed)
-	if err != nil || got.CustomerID != customer || got.ClientID != client || !got.IsClient() || !got.HasScope("agents") || got.HasScope("other") {
+	if err != nil || got.CustomerID != customer || got.ClientID != client || !got.IsClient() || !got.HasScope("sub-accounts") || got.HasScope("other") {
 		t.Fatalf("verify = %+v, %v; want customer %v, client %v, scope agents", got, err, customer, client)
 	}
 	own, _ := tk.Issue(customer)
-	if p, _ := tk.Verify(own); p.HasScope("agents") {
+	if p, _ := tk.Verify(own); p.HasScope("sub-accounts") {
 		t.Error("a customer's own token holds a client scope")
 	}
 }
@@ -112,9 +112,9 @@ func TestJWT_RejectsMalformedClientClaims(t *testing.T) {
 	sub := uuid.NewString()
 	for name, c := range map[string]claims{
 		"client without scope":     {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: uuid.NewString()},
-		"client id not a uuid":     {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: "nope", Scope: "agents"},
-		"scope without a client":   {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, Scope: "agents"},
-		"the nil uuid as a client": {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: uuid.Nil.String(), Scope: "agents"},
+		"client id not a uuid":     {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: "nope", Scope: "sub-accounts"},
+		"scope without a client":   {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, Scope: "sub-accounts"},
+		"the nil uuid as a client": {RegisteredClaims: jwt.RegisteredClaims{Subject: sub, ExpiresAt: exp}, ClientID: uuid.Nil.String(), Scope: "sub-accounts"},
 	} {
 		signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(testKey)
 		if err != nil {

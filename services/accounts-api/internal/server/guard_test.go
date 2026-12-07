@@ -52,3 +52,40 @@ func TestGuard_DeniesEveryV1RouteExceptSignUpAndLogin(t *testing.T) {
 func guardRefused(rec *httptest.ResponseRecorder) bool {
 	return rec.Code == http.StatusUnauthorized && strings.Contains(rec.Body.String(), `"reason":"unauthorized"`)
 }
+
+func TestOldAgentRoutes_NotFound(t *testing.T) {
+	s, err := New(nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), clock.System())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.tokens.IssueClient(uuid.New(), uuid.New(), []string{subaccountsScope})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler(nil)
+	id := uuid.NewString()
+	for _, route := range []string{
+		"POST /v1/accounts/" + id + "/agents",
+		"GET /v1/accounts/" + id + "/agents",
+		"GET /v1/agents/" + id,
+		"PATCH /v1/agents/" + id,
+		"DELETE /v1/agents/" + id,
+		"GET /v1/agents/" + id + "/transactions",
+		"POST /v1/agents/" + id + "/allocations",
+		"POST /v1/agents/" + id + "/returns",
+		"POST /v1/agents/" + id + "/card",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		for name, authz := range map[string]string{"no header": "", "client token": "Bearer " + token} {
+			req := httptest.NewRequest(method, path, nil)
+			if authz != "" {
+				req.Header.Set("Authorization", authz)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"reason":"not_found"`) {
+				t.Errorf("%s (%s): %d %s, want 404 not_found", route, name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}

@@ -54,7 +54,7 @@ func TestCardNumber_NeverStoredInClear(t *testing.T) {
 	e.mustDo(t, http.StatusOK, "PATCH", "/v1/cards/"+card.Id.String(), c.Token, "", `{"status":"frozen"}`)
 
 	forms := [][]byte{[]byte(number), []byte(hex.EncodeToString([]byte(number)))}
-	for _, table := range []string{"customers", "accounts", "cards", "agents", "idempotency_keys", "outbox"} {
+	for _, table := range []string{"customers", "accounts", "cards", "subaccounts", "idempotency_keys", "outbox"} {
 		rows, err := e.db.Owner.Query(t.Context(), fmt.Sprintf("select t::text from %s t", table))
 		if err != nil {
 			t.Fatal(err)

@@ -14,12 +14,12 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
 
-// Outbox aggregate types, which pick the topics drizzle.account.v1, drizzle.card.v1 and drizzle.agent.v1. Account and
-// agent events are keyed by the account ID and card events by the card ID, so each stream stays in order.
+// Outbox aggregate types, which pick the topics drizzle.account.v1, drizzle.card.v1 and drizzle.subaccount.v1. Account and
+// sub-account events are keyed by the account ID and card events by the card ID, so each stream stays in order.
 const (
-	aggregateAccount = "account"
-	aggregateCard    = "card"
-	aggregateAgent   = "agent"
+	aggregateAccount    = "account"
+	aggregateCard       = "card"
+	aggregateSubaccount = "subaccount"
 )
 
 // publish writes one event to the outbox in tx, so it commits or rolls back with the state change. The trace is the
@@ -41,10 +41,10 @@ func cardState(c db.Card, ledgerAccountID uuid.UUID) *eventsv1.CardState {
 	}
 }
 
-// agentState is the agent as policy needs it, with its open card's HMAC and expiry; card is nil once the agent closed.
-func agentState(a db.Agent, card *db.Card) *eventsv1.AgentState {
-	st := &eventsv1.AgentState{
-		AgentId: a.ID.String(), AccountId: a.AccountID.String(), Status: a.Status,
+// subaccountState is the sub-account as policy needs it, with its open card's HMAC and expiry; card is nil once the sub-account closed.
+func subaccountState(a db.Subaccount, card *db.Card) *eventsv1.SubaccountState {
+	st := &eventsv1.SubaccountState{
+		SubaccountId: a.ID.String(), AccountId: a.AccountID.String(), Status: a.Status,
 		PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
 		BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, Version: a.Version,
 	}
