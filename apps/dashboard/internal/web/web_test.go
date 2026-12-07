@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/web"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
@@ -20,7 +22,11 @@ const (
 	testPassword = "correct horse battery"
 	accountID    = "11111111-1111-1111-1111-111111111111"
 	cookieName   = "drizzle_session"
+	minus        = "−"
 )
+
+// testNow is the pages' clock in every test: a Sunday evening, UTC.
+var testNow = time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
 
 // fakeAccounts is an accounts-api stand-in. It checks the bearer, counts the customers it creates by Idempotency-Key and
 // serves whatever pages the test sets.
@@ -29,12 +35,14 @@ type fakeAccounts struct {
 	bearer      string // the one token it accepts
 	expired     bool   // answers every authenticated call 401
 	logInErr    bool   // answers log-in 503
+	meDown      bool   // answers GET /v1/me 503
 	created     int    // customers created
 	keys        map[string]bool
 	calls       []string
 	account     string // JSON of GET /v1/accounts/{id}
 	subaccounts map[string]string
-	activity    string
+	activity    map[string]string // GET /v1/accounts/{id}/transactions by cursor
+	email       string            // the JSON fragment /v1/me adds after account_ids
 }
 
 func newFake() *fakeAccounts {
@@ -43,7 +51,8 @@ func newFake() *fakeAccounts {
 		keys:        map[string]bool{},
 		account:     `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
-		activity:    `{"holds":[],"transactions":[]}`,
+		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
+		email:       `,"email":"` + testEmail + `"`,
 	}
 }
 
@@ -108,8 +117,12 @@ func (f *fakeAccounts) handler() http.Handler {
 		reply(w, 200, `{"access_token":"`+f.bearer+`","token_type":"Bearer","expires_in":900}`)
 	})
 	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		if f.meDown {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
 		if f.authed(w, r) {
-			reply(w, 200, `{"customer_id":"22222222-2222-2222-2222-222222222222","account_ids":["`+accountID+`"]}`)
+			reply(w, 200, `{"customer_id":"22222222-2222-2222-2222-222222222222","account_ids":["`+accountID+`"]`+f.email+`}`)
 		}
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +137,7 @@ func (f *fakeAccounts) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.activity)
+			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
 		}
 	})
 	return mux
@@ -141,7 +154,7 @@ func newRig(t *testing.T) *rig {
 	f := newFake()
 	api := httptest.NewServer(f.handler())
 	t.Cleanup(api.Close)
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,8 +303,15 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d", rec.Code)
 	}
-	// posted 123.45, held 25.00, available 98.45, held by the two sub-accounts 3.00 + 7.01
-	mustContain(t, rec.Body.String(), "123.45 USD", "25.00 USD", "98.45 USD", "10.01 USD", `hx-get="/account"`, `hx-trigger="every 2s"`)
+	body := rec.Body.String()
+	// One equation: posted 123.45 minus on hold 25.00 is available 98.45. Sub-account money is set aside apart from it:
+	// 47.00 + 1.99 available.
+	mustContain(t, body, `<span class="t-figure-xl">$98.45</span>`, `$123.45 posted <span class="op">&#x2212;</span> $25.00 on hold`,
+		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
+		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
+	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {
+		t.Error("sub-account money, holds included, sits in each sub-account's own ledger account and belongs on the Sub-accounts tab")
+	}
 }
 
 func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
@@ -300,12 +320,12 @@ func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
 	g.fake.subaccounts["p2"] = `{"subaccounts":[],"next_cursor":"p3"}`
 	g.fake.subaccounts["p3"] = `{"subaccounts":[],"next_cursor":"p4"}`
 	g.fake.subaccounts["p4"] = `{"subaccounts":[],"next_cursor":"p5"}`
-	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts covers the newest sub-accounts only")
+	mustContain(t, g.get("/account").Body.String(), "set aside across the newest 0; the total may be higher")
 }
 
-func TestAccount_NoSubaccounts_ShowsZeroHeldBySubaccounts(t *testing.T) {
+func TestAccount_NoSubaccounts_ShowsZeroSetAside(t *testing.T) {
 	g := newRig(t)
-	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts", "0.00 USD")
+	mustContain(t, g.get("/account").Body.String(), "$0.00 set aside across 0.", "No sub-accounts yet.", "No activity in this range.", "Showing 0 of 0")
 }
 
 func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
@@ -313,7 +333,7 @@ func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
 	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
 	g.fake.subaccounts["page2"] = `{"subaccounts":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
 	body := g.get("/sub-accounts").Body.String()
-	mustContain(t, body, "Shopper", "active", "50.00 USD", "47.00 USD", "Booker &lt;b&gt;", "closing", "-0.05 USD")
+	mustContain(t, body, "Shopper", "$47.00", "$3.00 on hold", "Booker &lt;b&gt;", `<span class="status">Closing</span>`, minus+"$0.05", "Showing 2 of 2")
 	if strings.Contains(body, "<b>") {
 		t.Error("a sub-account name must be escaped")
 	}
@@ -324,16 +344,19 @@ func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
 
 func TestTransactions_ListsHoldsAndPostingsNewestFirst(t *testing.T) {
 	g := newRig(t)
-	g.fake.activity = `{"holds":[
+	g.fake.activity[""] = `{"holds":[
 		{"id":"h1","lifecycle_id":"LIFE-OLD","held_minor":450,"expires_at":"2026-12-12T23:59:59Z","created_at":"2026-12-05T10:00:00Z"},
 		{"id":"h2","lifecycle_id":"LIFE-NEW","held_minor":777,"expires_at":"2026-12-13T23:59:59Z","created_at":"2026-12-06T10:00:00Z"}],
 		"transactions":[
 		{"id":"t1","type":"adjustment","business_date":"2026-12-05","amount_minor":10000,"created_at":"2026-12-05T09:00:00Z"},
 		{"id":"t2","type":"capture","business_date":"2026-12-06","amount_minor":-450,"created_at":"2026-12-06T09:00:00Z"}]}`
 	body := g.get("/transactions").Body.String()
-	mustContain(t, body, "LIFE-OLD", "LIFE-NEW", "4.50 USD", "7.77 USD", "100.00 USD", "-4.50 USD", "adjustment", "capture", `hx-get="/transactions"`)
+	// Holds are money out, so a hold of 4.50 and a capture of 4.50 both read −$4.50.
+	mustContain(t, body, `<span class="ref">LIFE-OLD</span>`, `<span class="ref">LIFE-NEW</span>`, minus+"$7.77", "+$100.00", minus+"$4.50",
+		"Today, 10:00 · Expires in 7 days", "Yesterday, 10:00 · Expires in 6 days",
+		`<span class="caption">Adjustment</span>`, `<span class="caption">Purchase</span>`, `hx-get="/transactions?filter=all" hx-trigger="every 2s"`)
 	before(t, body, "LIFE-NEW", "LIFE-OLD")
-	before(t, body, "capture", "adjustment")
+	before(t, body, "Purchase", "Adjustment")
 }
 
 func before(t *testing.T, body, first, second string) {
@@ -350,9 +373,66 @@ func TestPage_PollingRequest_GetsTheFragmentOnly(t *testing.T) {
 	if !strings.Contains(full, "<html") || strings.Contains(frag.Body.String(), "<html") {
 		t.Fatalf("full page has <html>: %v, fragment has it: %v", strings.Contains(full, "<html"), strings.Contains(frag.Body.String(), "<html"))
 	}
-	mustContain(t, frag.Body.String(), "123.45 USD", `hx-trigger="every 2s"`)
+	mustContain(t, frag.Body.String(), "$123.45", `hx-trigger="every 2s"`)
 	if frag.Header().Get("Vary") != "HX-Request" {
 		t.Errorf("Vary = %q, want HX-Request", frag.Header().Get("Vary"))
+	}
+}
+
+// htmx puts the focus back after a swap only on an element with an id, so every control a swap replaces needs one.
+func TestPages_EveryControlHasAUniqueID(t *testing.T) {
+	g := newRig(t)
+	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
+	anchor := regexp.MustCompile(`<a [^>]*>`)
+	id := regexp.MustCompile(` id="([^"]+)"`)
+	for _, p := range []string{"/account", "/sub-accounts", "/transactions"} {
+		body := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true").Body.String()
+		seen := map[string]bool{}
+		controls := 0
+		for _, a := range anchor.FindAllString(body, -1) {
+			m := id.FindStringSubmatch(a)
+			if m == nil {
+				if strings.Contains(a, "hx-get") || !strings.Contains(a, "shelf-card") {
+					t.Errorf("%s: control without an id: %s", p, a)
+				}
+				continue
+			}
+			if seen[m[1]] {
+				t.Errorf("%s: id %q is used twice", p, m[1])
+			}
+			seen[m[1]] = true
+			controls++
+		}
+		if controls == 0 {
+			t.Errorf("%s: no controls found", p)
+		}
+	}
+}
+
+func TestAccount_PollRefreshesTheBalanceAndActivityButNotTheShelf(t *testing.T) {
+	g := newRig(t)
+	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
+	body := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true").Body.String()
+	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity" hx-disinherit="*"`,
+		`<section id="hero"`, `<section id="activity"`)
+	before(t, body, `<section id="hero"`, `class="shelf`)
+	before(t, body, `class="shelf`, `<section id="activity"`)
+}
+
+func TestPages_FailedCall_ReplacesTheWholeBoxAndKeepsTheQuery(t *testing.T) {
+	g := newRig(t)
+	g.fake.meDown = true
+	for p, poll := range map[string]string{
+		"/account?range=30d&order=oldest&sort=balance": "/account?order=oldest&amp;range=30d&amp;sort=balance",
+		"/sub-accounts?filter=frozen&q=ads":            "/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest",
+		"/transactions?filter=refunds":                 "/transactions?filter=refunds",
+	} {
+		rec := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true")
+		body := rec.Body.String()
+		mustContain(t, body, "accounts-api refused the request", `<div id="live" hx-get="`+poll+`" hx-trigger="every 2s" hx-swap="outerHTML">`)
+		if strings.Contains(body, "hx-select-oob") || rec.Header().Get("HX-Reswap") != "outerHTML" {
+			t.Errorf("%s: a notice must replace the whole box; HX-Reswap = %q", p, rec.Header().Get("HX-Reswap"))
+		}
 	}
 }
 
@@ -451,7 +531,7 @@ func TestPages_NeverShowTheToken(t *testing.T) {
 func TestPages_SendSecurityHeaders(t *testing.T) {
 	g := newRig(t)
 	h := g.get("/account").Header()
-	if h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") || h.Get("X-Content-Type-Options") != "nosniff" {
+	if h.Get("Cache-Control") != "no-store" || !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") || !strings.Contains(h.Get("Content-Security-Policy"), "font-src 'self'") || h.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("headers = %v", h)
 	}
 }
@@ -491,13 +571,15 @@ func TestHealthz_NeedsNoSession(t *testing.T) {
 func TestFormatMoney(t *testing.T) {
 	for _, c := range []struct {
 		minor int64
+		cur   string
 		want  string
 	}{
-		{0, "0.00 USD"}, {5, "0.05 USD"}, {-5, "-0.05 USD"}, {100, "1.00 USD"}, {-12345, "-123.45 USD"},
-		{9223372036854775807, "92233720368547758.07 USD"}, {-9223372036854775808, "-92233720368547758.08 USD"},
+		{0, "USD", "$0.00"}, {5, "USD", "$0.05"}, {-5, "USD", "−$0.05"}, {100, "USD", "$1.00"}, {-12345, "USD", "−$123.45"},
+		{100000, "USD", "$1,000.00"}, {12345678, "USD", "$123,456.78"}, {-99999999, "EUR", "−999,999.99 EUR"},
+		{9223372036854775807, "USD", "$92,233,720,368,547,758.07"}, {-9223372036854775808, "USD", "−$92,233,720,368,547,758.08"},
 	} {
-		if got := web.FormatMoney(c.minor, "USD"); got != c.want {
-			t.Errorf("FormatMoney(%d) = %q, want %q", c.minor, got, c.want)
+		if got := web.FormatMoney(c.minor, c.cur); got != c.want {
+			t.Errorf("FormatMoney(%d, %s) = %q, want %q", c.minor, c.cur, got, c.want)
 		}
 	}
 }
@@ -507,5 +589,63 @@ func TestNew_RejectsABadAccountsURL(t *testing.T) {
 		if _, err := web.New(web.Deps{AccountsURL: u}); err == nil {
 			t.Errorf("New accepted %q", u)
 		}
+	}
+}
+
+func TestPages_UseTheDrizzleThemeTokensAndFonts(t *testing.T) {
+	g := newRig(t)
+	for _, p := range []string{"/login", "/signup", "/account", "/sub-accounts", "/transactions"} {
+		body := g.get(p).Body.String()
+		mustContain(t, body, `<html lang="en" data-theme="drizzle">`, `href="/static/tokens.css"`, `href="/static/style.css"`,
+			`href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2"`)
+		before(t, body, "/static/tokens.css", "/static/style.css")
+		// The CSP allows no inline style, so a style attribute would be dropped by the browser.
+		if strings.Contains(body, "style=") {
+			t.Errorf("%s has an inline style, which the CSP blocks", p)
+		}
+	}
+}
+
+func TestStatic_ServesTokensFontsAndTheirLicences(t *testing.T) {
+	g := newRig(t)
+	for path, want := range map[string]string{ //nolint:gosec // G101: file paths and their contents, no credential
+		"/static/tokens.css":                        `url("fonts/InterVariable.woff2")`,
+		"/static/style.css":                         "var(--",
+		"/static/fonts/InterVariable.woff2":         "wOF2",
+		"/static/fonts/JetBrainsMonoVariable.woff2": "wOF2",
+		"/static/fonts/Inter-OFL.txt":               "SIL Open Font License, Version 1.1",
+		"/static/fonts/JetBrainsMono-OFL.txt":       "SIL Open Font License, Version 1.1",
+	} {
+		rec := g.do("GET", path, nil, "")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET %s = %d, want 200 with %q", path, rec.Code, want)
+		}
+	}
+}
+
+func TestTopBar_NamesTheCustomerAndMarksTheCurrentTab(t *testing.T) {
+	g := newRig(t)
+	body := g.get("/transactions").Body.String()
+	mustContain(t, body, `<span class="who-name">`+testEmail+`</span>`, `<a href="/transactions" aria-current="page">Transactions</a>`,
+		`<a href="/account">Account</a>`, `<form method="post" action="/logout">`)
+	g.fake.email = ""
+	if body := g.get("/account").Body.String(); strings.Contains(body, "who-name") {
+		t.Error("with no email from accounts-api the top bar must leave the name out, not invent one")
+	}
+}
+
+func TestPage_HistoryRestore_GetsTheWholePage(t *testing.T) {
+	g := newRig(t)
+	rec := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true", "HX-History-Restore-Request", "true")
+	mustContain(t, rec.Body.String(), "<html", `id="live"`)
+}
+
+func TestLogin_PageMatchesTheScreen(t *testing.T) {
+	g := newRig(t)
+	body := g.do("GET", "/login", nil, "").Body.String()
+	mustContain(t, body, `<a class="wordmark" href="/login">Drizzle</a>`, `<h1 class="t-title">Log in</h1>`, `name="email"`, `name="password"`,
+		`<button class="btn btn-accent" type="submit">Log in</button>`, `<a href="/signup">Create an account</a>`, "Testnet only. No real cards or money.")
+	if strings.Contains(body, "topbar") {
+		t.Error("the log-in page has no top bar")
 	}
 }

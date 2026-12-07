@@ -1,0 +1,98 @@
+package web
+
+import "strconv"
+
+// subaccountsBody is the sub-accounts tab. The search box is hx-preserve, so a poll that swaps the list every 2 seconds
+// keeps what is being typed and the focus; the form around it is redrawn, so its hidden filter and sort stay current.
+templ subaccountsBody(p subaccountsPage) {
+	<div class="stack">
+		<div class="page-head">
+			<div>
+				<h1 class="t-title">Sub-accounts</h1>
+				<p class="lede">Money set aside for sub-accounts. Separate from your main Available balance.</p>
+			</div>
+		</div>
+		<div class="setaside">
+			<div>
+				<span class="t-label muted">Set aside</span>
+				<span class="t-figure-lg">{ FormatMoney(p.SetAside, p.Currency) }</span>
+			</div>
+			<span class="band-meta">{ p.setAsideNote() }</span>
+		</div>
+		<section class="panel">
+			<div class="toolbar">
+				<nav class="chips" aria-label="Filter sub-accounts">
+					@chip("filter-all", p.State.withFilter("all"), "All", p.Total, p.State.Filter == "all")
+					@chip("filter-active", p.State.withFilter("active"), "Active", p.Active, p.State.Filter == "active")
+					@chip("filter-frozen", p.State.withFilter("frozen"), "Frozen", p.Frozen, p.State.Filter == "frozen")
+				</nav>
+				<div class="tools">
+					<form class="search" role="search" method="get" action="/sub-accounts" hx-get="/sub-accounts" hx-trigger="input delay:300ms, submit" hx-target="#live" hx-swap="outerHTML" hx-push-url="true" hx-sync="#live:replace">
+						<input type="hidden" name="filter" value={ p.State.Filter }/>
+						<input type="hidden" name="sort" value={ p.State.Sort }/>
+						<label class="sr-only" for="q">Search sub-accounts</label>
+						<input type="search" id="q" name="q" value={ p.State.Q } placeholder="Search sub-accounts" maxlength="100" autocomplete="off" hx-preserve="true"/>
+					</form>
+					<nav class="sort" aria-label="Sort sub-accounts">
+						<span>Sort:</span>
+						@textLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+						@textLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
+					</nav>
+				</div>
+			</div>
+			<div class="cols">
+				<span>Sub-account</span>
+				<span class="right">Available</span>
+			</div>
+			if len(p.Rows) == 0 {
+				if p.Total == 0 {
+					<p class="empty">No sub-accounts yet.</p>
+				} else {
+					<p class="empty">No sub-accounts match.</p>
+				}
+			}
+			for _, a := range p.Rows {
+				<div class={ "trow", templ.KV("is-quiet", a.Status != "active") }>
+					<div class="namecell">
+						<span class="name">{ a.Name }</span>
+						@statusWord(a.Status)
+					</div>
+					<div class="row-side">
+						if a.Balance != nil {
+							<span class="amount">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
+							if a.Balance.Held > 0 {
+								<span class="caption">{ FormatMoney(a.Balance.Held, p.Currency) } on hold</span>
+							}
+						} else {
+							<span class="muted">Balance unavailable</span>
+						}
+					</div>
+				</div>
+			}
+			<div class="foot banded">
+				<span>{ shown(len(p.Rows), p.Matched, false) }</span>
+				if len(p.Rows) < p.Matched {
+					<a id="show-more" class="link" href={ templ.SafeURL(p.State.showMore()) } { swapTo(p.State.showMore())... }>Show more</a>
+				}
+			</div>
+		</section>
+	</div>
+}
+
+// chip is a filter chip with its count; the selected one is filled.
+templ chip(id, href, label string, count int, on bool) {
+	if on {
+		<a id={ id } class="chip" href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label } { strconv.Itoa(count) }</a>
+	} else {
+		<a id={ id } class="chip" href={ templ.SafeURL(href) } { swapTo(href)... }>{ label } { strconv.Itoa(count) }</a>
+	}
+}
+
+// textLink is a quiet text choice, such as a sort order; the selected one is in ink.
+templ textLink(id, href, label string, on bool) {
+	if on {
+		<a id={ id } href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
+	} else {
+		<a id={ id } href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
+	}
+}

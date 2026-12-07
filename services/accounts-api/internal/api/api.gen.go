@@ -395,6 +395,9 @@ type Me struct {
 	ClientId   *openapi_types.UUID `json:"client_id,omitempty"`
 	CustomerId openapi_types.UUID  `json:"customer_id"`
 
+	// Email The customer's email. Present only when the token is the customer's own, never an API client's.
+	Email *string `json:"email,omitempty"`
+
 	// Scopes Present when the token is an API client's.
 	Scopes *[]string `json:"scopes,omitempty"`
 }

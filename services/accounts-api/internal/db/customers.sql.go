@@ -94,3 +94,14 @@ func (q *Queries) GetCustomerByEmail(ctx context.Context, email string) (GetCust
 	err := row.Scan(&i.ID, &i.PasswordHash)
 	return i, err
 }
+
+const getCustomerEmail = `-- name: GetCustomerEmail :one
+select email from customers where id = $1
+`
+
+func (q *Queries) GetCustomerEmail(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getCustomerEmail, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
