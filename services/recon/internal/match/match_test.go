@@ -91,10 +91,10 @@ func TestCheck_Records(t *testing.T) {
 func TestCheck_Settlement(t *testing.T) {
 	want := []string{"batch_transfer_mismatch|settlement:" + date}
 	for name, spoil := range map[string]func(*match.Day){
-		"no transfer":  func(d *match.Day) { d.Transfer = nil },
+		"no transfer":   func(d *match.Day) { d.Transfer = nil },
 		"not confirmed": func(d *match.Day) { d.Transfer.Status = "submitted" },
-		"amount":       func(d *match.Day) { d.Transfer.AmountBase++ },
-		"recipient":    func(d *match.Day) { d.Transfer.To = "0x0000000000000000000000000000000000000001" },
+		"amount":        func(d *match.Day) { d.Transfer.AmountBase++ },
+		"recipient":     func(d *match.Day) { d.Transfer.To = "0x0000000000000000000000000000000000000001" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := cleanDay()
