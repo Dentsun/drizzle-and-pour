@@ -87,6 +87,8 @@ func TestBusinessDate_SettlementKeyElseUTCDay(t *testing.T) {
 		"cancel:settlement:2026-12-05": "2026-12-07",
 		"settlement:2026-13-05":        "2026-12-07",
 		"sweep:0xabc:1":                "2026-12-07",
+		"ramp:liq:2026-12-04":          "2026-12-04",
+		"ramp:liq:2026-12-40":          "2026-12-07",
 	} {
 		if got := businessDate(key, now); got != want {
 			t.Errorf("businessDate(%q) = %s, want %s", key, got, want)

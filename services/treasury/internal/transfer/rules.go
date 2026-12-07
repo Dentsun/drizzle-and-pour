@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/settlementkey"
@@ -163,10 +164,16 @@ func SettlementDate(key string) (string, bool) {
 	return date, ok
 }
 
-// businessDate is the date a transfer.failed event carries: a settlement's own date, otherwise the UTC day of now.
+// businessDate is the date a transfer.failed event carries: a settlement's or a Ramp order's ("ramp:liq:<date>") own
+// date, otherwise the UTC day of now.
 func businessDate(key string, now time.Time) string {
 	if date, ok := SettlementDate(key); ok {
 		return date
+	}
+	if date, ok := strings.CutPrefix(key, "ramp:liq:"); ok {
+		if _, err := time.Parse(dateLayout, date); err == nil {
+			return date
+		}
 	}
 	return now.UTC().Format(dateLayout)
 }

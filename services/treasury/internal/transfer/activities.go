@@ -33,9 +33,12 @@ const KeyLabel = "treasury"
 
 // Activities are the Transfer workflow's steps. Each is safe to retry: it reads what is stored before it acts.
 type Activities struct {
-	Pool          *pgxpool.Pool
-	Chain         chain.Adapter
-	Signer        signerv1.SignerServiceClient
+	Pool   *pgxpool.Pool
+	Chain  chain.Adapter
+	Signer signerv1.SignerServiceClient
+	// Unlocked signs ramp transfers as the mock provider, an account the local node holds unlocked; nil when the ramp
+	// is off.
+	Unlocked      chain.UnlockedSigner
 	Clock         clock.Clock
 	ChainID       uint64
 	Confirmations int
@@ -78,7 +81,8 @@ type Outcome struct {
 // "<intent_key>:<attempt>", returns the signature it already made. A signed attempt is returned without asking the
 // signer again. Attempt 1 pays the node's suggested fees; a later one bumps the previous attempt's (nextFees). A
 // refusal is a non-retryable ErrTypeRefused; the signer's KEY_REUSED, or a signed transaction other than the one asked
-// for, is a non-retryable ErrTypeMismatch.
+// for, is a non-retryable ErrTypeMismatch. A ramp transfer is signed by the node as the provider instead
+// (signUnlocked); its attempts are stored the same way.
 func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (Attempt, error) {
 	q := db.New(a.Pool)
 	n := int32(attempt) //nolint:gosec // G115: attempts stay tiny
@@ -96,22 +100,17 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 	if err != nil {
 		return Attempt{}, err
 	}
-	resp, err := a.Signer.SignTransaction(ctx, &signerv1.SignTransactionRequest{
-		IdempotencyKey: fmt.Sprintf("%s:%d", intentKey, attempt), KeyLabel: KeyLabel, ChainId: a.ChainID,
-		Nonce: uint64(t.Nonce), To: t.CallTo, Data: t.CallData, GasLimit: uint64(t.GasLimit), //nolint:gosec // G115: checked non-negative by the schema
-		MaxFeePerGas: at.MaxFeePerGas, MaxPriorityFeePerGas: at.MaxPriorityFeePerGas,
-	})
-	if status.Code(err) == codes.PermissionDenied {
-		if signerReason(err) == signerv1.SignerReason_SIGNER_REASON_KEY_REUSED {
-			return Attempt{}, temporal.NewNonRetryableApplicationError("signer key reused for "+intentKey, ErrTypeMismatch, err)
-		}
-		return Attempt{}, temporal.NewNonRetryableApplicationError("signer refused "+intentKey, ErrTypeRefused, err)
+	var raw []byte
+	if t.Kind == "ramp" {
+		raw, err = a.signUnlocked(ctx, t, at)
+	} else {
+		raw, err = a.signWithSigner(ctx, t, at, attempt)
 	}
 	if err != nil {
 		return Attempt{}, err
 	}
 	tx := new(types.Transaction)
-	if err := tx.UnmarshalBinary(resp.GetRawTx()); err != nil {
+	if err := tx.UnmarshalBinary(raw); err != nil {
 		return Attempt{}, fmt.Errorf("transfer: signer returned an undecodable transaction: %w", err)
 	}
 	if !isAsked(tx, t, at, a.ChainID) {
@@ -121,7 +120,7 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 	now := a.Clock.Now()
 	err = pgx.BeginFunc(ctx, a.Pool, func(dbtx pgx.Tx) error {
 		q := db.New(dbtx)
-		if err := q.SetSigned(ctx, db.SetSignedParams{RawTx: resp.GetRawTx(), TxHash: &hash, IntentKey: intentKey, Attempt: n}); err != nil {
+		if err := q.SetSigned(ctx, db.SetSignedParams{RawTx: raw, TxHash: &hash, IntentKey: intentKey, Attempt: n}); err != nil {
 			return err
 		}
 		return q.SetTxHash(ctx, db.SetTxHashParams{TxHash: hash, Now: now, IntentKey: intentKey})
@@ -130,6 +129,49 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 		return Attempt{}, err
 	}
 	return Attempt{Attempt: attempt, TxHash: hash}, nil
+}
+
+// signWithSigner asks the signer for the treasury key's signature of attempt. A refusal is a non-retryable
+// ErrTypeRefused, the signer's KEY_REUSED a non-retryable ErrTypeMismatch.
+func (a *Activities) signWithSigner(ctx context.Context, t db.Transfer, at db.TransferAttempt, attempt int) ([]byte, error) {
+	resp, err := a.Signer.SignTransaction(ctx, &signerv1.SignTransactionRequest{
+		IdempotencyKey: fmt.Sprintf("%s:%d", t.IntentKey, attempt), KeyLabel: KeyLabel, ChainId: a.ChainID,
+		Nonce: uint64(t.Nonce), To: t.CallTo, Data: t.CallData, GasLimit: uint64(t.GasLimit), //nolint:gosec // G115: checked non-negative by the schema
+		MaxFeePerGas: at.MaxFeePerGas, MaxPriorityFeePerGas: at.MaxPriorityFeePerGas,
+	})
+	if status.Code(err) == codes.PermissionDenied {
+		if signerReason(err) == signerv1.SignerReason_SIGNER_REASON_KEY_REUSED {
+			return nil, temporal.NewNonRetryableApplicationError("signer key reused for "+t.IntentKey, ErrTypeMismatch, err)
+		}
+		return nil, temporal.NewNonRetryableApplicationError("signer refused "+t.IntentKey, ErrTypeRefused, err)
+	}
+	return resp.GetRawTx(), err
+}
+
+// signUnlocked has the node sign a ramp attempt as the provider, an account it holds unlocked, and returns the
+// transaction's canonical encoding. Only Anvil's chain has such an account, so any other chain, a missing
+// UnlockedSigner, or a signature by another account than the provider is a non-retryable ErrTypeMismatch.
+func (a *Activities) signUnlocked(ctx context.Context, t db.Transfer, at db.TransferAttempt) ([]byte, error) {
+	if a.Unlocked == nil || a.ChainID != chain.LocalChainID {
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("ramp %s: unlocked signing is local only, chain %d", t.IntentKey, a.ChainID), ErrTypeMismatch, nil)
+	}
+	chainID := new(big.Int).SetUint64(a.ChainID)
+	from, to := common.HexToAddress(t.FromAddress), common.HexToAddress(t.CallTo)
+	raw, err := a.Unlocked.SignUnlocked(ctx, from, &types.DynamicFeeTx{
+		ChainID: chainID, Nonce: uint64(t.Nonce), Gas: uint64(t.GasLimit), To: &to, Value: new(big.Int), Data: t.CallData, //nolint:gosec // G115: checked non-negative by the schema
+		GasFeeCap: big.NewInt(at.MaxFeePerGas), GasTipCap: big.NewInt(at.MaxPriorityFeePerGas),
+	})
+	if err != nil {
+		return nil, err
+	}
+	tx := new(types.Transaction)
+	if err := tx.UnmarshalBinary(raw); err != nil {
+		return nil, fmt.Errorf("transfer: the node returned an undecodable transaction: %w", err)
+	}
+	if sender, err := types.Sender(types.LatestSignerForChainID(chainID), tx); err != nil || sender != from {
+		return nil, temporal.NewNonRetryableApplicationError("the node signed "+t.IntentKey+" as another account than the provider", ErrTypeMismatch, err)
+	}
+	return tx.MarshalBinary()
 }
 
 // storeAttempt stores attempt n with its fees, not yet signed, and returns the stored row (the first one, if a
@@ -289,7 +331,7 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	case verdictReverted:
 		return Outcome{Verdict: Reverted, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
 	}
-	if t.Kind == "settlement" || t.Kind == "sweep" {
+	if t.Kind == "settlement" || t.Kind == "sweep" || t.Kind == "ramp" {
 		if err := checkTransferLog(t, receipt); err != nil {
 			return Outcome{Verdict: Unverified, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head), Cause: err.Error()}, nil
 		}

@@ -102,6 +102,10 @@ func (e *EVM) Send(ctx context.Context, raw []byte) error {
 	return nil
 }
 
+// LocalChainID is Anvil's chain: the only one where an account the node holds unlocked may send (the mock ramp
+// provider).
+const LocalChainID = 31337
+
 // UnlockedSigner signs with an account the node holds unlocked (Anvil's dev accounts): the local mock ramp provider only.
 type UnlockedSigner interface {
 	SignUnlocked(ctx context.Context, from common.Address, tx *types.DynamicFeeTx) ([]byte, error)
