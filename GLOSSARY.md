@@ -35,3 +35,31 @@ _Avoid_: Timeout, hold timeout
 **DailyClose**:
 The job that processes one business date's clearing file and turns it into postings, expired holds and the day's net amount.
 _Avoid_: End-of-day run, batch job
+
+**Deposit address**:
+A blockchain address that belongs to one customer, so any USDC sent to it is known to be that customer's money.
+_Avoid_: Wallet, funding address
+
+**Sweep**:
+Moving a deposit from the customer's deposit address into the treasury, after it has been credited.
+_Avoid_: Consolidation, collection
+
+**Dust**:
+The part of a deposit smaller than one cent. It cannot be credited to a balance in cents, so it stays where it landed and is counted separately.
+_Avoid_: Remainder, rounding
+
+**Settlement transfer**:
+The one on-chain payment from the treasury to the card network that pays a business date's net amount.
+_Avoid_: Payout, settlement payment
+
+**Nonce cancel**:
+A transaction that does nothing but use up a transaction number the treasury reserved and could not use, so later transactions are not stuck behind it.
+_Avoid_: Nonce skip, replacement
+
+**Reconciliation run**:
+One check, for one business date, that the books match the chain and the network's settlement advice, recording an exception for every difference it cannot explain.
+_Avoid_: Recon job, audit
+
+**Sub-account**:
+A separate balance under a customer's account, with its own card and spending limits, funded from the main account. Whatever uses it, such as an AI agent, belongs to the integrator (for example Allowance), not to Drizzle.
+_Avoid_: Agent (on Drizzle's side), sub-wallet
