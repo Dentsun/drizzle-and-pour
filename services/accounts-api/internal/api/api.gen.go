@@ -265,6 +265,12 @@ type AccountMode string
 // AccountStatus defines model for Account.Status.
 type AccountStatus string
 
+// AccountPatch defines model for AccountPatch.
+type AccountPatch struct {
+	// Mode usd or usdc_visible. Any other value is 422 invalid_mode.
+	Mode string `json:"mode"`
+}
+
 // ActivityPage defines model for ActivityPage.
 type ActivityPage struct {
 	Holds        []Hold        `json:"holds"`
@@ -374,6 +380,11 @@ type Customer struct {
 	AccountId  openapi_types.UUID `json:"account_id"`
 	CustomerId openapi_types.UUID `json:"customer_id"`
 	Email      string             `json:"email"`
+}
+
+// DepositAddress defines model for DepositAddress.
+type DepositAddress struct {
+	Address string `json:"address"`
 }
 
 // Error defines model for Error.
@@ -542,7 +553,7 @@ type Transaction struct {
 	CreatedAt    time.Time          `json:"created_at"`
 	Id           openapi_types.UUID `json:"id"`
 
-	// Type The posting type, such as adjustment, capture or clearing. A move between the main balance and a sub-account is subaccount_allocate or subaccount_return.
+	// Type The posting type, such as adjustment, capture or clearing. A move between the main balance and a sub-account is subaccount_allocate or subaccount_return. A deposit from the chain is deposit_usdc in usdc_visible mode and deposit in usd mode, which names no USDC.
 	Type string `json:"type"`
 }
 
@@ -620,6 +631,9 @@ type ListSubaccountTransactionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// UpdateAccountJSONRequestBody defines body for UpdateAccount for application/json ContentType.
+type UpdateAccountJSONRequestBody = AccountPatch
+
 // CreateSubaccountJSONRequestBody defines body for CreateSubaccount for application/json ContentType.
 type CreateSubaccountJSONRequestBody = SubaccountRequest
 
@@ -652,9 +666,15 @@ type ServerInterface interface {
 	// GetAccount The account with its posted, held and available balance.
 	// (GET /v1/accounts/{id})
 	GetAccount(w http.ResponseWriter, r *http.Request, id AccountId)
+	// UpdateAccount Set the account mode, usd or usdc_visible.
+	// (PATCH /v1/accounts/{id})
+	UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId)
 	// IssueCard Issue a card. The full number appears only in this reply.
 	// (POST /v1/accounts/{id}/cards)
 	IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams)
+	// GetDepositAddress The account's USDC deposit address, in usdc_visible mode only.
+	// (GET /v1/accounts/{id}/deposit-address)
+	GetDepositAddress(w http.ResponseWriter, r *http.Request, id AccountId)
 	// ListSubaccounts The account's sub-accounts with their balances, newest first, with cursor paging.
 	// (GET /v1/accounts/{id}/sub-accounts)
 	ListSubaccounts(w http.ResponseWriter, r *http.Request, id AccountId, params ListSubaccountsParams)
@@ -723,9 +743,21 @@ func (_ Unimplemented) GetAccount(w http.ResponseWriter, r *http.Request, id Acc
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// UpdateAccount Set the account mode, usd or usdc_visible.
+// (PATCH /v1/accounts/{id})
+func (_ Unimplemented) UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // IssueCard Issue a card. The full number appears only in this reply.
 // (POST /v1/accounts/{id}/cards)
 func (_ Unimplemented) IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetDepositAddress The account's USDC deposit address, in usdc_visible mode only.
+// (GET /v1/accounts/{id}/deposit-address)
+func (_ Unimplemented) GetDepositAddress(w http.ResponseWriter, r *http.Request, id AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -878,6 +910,32 @@ func (siw *ServerInterfaceWrapper) GetAccount(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// UpdateAccount operation middleware
+func (siw *ServerInterfaceWrapper) UpdateAccount(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateAccount(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // IssueCard operation middleware
 func (siw *ServerInterfaceWrapper) IssueCard(w http.ResponseWriter, r *http.Request) {
 
@@ -923,6 +981,32 @@ func (siw *ServerInterfaceWrapper) IssueCard(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.IssueCard(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDepositAddress operation middleware
+func (siw *ServerInterfaceWrapper) GetDepositAddress(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDepositAddress(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1711,7 +1795,13 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/v1/accounts/{id}", wrapper.GetAccount)
 	})
 	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/v1/accounts/{id}", wrapper.UpdateAccount)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/accounts/{id}/transactions", wrapper.ListAccountTransactions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/accounts/{id}/deposit-address", wrapper.GetDepositAddress)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/accounts/{id}/cards", wrapper.IssueCard)

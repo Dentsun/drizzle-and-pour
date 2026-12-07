@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	platformotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
@@ -31,6 +32,8 @@ const (
 	// ledgerTimeout bounds each ledger call group. Sign-up makes its call inside a transaction that holds a pool
 	// connection and the key's row lock, so a stalled ledger must not hold them for long.
 	ledgerTimeout = 3 * time.Second
+	// treasuryTimeout bounds the deposit-address call; the first one has the signer create a key.
+	treasuryTimeout = 5 * time.Second
 )
 
 // Ledger is the part of the ledger's gRPC client accounts-api calls.
@@ -42,13 +45,19 @@ type Ledger interface {
 	ListHolds(ctx context.Context, in *ledgerv1.ListHoldsRequest, opts ...grpc.CallOption) (*ledgerv1.ListHoldsResponse, error)
 }
 
+// Treasury is the part of treasury's gRPC client accounts-api calls: the deposit address, in usdc_visible mode only.
+type Treasury interface {
+	GetDepositAddress(ctx context.Context, in *treasuryv1.GetDepositAddressRequest, opts ...grpc.CallOption) (*treasuryv1.GetDepositAddressResponse, error)
+}
+
 // Server implements api.ServerInterface. Connect its pool as accounts_app, never as the table owner.
 type Server struct {
-	pool   *pgxpool.Pool
-	ledger Ledger
-	tokens *auth.Tokens
-	hasher *auth.Hasher
-	clock  clock.Clock
+	pool     *pgxpool.Pool
+	ledger   Ledger
+	treasury Treasury
+	tokens   *auth.Tokens
+	hasher   *auth.Hasher
+	clock    clock.Clock
 	// panKey keys the HMAC that stores a card number (DRIZZLE_PAN_HMAC_KEY); card-auth and pour use the same bytes.
 	panKey []byte
 	// fingerprintKey keys the HMAC that fingerprints a sign-up body, which holds the password.
@@ -60,7 +69,7 @@ type Server struct {
 var _ api.ServerInterface = (*Server)(nil)
 
 // New returns a Server. jwtKey, panKey and webhookSecret must already be checked for length (config does).
-func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey, webhookSecret []byte, clk clock.Clock) (*Server, error) {
+func New(pool *pgxpool.Pool, ledger Ledger, treasury Treasury, jwtKey, panKey, webhookSecret []byte, clk clock.Clock) (*Server, error) {
 	hasher, err := auth.NewHasher()
 	if err != nil {
 		return nil, err
@@ -68,7 +77,7 @@ func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey, webhookSecret []byte
 	// A separate key, so the signing key never keys anything else.
 	mac := hmac.New(sha256.New, jwtKey)
 	mac.Write([]byte("accounts-api idempotency fingerprint"))
-	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil), webhookSecret: webhookSecret}, nil
+	return &Server{pool: pool, ledger: ledger, treasury: treasury, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil), webhookSecret: webhookSecret}, nil
 }
 
 // Handler returns the router: /healthz and /readyz are open; every /v1 route runs the auth guard before the generated

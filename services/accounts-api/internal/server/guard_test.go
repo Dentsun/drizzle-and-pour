@@ -14,7 +14,7 @@ import (
 )
 
 func TestGuard_DeniesEveryV1RouteExceptSignUpAndLogin(t *testing.T) {
-	s, err := New(nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), bytes.Repeat([]byte("w"), 16), clock.System())
+	s, err := New(nil, nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), bytes.Repeat([]byte("w"), 16), clock.System())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func guardRefused(rec *httptest.ResponseRecorder) bool {
 }
 
 func TestOldAgentRoutes_NotFound(t *testing.T) {
-	s, err := New(nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), bytes.Repeat([]byte("w"), 16), clock.System())
+	s, err := New(nil, nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), bytes.Repeat([]byte("w"), 16), clock.System())
 	if err != nil {
 		t.Fatal(err)
 	}

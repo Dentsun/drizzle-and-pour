@@ -81,7 +81,8 @@ func (s *Server) ListSubaccountTransactions(w http.ResponseWriter, r *http.Reque
 		writeValue(w, http.StatusOK, api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}})
 		return
 	}
-	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), limit, cursor)
+	// A sub-account is funded only from its main account, never by a deposit, so it has no crypto posting to name.
+	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), limit, cursor, true)
 }
 
 // AllocateToSubaccount moves money from the main balance to the sub-account.
