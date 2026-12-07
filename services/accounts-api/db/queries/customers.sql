@@ -1,14 +1,14 @@
 -- name: CreateCustomer :one
 -- No row back means the email is taken.
-insert into customers (email, password_hash) values (@email, @password_hash)
+insert into customers (email, password_hash, display_name) values (@email, @password_hash, sqlc.narg('display_name'))
 on conflict (email) do nothing
 returning id;
 
 -- name: GetCustomerByEmail :one
 select id, password_hash from customers where email = @email;
 
--- name: GetCustomerEmail :one
-select email from customers where id = @id;
+-- name: GetCustomerProfile :one
+select email, display_name from customers where id = @id;
 
 -- name: CreateAccount :exec
 insert into accounts (id, customer_id, ledger_account_id) values (@id, @customer_id, @ledger_account_id);

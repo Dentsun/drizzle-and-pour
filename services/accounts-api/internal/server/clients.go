@@ -47,12 +47,12 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 	if p.IsClient() {
 		me.ClientId, me.Scopes = &p.ClientID, &p.Scopes
 	} else {
-		email, err := db.New(s.pool).GetCustomerEmail(r.Context(), p.CustomerID)
+		profile, err := db.New(s.pool).GetCustomerProfile(r.Context(), p.CustomerID)
 		if err != nil {
-			internalFailure("read email", err).write(w)
+			internalFailure("read profile", err).write(w)
 			return
 		}
-		me.Email = &email
+		me.Email, me.DisplayName = &profile.Email, profile.DisplayName
 	}
 	writeValue(w, http.StatusOK, me)
 }
