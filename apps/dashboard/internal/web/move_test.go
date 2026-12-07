@@ -31,6 +31,8 @@ func (f *fakeAccounts) movementRoutes(mux *http.ServeMux) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			switch m, seen := f.movements[scope]; {
+			case f.movesDown:
+				reply(w, 503, `{"reason":"unavailable","message":"down"}`)
 			case key == "":
 				reply(w, 400, `{"reason":"invalid_request","message":"Idempotency-Key is required"}`)
 			case seen && m.body != string(body):
@@ -75,7 +77,7 @@ func withSubaccounts(g *rig) {
 
 // moveMoney posts the Move money form the way htmx does.
 func (g *rig) moveMoney(idem, direction, amount string) *httptest.ResponseRecorder {
-	form := url.Values{"subaccount": {subID}, "direction": {direction}, "amount": {amount}}
+	form := url.Values{"subaccount": {subID}, "direction": {direction}, "amount": {amount}, "currency": {"USD"}}
 	if idem != "" {
 		form.Set("idem", idem)
 	}
@@ -131,6 +133,32 @@ func TestMoveMoney_InsufficientFunds_ShowsReason(t *testing.T) {
 	mustContain(t, body, `role="alert"`, "insufficient_funds", `value="`+formIdem+`"`, `value="10.50"`, `<option value="`+subID+`" selected>`)
 	if made := g.fake.movementsMade(); len(made) != 0 {
 		t.Fatalf("movements %v, want none", made)
+	}
+}
+
+// A move with no reply may have landed, so the form must come back with its key and pinned to the same move, even when the
+// sub-account list cannot be read either: a reload would mint a new key and could move the money twice.
+func TestMoveMoney_Unconfirmed_KeepsTheKey(t *testing.T) {
+	for name, listDown := range map[string]bool{"list read": false, "list down": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			withSubaccounts(g)
+			g.fake.movesDown = true
+			g.fake.meDown = listDown
+			body := g.moveMoney(formIdem, "back", "10.50").Body.String()
+			mustContain(t, body, `role="alert"`, "Send the same move again", `value="`+formIdem+`"`, `value="10.50"`,
+				`<option value="`+subID+`"`, `id="move-back"`)
+			for _, other := range []string{`id="move-to"`, "Booker", "could not be loaded"} {
+				if strings.Contains(body, other) {
+					t.Errorf("an unconfirmed move's form must offer only the same move; it shows %s:\n%s", other, body)
+				}
+			}
+			if listDown {
+				mustContain(t, body, "The chosen sub-account")
+			} else {
+				mustContain(t, body, ">Shopper</option>")
+			}
+		})
 	}
 }
 

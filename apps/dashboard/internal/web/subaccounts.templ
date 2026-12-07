@@ -86,8 +86,8 @@ templ subaccountsBody(p subaccountsPage) {
 
 // movePanel is Move money. The page keeps it in a slot htmx preserves, so neither the poll nor a filter click swaps in a
 // form with a new key under a typed amount. Its own replies replace #move and carry no hx-preserve, or htmx would keep the
-// old panel. Once the move is made the form is gone, so a late second click sends nothing; "Move more money" reloads the
-// page, which renders a form with a new key.
+// old panel, so its sub-account list is the one read when the page loaded. Once the move is made the form is gone, so a
+// late second click sends nothing; "Move more money" reloads the page, which renders a form with a new key and a fresh list.
 templ movePanel(f moveForm) {
 	<section id="move" class="panel">
 		@band("wallet", "Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
@@ -95,15 +95,16 @@ templ movePanel(f moveForm) {
 			if f.Done != nil {
 				<p id="move-done" role="status">
 					if f.Done.Back {
-						Moved { FormatMoney(f.Done.Amount, "USD") } back to your main balance.
+						Moved { FormatMoney(f.Done.Amount, f.Currency) } back to your main balance.
 					} else {
-						Moved { FormatMoney(f.Done.Amount, "USD") } to the sub-account.
+						Moved { FormatMoney(f.Done.Amount, f.Currency) } to the sub-account.
 					}
 				</p>
 				<a id="move-more" class="link" href="/sub-accounts">Move more money</a>
 			} else if len(f.Options) > 0 {
 				<form id="move-form" class="funds-form" method="post" action="/sub-accounts/move" hx-post="/sub-accounts/move" hx-target="#move" hx-swap="outerHTML" hx-sync="this:drop">
 					<input type="hidden" name="idem" value={ f.Idem }/>
+					<input type="hidden" name="currency" value={ f.Currency }/>
 					<label class="field" for="move-subaccount">
 						Sub-account
 						<select id="move-subaccount" name="subaccount">
@@ -116,8 +117,12 @@ templ movePanel(f moveForm) {
 						Amount in dollars
 						<input id="move-amount" name="amount" value={ f.Amount } inputmode="decimal" placeholder="25.00" required autocomplete="off"/>
 					</label>
-					<button id="move-to" class="btn btn-accent" type="submit" name="direction" value="to">Move to sub-account</button>
-					<button id="move-back" class="btn btn-well" type="submit" name="direction" value="back">Move back</button>
+					if f.Pinned != "back" {
+						<button id="move-to" class="btn btn-accent" type="submit" name="direction" value="to">Move to sub-account</button>
+					}
+					if f.Pinned != "to" {
+						<button id="move-back" class="btn btn-well" type="submit" name="direction" value="back">Move back</button>
+					}
 				</form>
 			}
 			if f.Error != "" {

@@ -47,6 +47,7 @@ type fakeAccounts struct {
 	patches     []string            // bodies of PATCH /v1/accounts/{id}
 	movements   map[string]movement // sub-account allocations and returns by path and Idempotency-Key
 	refuseMoves bool                // answers every new movement 422 insufficient_funds
+	movesDown   bool                // answers every movement 503, as if the move never got a reply
 }
 
 func newFake() *fakeAccounts {

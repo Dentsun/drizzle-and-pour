@@ -16,11 +16,12 @@ const movePath = "/sub-accounts/move"
 var moveRoutes = map[string]string{"to": "allocations", "back": "returns"}
 
 // moveForm is the Move money panel: the form with the key it was rendered with and the sub-accounts it offers, or, once
-// accounts-api has made the move, what moved.
+// accounts-api has made the move, what moved. Pinned is the direction of a move accounts-api did not confirm: the form then
+// offers only that direction and sub-account, so a retry under the same key can only replay it.
 type moveForm struct {
-	Idem, Subaccount, Amount, Error string
-	Options                         []subaccount
-	Done                            *moved
+	Idem, Subaccount, Amount, Error, Currency, Pinned string
+	Options                                           []subaccount
+	Done                                              *moved
 }
 
 type moved struct {
@@ -47,7 +48,8 @@ func (s *server) moveMoney(w http.ResponseWriter, r *http.Request) {
 		toLogin(w, r)
 		return
 	}
-	f := moveForm{Idem: r.PostFormValue("idem"), Subaccount: r.PostFormValue("subaccount"), Amount: strings.TrimSpace(r.PostFormValue("amount"))}
+	f := moveForm{Idem: r.PostFormValue("idem"), Subaccount: r.PostFormValue("subaccount"), Amount: strings.TrimSpace(r.PostFormValue("amount")),
+		Currency: r.PostFormValue("currency")}
 	direction := r.PostFormValue("direction")
 	route, known := moveRoutes[direction]
 	if uuid.Validate(f.Idem) != nil || uuid.Validate(f.Subaccount) != nil || !known {
@@ -81,10 +83,14 @@ func (s *server) moveMoney(w http.ResponseWriter, r *http.Request) {
 		f.Error = "accounts-api refused the move (" + refused.reason + ")."
 	default:
 		slog.Warn("dashboard: move money failed", "method", r.Method, "path", r.URL.Path, "err", err)
-		f.Error = "Drizzle did not confirm the move. Send the form again: it never moves the same money twice."
+		f.Error = "Drizzle did not confirm the move. Send the same move again: it never moves the same money twice."
+		f.Pinned = direction
 	}
 	if f.Done == nil {
-		f.Options, err = s.moveOptions(ctx, c.Value)
+		// Its own budget: after a timeout the move's ctx is already spent.
+		listCtx, listCancel := context.WithTimeout(r.Context(), callBudget)
+		defer listCancel()
+		f.Options, err = s.moveOptions(listCtx, c.Value)
 		if isStatus(err, http.StatusUnauthorized) {
 			setSession(w, r, "", -1)
 			toLogin(w, r)
@@ -92,10 +98,26 @@ func (s *server) moveMoney(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			slog.Warn("dashboard: move money: sub-accounts unavailable", "method", r.Method, "path", r.URL.Path, "err", err)
+		}
+		switch {
+		case f.Pinned != "":
+			f.Options = only(f.Options, f.Subaccount)
+		case err != nil:
 			f.Error += " The sub-accounts could not be loaded, so reload the page to try again."
 		}
 	}
 	moveReply(w, r, f)
+}
+
+// only is the one sub-account an unconfirmed move went to. Without the list it still offers that ID, which the form check
+// validated and accounts-api checks is the customer's, so the form and its key survive.
+func only(subs []subaccount, id string) []subaccount {
+	for _, a := range subs {
+		if a.ID == id {
+			return []subaccount{a}
+		}
+	}
+	return []subaccount{{ID: id, Name: "The chosen sub-account"}}
 }
 
 // moveOptions reads the sub-accounts the form offers again, for a reply that shows the form.

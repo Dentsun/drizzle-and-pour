@@ -80,7 +80,7 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 		return nil, err
 	}
 	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut,
-		Move: moveForm{Idem: uuid.NewString(), Options: movable(subs)}}
+		Move: moveForm{Idem: uuid.NewString(), Currency: acct.Currency, Options: movable(subs)}}
 	needle := strings.ToLower(st.Q)
 	var match []subaccount
 	for _, a := range subs {
