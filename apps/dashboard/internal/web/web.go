@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -176,25 +175,6 @@ func failureNotice(err error) string {
 		return "accounts-api is not reachable. It tries again in 2 seconds."
 	}
 	return "The page could not be loaded. It tries again in 2 seconds."
-}
-
-func (s *server) transactionsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
-	id, err := who.accountID()
-	if err != nil {
-		return nil, transactionsPath, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, transactionsPath, err
-	}
-	act, _, err := s.api.activity(ctx, bearer, id, time.Time{}, 1)
-	if err != nil {
-		return nil, transactionsPath, err
-	}
-	// The API lists newest first; sorting here keeps the page right whatever order it sends.
-	sort.SliceStable(act.Holds, func(i, j int) bool { return act.Holds[i].CreatedAt.After(act.Holds[j].CreatedAt) })
-	sort.SliceStable(act.Transactions, func(i, j int) bool { return act.Transactions[i].CreatedAt.After(act.Transactions[j].CreatedAt) })
-	return transactionsBody(acct.Currency, act), transactionsPath, nil
 }
 
 type formPage struct {

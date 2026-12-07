@@ -345,9 +345,12 @@ func TestTransactions_ListsHoldsAndPostingsNewestFirst(t *testing.T) {
 		{"id":"t1","type":"adjustment","business_date":"2026-12-05","amount_minor":10000,"created_at":"2026-12-05T09:00:00Z"},
 		{"id":"t2","type":"capture","business_date":"2026-12-06","amount_minor":-450,"created_at":"2026-12-06T09:00:00Z"}]}`
 	body := g.get("/transactions").Body.String()
-	mustContain(t, body, "LIFE-OLD", "LIFE-NEW", "$4.50", "$7.77", "$100.00", "−$4.50", "adjustment", "capture", `hx-get="/transactions"`)
+	// Holds are money out, so a hold of 4.50 and a capture of 4.50 both read −$4.50.
+	mustContain(t, body, `<span class="ref">LIFE-OLD</span>`, `<span class="ref">LIFE-NEW</span>`, minus+"$7.77", "+$100.00", minus+"$4.50",
+		"Today, 10:00 · Expires in 7 days", "Yesterday, 10:00 · Expires in 6 days",
+		`<span class="caption">Adjustment</span>`, `<span class="caption">Purchase</span>`, `hx-get="/transactions?filter=all" hx-trigger="every 2s"`)
 	before(t, body, "LIFE-NEW", "LIFE-OLD")
-	before(t, body, "capture", "adjustment")
+	before(t, body, "Purchase", "Adjustment")
 }
 
 func before(t *testing.T, body, first, second string) {
