@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -36,7 +37,6 @@ type Activities struct {
 	Signer        signerv1.SignerServiceClient
 	Clock         clock.Clock
 	ChainID       uint64
-	Treasury      common.Address
 	Confirmations int
 	StuckAfter    time.Duration
 }
@@ -67,8 +67,8 @@ type Outcome struct {
 // retry (say, after a lost reply) sends the signer the same request, and the signer, idempotent by the request key
 // "<intent_key>:<attempt>", returns the signature it already made. A signed attempt is returned without asking the
 // signer again. Attempt 1 pays the node's suggested fees; a later one bumps the previous attempt's (nextFees). A
-// refusal is a non-retryable ErrTypeRefused; the signer's KEY_REUSED is a non-retryable ErrTypeMismatch, never a
-// refusal, since it says nothing about the transfer itself.
+// refusal is a non-retryable ErrTypeRefused; the signer's KEY_REUSED, or a signed transaction other than the one asked
+// for, is a non-retryable ErrTypeMismatch.
 func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (Attempt, error) {
 	q := db.New(a.Pool)
 	n := int32(attempt) //nolint:gosec // G115: attempts stay tiny
@@ -104,7 +104,7 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 	if err := tx.UnmarshalBinary(resp.GetRawTx()); err != nil {
 		return Attempt{}, fmt.Errorf("transfer: signer returned an undecodable transaction: %w", err)
 	}
-	if tx.Nonce() != uint64(t.Nonce) || tx.To() == nil || tx.To().Hex() != t.CallTo || !bytes.Equal(tx.Data(), t.CallData) { //nolint:gosec // G115: as above
+	if !isAsked(tx, t, at, a.ChainID) {
 		return Attempt{}, temporal.NewNonRetryableApplicationError("signer returned another transaction than asked for "+intentKey, ErrTypeMismatch, nil)
 	}
 	hash := tx.Hash().Hex()
@@ -142,6 +142,14 @@ func (a *Activities) storeAttempt(ctx context.Context, q *db.Queries, intentKey 
 		return db.TransferAttempt{}, err
 	}
 	return q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: n})
+}
+
+// isAsked reports whether tx is exactly the transaction asked for: the intent's call on its nonce, on this chain, with
+// no ETH value and the attempt's stored gas and fees, so the stored fees are what was sent.
+func isAsked(tx *types.Transaction, t db.Transfer, at db.TransferAttempt, chainID uint64) bool {
+	return tx.Nonce() == uint64(t.Nonce) && tx.To() != nil && tx.To().Hex() == t.CallTo && bytes.Equal(tx.Data(), t.CallData) && //nolint:gosec // G115: checked non-negative by the schema
+		tx.Value().Sign() == 0 && tx.Gas() == uint64(t.GasLimit) && tx.ChainId().Cmp(new(big.Int).SetUint64(chainID)) == 0 && //nolint:gosec // G115: as above
+		tx.GasFeeCap().Cmp(big.NewInt(at.MaxFeePerGas)) == 0 && tx.GasTipCap().Cmp(big.NewInt(at.MaxPriorityFeePerGas)) == 0
 }
 
 func signerReason(err error) signerv1.SignerReason {
@@ -331,7 +339,7 @@ func (a *Activities) Refuse(ctx context.Context, intentKey string) (string, erro
 			return err
 		}
 		if err := q.InsertCancel(ctx, db.InsertCancelParams{
-			IntentKey: cancelKey, Address: a.Treasury.Hex(), Nonce: t.Nonce, GasLimit: cancelGas, Now: now,
+			IntentKey: cancelKey, Address: t.FromAddress, Nonce: t.Nonce, GasLimit: cancelGas, Now: now,
 		}); err != nil {
 			return err
 		}

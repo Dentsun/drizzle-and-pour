@@ -84,6 +84,10 @@ func refused() error {
 	return temporal.NewNonRetryableApplicationError("signer refused", transfer.ErrTypeRefused, nil)
 }
 
+func mismatch() error {
+	return temporal.NewNonRetryableApplicationError("signer key reused", transfer.ErrTypeMismatch, nil)
+}
+
 func stuck() transfer.Outcome { return transfer.Outcome{Verdict: transfer.Stuck} }
 
 func TestTransferWorkflow_SignSubmitAwaitConfirm_InOrder(t *testing.T) {
@@ -125,6 +129,36 @@ func TestTransferWorkflow_Refused_RecordsRefusalThenRunsCancel(t *testing.T) {
 	}
 	c := "cancel:" + key
 	expectCalls(t, s, "Sign "+key+"#1", "Refuse "+key, "Sign "+c+"#1", "Submit "+c+"#1", "Await "+c, "Confirm "+c)
+}
+
+func TestTransferWorkflow_MismatchOnFirstAttempt_RefusesThenRunsCancel(t *testing.T) {
+	s := &standIns{sign: func(k string, _ int) error {
+		if k == key {
+			return mismatch()
+		}
+		return nil
+	}}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	c := "cancel:" + key
+	expectCalls(t, s, "Sign "+key+"#1", "Refuse "+key, "Sign "+c+"#1", "Submit "+c+"#1", "Await "+c, "Confirm "+c)
+}
+
+func TestTransferWorkflow_MismatchAfterFirstAttempt_FailsWithoutCancel(t *testing.T) {
+	s := &standIns{
+		sign: func(_ string, attempt int) error {
+			if attempt == 2 {
+				return mismatch()
+			}
+			return nil
+		},
+		awaits: map[string][]transfer.Outcome{key: {stuck()}},
+	}
+	if err := run(t, s); err == nil {
+		t.Fatal("workflow succeeded, want it to fail: attempt 1 may still be mined on the nonce")
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key, "Sign "+key+"#2")
 }
 
 func TestTransferWorkflow_RefusedAfterFirstAttempt_FailsWithoutCancel(t *testing.T) {

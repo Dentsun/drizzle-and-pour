@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -11,6 +12,7 @@ import (
 
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/service"
 )
@@ -90,6 +92,7 @@ func TestEnsureLiquidity_BadInput_InvalidArgument(t *testing.T) {
 		{IntentKey: "settlement:2026-12-05", NetMinor: 1},
 		{IntentKey: "liq:2026-12-32", NetMinor: 1},
 		{IntentKey: "", NetMinor: 1},
+		{IntentKey: "liq:2026-12-05", NetMinor: math.MaxInt64 - 4999}, // + the 5000 buffer wraps negative
 	} {
 		if _, err := s.EnsureLiquidity(context.Background(), req); status.Code(err) != codes.InvalidArgument {
 			t.Errorf("%+v: %v, want InvalidArgument", req, err)
@@ -113,6 +116,8 @@ func TestSendSettlement_BadInput_InvalidArgument(t *testing.T) {
 		{IntentKey: "settlement:2026-12-05", ToAddress: "bob", AmountMinor: 1},
 		{IntentKey: "settlement:2026-12-05", ToAddress: to, AmountMinor: 0},
 		{IntentKey: "settlement:2026-12-05", ToAddress: to, AmountMinor: -5},
+		{IntentKey: "settlement:2026-12-05", ToAddress: to, AmountMinor: 1_844_674_407_370_956}, // ×10_000 wraps to +8384
+		{IntentKey: "settlement:2026-12-05", ToAddress: to, AmountMinor: math.MaxInt64/usdc.BaseUnitsPerCent + 1},
 	} {
 		if _, err := s.SendSettlement(context.Background(), req); status.Code(err) != codes.InvalidArgument {
 			t.Errorf("%+v: %v, want InvalidArgument", req, err)

@@ -299,18 +299,59 @@ func TestTransfer_SignRetryAfterLostReply_SameRequestNoRefusal(t *testing.T) {
 	}
 }
 
-func TestTransfer_SignKeyReused_FailsWithoutRefusal(t *testing.T) {
+func requireMismatch(t *testing.T, err error) {
+	t.Helper()
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeMismatch || !appErr.NonRetryable() {
+		t.Fatalf("Sign: %v, want a non-retryable %s error", err, transfer.ErrTypeMismatch)
+	}
+}
+
+func TestTransfer_SignKeyReused_MismatchThenCancelBurnsNonce(t *testing.T) {
 	e := treasurytest.Start(t)
-	e.Settle(t, key, recipient(t), 300)
+	planned := e.Settle(t, key, recipient(t), 300)
 	if _, err := e.Signer.SignTransaction(context.Background(), &signerv1.SignTransactionRequest{
 		IdempotencyKey: key + ":1", KeyLabel: transfer.KeyLabel, ChainId: 1, To: e.Treasury.Hex(), GasLimit: 21_000,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.Acts.Sign(context.Background(), key, 1)
-	var appErr *temporal.ApplicationError
-	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeMismatch || !appErr.NonRetryable() {
-		t.Fatalf("Sign on a reused signer key: %v, want a non-retryable %s error, never a refusal", err, transfer.ErrTypeMismatch)
+	requireMismatch(t, err)
+
+	// The workflow refuses a mismatched first attempt, so its nonce is used by the cancel and no gap is left.
+	cancelKey, err := e.Acts.Refuse(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.SignAndSubmit(t, cancelKey, 1)
+	e.Anvil.Mine(10)
+	e.AwaitConfirm(t, cancelKey)
+	if c := e.Transfer(t, cancelKey); c.Nonce != planned.Nonce || c.FromAddress != planned.FromAddress {
+		t.Fatalf("cancel row %+v, want nonce %d from %s", c, planned.Nonce, planned.FromAddress)
+	}
+	if got := e.ChainNonce(t); got != uint64(planned.Nonce)+1 { //nolint:gosec // G115: nonces are non-negative
+		t.Fatalf("treasury nonce %d, want %d", got, planned.Nonce+1)
+	}
+}
+
+// otherFees signs with a higher fee cap than asked for.
+type otherFees struct{ *treasurytest.FakeSigner }
+
+func (o otherFees) SignTransaction(ctx context.Context, in *signerv1.SignTransactionRequest, opts ...grpc.CallOption) (*signerv1.SignTransactionResponse, error) {
+	in = proto.Clone(in).(*signerv1.SignTransactionRequest)
+	in.MaxFeePerGas++
+	return o.FakeSigner.SignTransaction(ctx, in, opts...)
+}
+
+func TestTransfer_SignerReturnsOtherFees_Mismatch(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	acts := *e.Acts
+	acts.Signer = otherFees{e.Signer}
+	_, err := acts.Sign(context.Background(), key, 1)
+	requireMismatch(t, err)
+	if at := e.Attempts(t, key); len(at) != 0 {
+		t.Fatalf("signed attempts %+v, want none stored", at)
 	}
 }
 

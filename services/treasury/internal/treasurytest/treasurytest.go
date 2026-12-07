@@ -78,7 +78,7 @@ func Start(t *testing.T) *Env {
 		Clock: clock.NewFake(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)), Treasury: treasury,
 	}
 	e.Acts = &transfer.Activities{
-		Pool: e.Pool, Chain: e.Chain, Signer: s, Clock: e.Clock, ChainID: anviltest.ChainID, Treasury: treasury,
+		Pool: e.Pool, Chain: e.Chain, Signer: s, Clock: e.Clock, ChainID: anviltest.ChainID,
 		Confirmations: 10, StuckAfter: 2 * time.Minute,
 	}
 	return e

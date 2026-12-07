@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -73,6 +74,9 @@ func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettle
 	if req.GetAmountMinor() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "amount_minor must be positive")
 	}
+	if req.GetAmountMinor() > math.MaxInt64/usdc.BaseUnitsPerCent {
+		return nil, status.Error(codes.InvalidArgument, "amount_minor is out of range")
+	}
 	in, err := transfer.Settlement(key, s.o.Treasury, s.o.Token, common.HexToAddress(req.GetToAddress()),
 		usdc.BaseFromCents(req.GetAmountMinor()), s.o.Clock.Now())
 	if err != nil {
@@ -119,8 +123,8 @@ func (s *Service) EnsureLiquidity(ctx context.Context, req *treasuryv1.EnsureLiq
 	if _, err := time.Parse("2006-01-02", date); !ok || err != nil {
 		return nil, status.Error(codes.InvalidArgument, `intent_key must be "liq:<YYYY-MM-DD>"`)
 	}
-	if req.GetNetMinor() < 0 {
-		return nil, status.Error(codes.InvalidArgument, "net_minor must not be negative")
+	if req.GetNetMinor() < 0 || req.GetNetMinor() > math.MaxInt64-s.o.BufferMinor {
+		return nil, status.Error(codes.InvalidArgument, "net_minor must not be negative or out of range")
 	}
 	head, err := s.chain.Head(ctx)
 	if err != nil {

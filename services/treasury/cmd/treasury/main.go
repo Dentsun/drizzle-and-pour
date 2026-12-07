@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -82,7 +83,8 @@ func run(ctx context.Context) error {
 	signer := signerv1.NewSignerServiceClient(signerConn)
 	eth, err := ethclient.DialContext(ctx, cfg.ChainRPCURL)
 	if err != nil {
-		return fmt.Errorf("chain rpc: %w", err) // the URL may carry a provider key, so it is not in the message
+		// Not wrapped: a malformed URL's error repeats the URL, which may carry a provider key.
+		return errors.New("chain rpc: cannot dial DRIZZLE_CHAIN_RPC_URL")
 	}
 	defer eth.Close()
 
@@ -99,7 +101,7 @@ func run(ctx context.Context) error {
 	w := worker.New(tc, transfer.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(transfer.Transfer)
 	w.RegisterActivity(&transfer.Activities{
-		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID, Treasury: treasury,
+		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID,
 		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter,
 	})
 	if err := w.Start(); err != nil {

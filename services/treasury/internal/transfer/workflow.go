@@ -27,7 +27,7 @@ const (
 	// ErrTypeReverted is the workflow's own error after a mined transfer reverted.
 	ErrTypeReverted = "reverted"
 	// ErrTypeMismatch is a signer answer that does not fit the request: another transaction than asked for, or the
-	// signer's KEY_REUSED. It fails the run without a cancel.
+	// signer's KEY_REUSED. The workflow treats it like a refusal.
 	ErrTypeMismatch = "mismatch"
 )
 
@@ -36,8 +36,10 @@ const cancelPrefix = "cancel:"
 // Transfer takes one stored intent to its final state. The workflow ID is the intent key, started with
 // WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, so an intent runs once. A stuck attempt is signed again on the same nonce
 // with higher fees. A signer refusal of the first attempt cancels the intent and runs the zero-value self-transfer
-// that uses its nonce, under the key "cancel:<intent_key>". A refusal of a later attempt, or of a cancel, fails the
-// run without a cancel: an earlier attempt may still be mined on that nonce.
+// that uses its nonce, under the key "cancel:<intent_key>"; a mismatched signer answer to the first attempt does too,
+// since nothing of that attempt was stored or sent and leaving the nonce unused would block every later transfer. A
+// refusal or mismatch of a later attempt, or of a cancel, fails the run without a cancel: an earlier attempt may still
+// be mined on that nonce.
 func Transfer(ctx workflow.Context, intentKey string) error {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -52,7 +54,7 @@ func Transfer(ctx workflow.Context, intentKey string) error {
 	key, attempt := intentKey, 1
 	for {
 		err := workflow.ExecuteActivity(ctx, a.Sign, key, attempt).Get(ctx, nil)
-		if isType(err, ErrTypeRefused) && attempt == 1 && !strings.HasPrefix(key, cancelPrefix) {
+		if (isType(err, ErrTypeRefused) || isType(err, ErrTypeMismatch)) && attempt == 1 && !strings.HasPrefix(key, cancelPrefix) {
 			if err := workflow.ExecuteActivity(ctx, a.Refuse, key).Get(ctx, &key); err != nil {
 				return err
 			}
