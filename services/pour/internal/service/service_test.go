@@ -77,3 +77,20 @@ func TestResolveUnverified_KeyNotFromNote_InvalidArgument(t *testing.T) {
 		}
 	}
 }
+
+// The range is checked before the database is touched.
+func TestListBatches_BadRange_InvalidArgument(t *testing.T) {
+	s := service.New(nil, nil, "unused", clock.System(), nil)
+	for _, tc := range []struct{ from, to string }{
+		{"", "2026-12-05"},
+		{"2026-12-05", ""},
+		{"2026-12-05", "2026-02-30"},
+		{"2026-12-06", "2026-12-05"},
+		{"2025-12-04", "2026-12-06"},
+	} {
+		_, err := s.ListBatches(t.Context(), &pourv1.ListBatchesRequest{From: tc.from, To: tc.to})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("ListBatches(%q, %q): %v, want InvalidArgument", tc.from, tc.to, err)
+		}
+	}
+}

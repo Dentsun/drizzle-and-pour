@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
@@ -27,7 +28,11 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/db"
 )
 
-const dateLayout = "2006-01-02"
+const (
+	dateLayout = "2006-01-02"
+	// maxListDays bounds one ListBatches call to a year of days.
+	maxListDays = 366
+)
 
 // Service is the PourService server.
 type Service struct {
@@ -264,6 +269,30 @@ func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClear
 	return &pourv1.ListClearingRecordsResponse{Records: out}, nil
 }
 
+// ListBatches returns the batches whose business date is in [from, to], newest first. It only reads.
+func (s *Service) ListBatches(ctx context.Context, req *pourv1.ListBatchesRequest) (*pourv1.ListBatchesResponse, error) {
+	from, err := parseDate(req.GetFrom())
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseDate(req.GetTo())
+	if err != nil {
+		return nil, err
+	}
+	if to.Before(from) || to.Sub(from) > maxListDays*24*time.Hour {
+		return nil, status.Errorf(codes.InvalidArgument, "from must not be after to, and the range must be at most %d days", maxListDays)
+	}
+	rows, err := db.New(s.pool).ListBatches(ctx, db.ListBatchesParams{FromDate: from, ToDate: to})
+	if err != nil {
+		return nil, internal("list batches", err)
+	}
+	out := make([]*pourv1.Batch, len(rows))
+	for i, b := range rows {
+		out[i] = batchOf(b)
+	}
+	return &pourv1.ListBatchesResponse{Batches: out}, nil
+}
+
 func parseDate(s string) (time.Time, error) {
 	d, err := time.Parse(dateLayout, s)
 	if err != nil {
@@ -276,7 +305,7 @@ func batchOf(b db.SettlementBatch) *pourv1.Batch {
 	out := &pourv1.Batch{
 		BusinessDate: b.BusinessDate.Format(dateLayout), Status: b.Status, RecordCount: b.RecordCount, NetMinor: b.NetMinor,
 		AdviceNetMinor: b.AdviceNetMinor, BlockReason: deref(b.BlockReason), TransferIntentKey: deref(b.TransferIntentKey),
-		TxHash: deref(b.TxHash),
+		TxHash: deref(b.TxHash), UpdatedAt: timestamppb.New(b.UpdatedAt),
 	}
 	if b.FileID != nil {
 		out.FileId = b.FileID.String()

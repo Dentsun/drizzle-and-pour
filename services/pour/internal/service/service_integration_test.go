@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -478,5 +479,48 @@ func TestResumeDay_StillUnverified_BlocksAgain(t *testing.T) {
 	}
 	if b := e.batch(t); b.GetStatus() != "settled" {
 		t.Fatalf("batch %v, want settled", b)
+	}
+}
+
+func TestListBatches_ReturnsTheRangeNewestFirstWithUpdatedAt(t *testing.T) {
+	db := pourtest.New(t)
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System(), nil)
+	for _, d := range []string{"2026-12-01", "2026-12-03", "2026-12-04", "2026-12-06"} {
+		insertBatch(t, db, d, "blocked", "liquidity_shortfall")
+	}
+	res, err := svc.ListBatches(t.Context(), &pourv1.ListBatchesRequest{From: "2026-12-02", To: "2026-12-05"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, b := range res.GetBatches() {
+		got = append(got, b.GetBusinessDate())
+		if b.GetUpdatedAt().AsTime().IsZero() || b.GetBlockReason() != "liquidity_shortfall" {
+			t.Errorf("batch %s: updated_at %v, block_reason %q; want both filled", b.GetBusinessDate(), b.GetUpdatedAt(), b.GetBlockReason())
+		}
+	}
+	if want := []string{"2026-12-04", "2026-12-03"}; !slices.Equal(got, want) {
+		t.Fatalf("ListBatches(2026-12-02, 2026-12-05) = %v, want %v", got, want)
+	}
+}
+
+// A batch's updated_at moves when the row changes, so an ops click made from an older page gets another key.
+func TestGetBatch_UpdatedAtFollowsTheRow(t *testing.T) {
+	db := pourtest.New(t)
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System(), nil)
+	insertBatch(t, db, "2026-12-05", "blocked", "liquidity_shortfall")
+	get := func() time.Time {
+		res, err := svc.GetBatch(t.Context(), &pourv1.GetBatchRequest{BusinessDate: "2026-12-05"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.GetBatch().GetUpdatedAt().AsTime()
+	}
+	before := get()
+	if _, err := db.Owner.Exec(t.Context(), `update settlement_batches set updated_at = updated_at + interval '1 microsecond' where business_date = '2026-12-05'`); err != nil {
+		t.Fatal(err)
+	}
+	if after := get(); !after.Equal(before.Add(time.Microsecond)) {
+		t.Fatalf("updated_at %v after the row changed, want %v", after, before.Add(time.Microsecond))
 	}
 }
