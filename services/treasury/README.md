@@ -73,6 +73,8 @@ Every deposit is keyed by its log, `<tx_hash>:<log_index>`, so a rescan, a dupli
 
 A malformed value stops the service at startup.
 
+In the services stack (`compose.services.yml`) treasury is a container on `127.0.0.1:9131` that reaches the signer as `signer:9141`, Temporal, the ledger and, by default, the Compose Anvil at `http://anvil:8545`. Every variable above passes through as `${VAR:-}`, an empty one meaning the default, so a testnet environment reaches the container; `DRIZZLE_CHAIN_RPC_URL` is the one with a Compose default. It does not depend on the chain stack (a testnet run needs no Anvil), so `make` brings `chain` up first: boot checks the token's EIP-712 domain, creates the `treasury` key at the signer, and exits when either fails, and the container is not restarted. The end-to-end harness runs it as a host process instead in `make test-e2e`, with `DRIZZLE_CHAIN_RPC_URL` set to the local Anvil whatever the environment holds. The scenarios are in `test/e2e/treasury_test.go`.
+
 ## Failure modes
 
 - Crash after submit: on restart it reads the stored hash and the on-chain nonce; intent before effect means one transfer (INV-7).

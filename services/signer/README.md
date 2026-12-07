@@ -48,6 +48,7 @@ Each mutating call takes an advisory lock (on the label, or on the idempotency k
 ## Running and testing
 
 - Image: `make signer-image` (`deploy/docker/signer.Dockerfile`: Debian slim, SoftHSM2, a cgo build for the build machine's architecture). Keep `/var/lib/softhsm/tokens` on a volume: the token holds the keys. A binary built without the `softhsm` tag compiles but refuses to start.
+- In the stack: `compose.services.yml` runs it as `signer` on `127.0.0.1:9141`, with the token on the named volume `signer-tokens` (removed by `make down` when `services` is among the `STACKS`, together with Postgres, which holds the `keys` rows) and the placeholder PINs `signer-dev-pin` and `signer-dev-so-pin` unless `DRIZZLE_HSM_PIN` and `DRIZZLE_HSM_SO_PIN` are set. It is the one service that is a container in both end-to-end modes: `make host-stack` starts it beside Anvil for the host-process run, and treasury's boot waits for it to be healthy.
 - Unit tests (`make test`): `internal/policy` (every shape and refusal), `internal/keys`, `internal/config`.
 - Integration tests on the host (Postgres by testcontainers, in-memory keys from `internal/signertest`): `go test -tags integration -run <Name> ./services/signer/internal/service`.
 - HSM tests: `make test-int-signer` runs `internal/hsm` in the `hsmtest` container against the Compose Anvil and its token: a transfer, a sweep's authorization and its submission, and a nonce cancel, each signed by SoftHSM2 and mined.
