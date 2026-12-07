@@ -170,7 +170,7 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	if err != nil {
 		return Outcome{}, err
 	}
-	confirmedNonce, err := a.Chain.NonceAt(ctx, common.HexToAddress(t.FromAddress), confirmedHeight(head, a.Confirmations))
+	confirmedNonce, err := a.Chain.NonceAt(ctx, common.HexToAddress(t.FromAddress), ConfirmedHeight(head, a.Confirmations))
 	if err != nil {
 		return Outcome{}, err
 	}

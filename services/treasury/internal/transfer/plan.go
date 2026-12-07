@@ -24,6 +24,9 @@ const (
 // ErrIntentMismatch is a known intent key asked for with another kind, recipient or amount.
 var ErrIntentMismatch = errors.New("transfer: the intent key was used for another transfer")
 
+// ErrChain wraps a failed chain read, so a caller can answer Unavailable.
+var ErrChain = errors.New("transfer: chain unavailable")
+
 // Intent is one transfer to store: what it moves (From, To, AmountBase) and the call that does it (CallTo, CallData,
 // GasLimit), fixed now so every attempt signs the same call. Addresses are compared and stored checksummed.
 type Intent struct {
@@ -55,7 +58,7 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, c chain.Adapter, in Intent) (
 	from := in.From.Hex()
 	pending, err := c.PendingNonce(ctx, in.From)
 	if err != nil {
-		return db.Transfer{}, fmt.Errorf("transfer: pending nonce: %w", err)
+		return db.Transfer{}, fmt.Errorf("%w: pending nonce: %w", ErrChain, err)
 	}
 	var row db.Transfer
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

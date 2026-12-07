@@ -2,6 +2,8 @@ package chain
 
 import (
 	"errors"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +16,16 @@ func TestIsSubmitted_AlreadyKnownAndNonceTooLow(t *testing.T) {
 		if !isSubmitted(errors.New(text)) {
 			t.Errorf("%q is not counted as submitted", text)
 		}
+	}
+}
+
+func TestRedact_DropsTheRPCURL(t *testing.T) {
+	err := redact(&url.Error{Op: "Post", URL: "https://rpc.example/v2/secret-key", Err: errors.New("dial tcp: refused")})
+	if strings.Contains(err.Error(), "secret-key") || !strings.Contains(err.Error(), "dial tcp: refused") {
+		t.Fatalf("redacted error %q, want the cause without the URL", err)
+	}
+	if redact(nil) != nil {
+		t.Fatal("redact(nil) is not nil")
 	}
 }
 

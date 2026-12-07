@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
 	"strings"
 
 	"github.com/ethereum/go-ethereum"
@@ -50,26 +51,28 @@ func height(block uint64) *big.Int { return new(big.Int).SetUint64(block) }
 
 // PendingNonce implements Adapter.
 func (e *EVM) PendingNonce(ctx context.Context, addr common.Address) (uint64, error) {
-	return e.c.PendingNonceAt(ctx, addr)
+	n, err := e.c.PendingNonceAt(ctx, addr)
+	return n, redact(err)
 }
 
 // NonceAt implements Adapter.
 func (e *EVM) NonceAt(ctx context.Context, addr common.Address, block uint64) (uint64, error) {
-	return e.c.NonceAt(ctx, addr, height(block))
+	n, err := e.c.NonceAt(ctx, addr, height(block))
+	return n, redact(err)
 }
 
 // SuggestFees implements Adapter.
 func (e *EVM) SuggestFees(ctx context.Context) (maxFee, tip int64, err error) {
 	head, err := e.c.HeaderByNumber(ctx, nil)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, redact(err)
 	}
 	if head.BaseFee == nil {
 		return 0, 0, errors.New("chain: the newest block has no base fee (not EIP-1559)")
 	}
 	tipWei, err := e.c.SuggestGasTipCap(ctx)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, redact(err)
 	}
 	fee := new(big.Int).Add(new(big.Int).Mul(head.BaseFee, big.NewInt(2)), tipWei)
 	if !fee.IsInt64() {
@@ -85,7 +88,7 @@ func (e *EVM) Send(ctx context.Context, raw []byte) error {
 		return fmt.Errorf("chain: decode raw transaction: %w", err)
 	}
 	if err := e.c.SendTransaction(ctx, tx); err != nil && !isSubmitted(err) {
-		return err
+		return redact(err)
 	}
 	return nil
 }
@@ -100,6 +103,16 @@ func isSubmitted(err error) bool {
 	return strings.Contains(text, "already known") || strings.Contains(text, "nonce too low")
 }
 
+// redact drops the RPC URL from a transport error: a provider URL can carry its API key, and these errors reach logs
+// and Temporal's history.
+func redact(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return fmt.Errorf("chain rpc %s: %w", u.Op, u.Err)
+	}
+	return err
+}
+
 // Receipt implements Adapter.
 func (e *EVM) Receipt(ctx context.Context, hash common.Hash) (*types.Receipt, error) {
 	r, err := e.c.TransactionReceipt(ctx, hash)
@@ -107,14 +120,14 @@ func (e *EVM) Receipt(ctx context.Context, hash common.Hash) (*types.Receipt, er
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, redact(err)
 	}
 	h, err := e.c.HeaderByNumber(ctx, r.BlockNumber)
 	if errors.Is(err, ethereum.NotFound) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, redact(err)
 	}
 	if h.Hash() != r.BlockHash { // a reorg replaced the block; the node may still serve the stale receipt
 		return nil, nil
@@ -123,13 +136,16 @@ func (e *EVM) Receipt(ctx context.Context, hash common.Hash) (*types.Receipt, er
 }
 
 // Head implements Adapter.
-func (e *EVM) Head(ctx context.Context) (uint64, error) { return e.c.BlockNumber(ctx) }
+func (e *EVM) Head(ctx context.Context) (uint64, error) {
+	n, err := e.c.BlockNumber(ctx)
+	return n, redact(err)
+}
 
 // TokenBalance implements Adapter.
 func (e *EVM) TokenBalance(ctx context.Context, owner common.Address, block uint64) (int64, error) {
 	out, err := e.c.CallContract(ctx, ethereum.CallMsg{To: &e.token, Data: usdc.PackBalanceOf(owner)}, height(block))
 	if err != nil {
-		return 0, err
+		return 0, redact(err)
 	}
 	return usdc.UnpackBalance(out)
 }

@@ -46,8 +46,8 @@ func confirmations(block, head uint64) int {
 	return int(head - block + 1)
 }
 
-// confirmedHeight is the newest block with need confirmations, floor 0.
-func confirmedHeight(head uint64, need int) uint64 {
+// ConfirmedHeight is the newest block with need confirmations at head, floor 0.
+func ConfirmedHeight(head uint64, need int) uint64 {
 	if head < uint64(need-1) {
 		return 0
 	}
