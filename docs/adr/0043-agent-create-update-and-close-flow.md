@@ -4,6 +4,8 @@ status: accepted
 
 # Agent create, update and close
 
+The names in this ADR are superseded by ADR 0077; the reasoning stands.
+
 Decided for M2 task 2.4. The agent path is real from M2 (ADR 0032): `accounts-api` creates an agent with its ledger sub-account, spender record and card, changes its rules, freezes it and closes it. Allocation, return, card replacement, listing agents and agent transactions, and client tokens come in a later task. Until then the routes take a customer token. This ADR moves the closing job, which ADR 0032 listed as following right after M2, into M2: without it `DELETE` would leave the agent `closing` for ever with its funds stranded on the sub-account.
 
 **Create (`POST /v1/accounts/{id}/agents`)** is keyed by the account and `external_ref`, not by an `Idempotency-Key` header (a header is accepted and ignored). Step 1 inserts the `agents` row as `pending` and commits, with a fingerprint of the normalized request: the same `external_ref` with a different body is 409 `idempotency_conflict`. Steps 2 to 5 then run in one transaction under a row lock on the agent: the ledger's `CreateAccount` for `customer:<account>:agent:<agent>` (keyed by the code), the card, the opening allocation (`PostTransaction` of type `agent_allocate` with key `alloc:<agent>:open`), and the activation with `agent.created` in the outbox. A concurrent request waits on the lock and then sees the finished agent. If the transaction fails (the ledger is down, the commit fails), the pending row stays, nothing else does, and the next request for the same `external_ref` finishes the agent from the start of step 2. Every step is repeatable: the ledger calls are keyed by code and key, and the card and event only exist once the transaction commits.

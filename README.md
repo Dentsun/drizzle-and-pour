@@ -2,7 +2,7 @@
 
 A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
-> Status: the ledger, authorization (M1, M2) and clearing (M3) are built and run end to end; treasury, settlement and reconciliation (M4 onward) are not. Testnet only, no real cards or money.
+> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) are built and run end to end on a local chain (Anvil with a mock USDC). The bank leg and the ramp (M6) are not. Testnet only, no real cards or money.
 
 ## Two paths: Drizzle and Pour
 
@@ -26,7 +26,7 @@ flowchart TB
   subgraph world["OUTSIDE WORLD, simulated"]
     net["network-sim<br/>card network"]:::sim
     bank["bank-sim"]:::sim
-    chain[("Base Sepolia<br/>USDC")]:::sim
+    chain[("Anvil, or Base Sepolia<br/>USDC")]:::sim
   end
 
   subgraph drizzle["DRIZZLE"]
@@ -50,17 +50,20 @@ flowchart TB
   net -->|"ISO 8583"| ca
   bank -->|ACH| api
   shop -->|"acquirer API, REST"| net
-  allow -->|"agent API, client token"| api
+  net -->|"watches its settlement wallet"| chain
+  allow -->|"sub-account API, client token"| api
   ca --> pol
   ca -->|holds| led
   api --> led
 
   pr -->|"clearing file"| net
   pr -->|"capture, post"| led
-  pr --> tre
-  pr --> rec
+  pr -->|"liquidity, settlement transfer"| tre
+  pr -->|"run recon"| rec
+  rec -->|"on-chain balances"| tre
   tre --> sig
   tre -->|USDC| chain
+  tre -->|"deposits, sweeps"| led
   tre -->|ramp| bank
 
   apps --> api
@@ -117,15 +120,20 @@ sequenceDiagram
   PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund
   PR->>L: ExpireHolds (as of the end of the business date)
   PR->>PR: compute the day's net (purchases - refunds - interchange)
-  O->>PR: GetBatch until the batch is computed
-  Note over PR,L: the steps above run today (M3), the steps below arrive in M5
-  PR->>N: fetch settlement advice and compare net
-  PR->>T: EnsureLiquidity (ramp from bank if short)
-  PR->>T: SendSettlement (intent key settlement:date)
-  T->>S: sign EIP-1559 transfer
+  PR->>N: fetch the settlement advice, compare its net
+  Note over PR: net zero: settled, nothing paid. Negative: receivable. Either way straight to recon
+  PR->>T: EnsureLiquidity (liq:date): net plus buffer on chain?
+  Note over PR,T: short: blocked (liquidity_shortfall) until an operator tops treasury up; the ramp from the bank comes in M6
+  PR->>T: SendSettlement (settlement:date), batch settling
+  T->>S: sign the USDC transfer
   T->>CH: submit, wait 10 confirmations
-  PR->>L: post settlement
-  PR->>R: Run three-way match
+  PR->>T: GetTransfer until confirmed
+  PR->>L: post settlement (stl:date), batch settled
+  O->>PR: GetBatch until settled, receivable or blocked
+  CH-->>N: payment seen at 10 confirmations
+  PR->>N: GET /v1/settlements/date until settled (bounded wait)
+  PR->>R: Run (recon:date): records, transfer, advice, assets
+  Note over O,R: an unknown card, an advice mismatch or a failed transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks
 ```
 
 ## Repository layout
@@ -167,7 +175,7 @@ Go monorepo, PostgreSQL, gRPC, Kafka with a transactional outbox, Temporal workf
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, agents and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, sub-accounts and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
 
 ## Roadmap
 

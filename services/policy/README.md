@@ -10,13 +10,13 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 - **Serves:** gRPC `drizzle.policy.v1.PolicyService` on `DRIZZLE_POLICY_ADDR` (default `127.0.0.1:9111`): `Authorize(pan_hmac, amount, mcc, expiry, lifecycle_id, stan, merchant_id)`, `Release(lifecycle_id, stan)`, `GetDecision(decision_id)` and `ResolveCard(pan_hmac)` (card HMAC to accounts, used by `pour` for force posts). A decline is a normal reply with `approved = false`; a refused call is a gRPC status with a `PolicyError` reason (`InvalidArgument` for a bad request, `NotFound` for an unknown decision or card, `Aborted` when the database rolled back a deadlock and the same request may be sent again).
 - **Calls:** Nothing.
-- **Events:** Consumes `card.created`, `card.updated`, `agent.created` and `agent.updated` (to build the `spenders` read model) and `hold.released` (to free a reservation), as consumer group `policy`. It skips `hold.placed` and `hold.changed` and does not read `account.*`: a card or agent event carries the account and ledger account it needs (ADR 0044).
+- **Events:** Consumes `card.created`, `card.updated`, `subaccount.created` and `subaccount.updated` (to build the `spenders` read model) and `hold.released` (to free a reservation), as consumer group `policy`. It skips `hold.placed` and `hold.changed` and does not read `account.*`: a card or sub-account event carries the account and ledger account it needs (ADR 0044).
 
 ## Data
 
 `spenders`, `limit_usage`, `reservations`, `decisions` (one per authorization message, with the result of every rule evaluated) and `inbox`, in the `policy` database as the `policy_app` role (insert and a few column updates, no deletes).
 
-- `spenders`: one row per card or agent (`kind`, `source_id`). The limits and lists come in the event; `policy` applies no defaults. A card event is applied in order (one partition per card); an agent event older than the stored `version` is ignored. A closed agent keeps its card hash so a late clearing still resolves.
+- `spenders`: one row per card or sub-account (`kind` is `card` or `subaccount`, `source_id`). The limits and lists come in the event; `policy` applies no defaults. A card event is applied in order (one partition per card); a sub-account event older than the stored `version` is ignored. A closed sub-account keeps its card hash so a late clearing still resolves.
 - `reservations`: one row per lifecycle ID and DE11, with `amount_minor` (reserved) and `open_minor` (still reserved) and `usage_date` (the UTC day it was counted in). A release lowers `open_minor` and that day's `limit_usage`; a commit lowers `open_minor` only.
 - `inbox`: `(consumer, event_id)`, written in the same transaction as the event's effect, so a redelivery changes nothing.
 

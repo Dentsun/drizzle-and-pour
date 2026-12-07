@@ -24,8 +24,8 @@ import (
 const Name = "policy"
 
 // Topics are the topics policy reads. It does not read drizzle.account.v1: a card event carries the account and the
-// ledger account it needs, and an agent event the same, so a spender never waits for another topic (ADR 0044).
-var Topics = []string{"drizzle.card.v1", "drizzle.agent.v1", "drizzle.hold.v1"}
+// ledger account it needs, and a sub-account event the same, so a spender never waits for another topic (ADR 0044).
+var Topics = []string{"drizzle.card.v1", "drizzle.subaccount.v1", "drizzle.hold.v1"}
 
 // Consumer applies events to the policy database.
 type Consumer struct {
@@ -58,12 +58,12 @@ func (c *Consumer) Handle(ctx context.Context, r kafka.Record) error {
 	case "card.updated":
 		m := &eventsv1.CardUpdated{}
 		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return upsertCard(ctx, q, m.GetCard()) }
-	case "agent.created":
-		m := &eventsv1.AgentCreated{}
-		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return upsertAgent(ctx, q, m.GetAgent()) }
-	case "agent.updated":
-		m := &eventsv1.AgentUpdated{}
-		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return upsertAgent(ctx, q, m.GetAgent()) }
+	case "subaccount.created":
+		m := &eventsv1.SubaccountCreated{}
+		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return upsertSubaccount(ctx, q, m.GetSubaccount()) }
+	case "subaccount.updated":
+		m := &eventsv1.SubaccountUpdated{}
+		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return upsertSubaccount(ctx, q, m.GetSubaccount()) }
 	case "hold.released":
 		m := &eventsv1.HoldReleased{}
 		msg, apply = m, func(ctx context.Context, q *db.Queries) error { return reservations.ApplyHoldReleased(ctx, q, m) }

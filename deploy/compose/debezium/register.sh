@@ -16,4 +16,6 @@ outbox-ledger outbox.json
 outbox-accounts outbox-accounts.json
 outbox-card-auth outbox-card-auth.json
 outbox-pour outbox-pour.json
+outbox-recon outbox-recon.json
+outbox-treasury outbox-treasury.json
 LIST

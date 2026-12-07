@@ -250,6 +250,8 @@ An agent's budget is a ledger account, so the ledger caps it. A customer's main 
 
 Both are funds-checked like an `adjustment` (the debited account's `posted - held` must cover the amount, in the same `UPDATE`) and refused with `INVALID_POSTING` when the entries name accounts of more than one customer; the owner is the part of the code before `:agent:`. The debit lowers one liability and the credit raises another, so INV-1 and INV-2 hold and INV-4 holds because of the funds check. Tests: `TestPosting_AgentAllocate_FundsChecked`, `TestPosting_AgentPostings_RefuseCrossCustomer`, `TestAgentAllocateReturn_Duplicate` and `_Concurrent`, and the property in the table above.
 
+`accounts-api` shows these types as `subaccount_allocate` and `subaccount_return` (ADR 0077); the stored names stay.
+
 ## Built so far (M1 steps 1.1 to 1.5, M2 task 2.1b)
 
 - Schema, the commit-time balance trigger, the `ledger_app` grants and the seeded chart of accounts (`db/migrations/00001_ledger.sql`).

@@ -3,7 +3,7 @@ info:
   title: Drizzle accounts-api
   version: 0.1.0
   description: >-
-    The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the agents scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
+    The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the sub-accounts scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
     email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
@@ -69,7 +69,7 @@ paths:
     get:
       operationId: getAccount
       summary: The account with its posted, held and available balance.
-      description: Open to a client token with the agents scope, so a gateway can show what is left to allocate.
+      description: Open to a client token with the sub-accounts scope, so a gateway can show what is left to allocate.
       parameters:
         - $ref: '#/components/parameters/AccountId'
       responses:
@@ -157,7 +157,7 @@ paths:
     get:
       operationId: getCard
       summary: A card with its last four digits, status and limits.
-      description: A card that belongs to an agent is not served here; read the agent instead.
+      description: A card that belongs to a sub-account is not served here; read the sub-account instead.
       parameters:
         - $ref: '#/components/parameters/CardId'
       responses:
@@ -180,7 +180,7 @@ paths:
       summary: Freeze, unfreeze, set limits or set blocked categories.
       description: >-
         Absent fields stay as they are, and blocked_mccs replaces the whole list. A patch that changes nothing writes no
-        event, so repeating it is safe. A card that belongs to an agent is not served here.
+        event, so repeating it is safe. A card that belongs to a sub-account is not served here.
       parameters:
         - $ref: '#/components/parameters/CardId'
       requestBody:
@@ -206,16 +206,16 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
-  /v1/accounts/{id}/agents:
+  /v1/accounts/{id}/sub-accounts:
     post:
-      operationId: createAgent
-      summary: Create an agent with its sub-account, spender record and card.
+      operationId: createSubaccount
+      summary: Create a sub-account with its ledger account, spender record and card.
       description: >-
-        Keyed by the account and external_ref, not by an Idempotency-Key header (a header is accepted and ignored). A
-        repeat of a finished agent returns its stored state with 200 and no card number; the same external_ref with a
+        Keyed by the account and reference, not by an Idempotency-Key header (a header is accepted and ignored). A
+        repeat of a finished sub-account returns its stored state with 200 and no card number; the same reference with a
         different body is 409 idempotency_conflict. A request that fails part way is finished by the next one. An
-        opening allocation the main balance cannot cover is not an error: the agent is created with a zero balance and
-        allocation.status says refused. Open to a client token with the agents scope; the agent then records the client in created_by_client_id.
+        opening allocation the main balance cannot cover is not an error: the sub-account is created with a zero balance and
+        allocation.status says refused. Open to a client token with the sub-accounts scope; the sub-account then records the client in created_by_client_id.
       parameters:
         - $ref: '#/components/parameters/AccountId'
       requestBody:
@@ -223,20 +223,20 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentRequest'
+              $ref: '#/components/schemas/SubaccountRequest'
       responses:
         '200':
-          description: The agent already existed; its stored state, with no card number.
+          description: The sub-account already existed; its stored state, with no card number.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentWithCard'
+                $ref: '#/components/schemas/SubaccountWithCard'
         '201':
           description: Created. The card number appears only here.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentWithCard'
+                $ref: '#/components/schemas/SubaccountWithCard'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -250,15 +250,15 @@ paths:
         '503':
           $ref: '#/components/responses/Error'
     get:
-      operationId: listAgents
-      summary: The account's agents with their balances, newest first, with cursor paging.
-      description: Open to a client token with the agents scope.
+      operationId: listSubaccounts
+      summary: The account's sub-accounts with their balances, newest first, with cursor paging.
+      description: Open to a client token with the sub-accounts scope.
       parameters:
         - $ref: '#/components/parameters/AccountId'
         - name: limit
           in: query
           required: false
-          description: Agents per page, 1 to 100, default 50.
+          description: Sub-accounts per page, 1 to 100, default 50.
           schema:
             type: integer
             minimum: 1
@@ -275,7 +275,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentList'
+                $ref: '#/components/schemas/SubaccountList'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -288,20 +288,20 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
-  /v1/agents/{id}:
+  /v1/sub-accounts/{id}:
     get:
-      operationId: getAgent
-      summary: One agent with its rules, status and balance.
-      description: Open to a client token with the agents scope.
+      operationId: getSubaccount
+      summary: One sub-account with its rules, status and balance.
+      description: Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
       responses:
         '200':
-          description: The agent.
+          description: The sub-account.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Agent'
+                $ref: '#/components/schemas/Subaccount'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -313,27 +313,27 @@ paths:
         '503':
           $ref: '#/components/responses/Error'
     patch:
-      operationId: updateAgent
-      summary: Change an agent's rules, or freeze or unfreeze it.
+      operationId: updateSubaccount
+      summary: Change a sub-account's rules, or freeze or unfreeze it.
       description: >-
         Absent fields stay as they are; lists replace the whole list. expires_at can be moved but not removed. A
-        change raises the version and publishes agent.updated; a patch that changes nothing does neither. A pending,
-        closing or closed agent is 409 invalid_state. Open to a client token with the agents scope.
+        change raises the version and publishes subaccount.updated; a patch that changes nothing does neither. A pending,
+        closing or closed sub-account is 409 invalid_state. Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentPatch'
+              $ref: '#/components/schemas/SubaccountPatch'
       responses:
         '200':
-          description: The agent after the change.
+          description: The sub-account after the change.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Agent'
+                $ref: '#/components/schemas/Subaccount'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -345,20 +345,20 @@ paths:
         '500':
           $ref: '#/components/responses/Error'
     delete:
-      operationId: closeAgent
-      summary: Start closing an agent.
+      operationId: closeSubaccount
+      summary: Start closing a sub-account.
       description: >-
-        Marks the agent closing, which declines like frozen, and publishes agent.updated. A job then waits for its
-        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. An agent that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first. Open to a client token with the agents scope.
+        Marks the sub-account closing, which declines like frozen, and publishes subaccount.updated. A job then waits for its
+        holds to end, returns what is left to the main balance and closes the card. Repeating the call changes nothing. A sub-account that is still pending (a create that failed part way) is 409 invalid_state: repeat the create request first. Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
       responses:
         '202':
-          description: The agent, closing (or already closed).
+          description: The sub-account, closing (or already closed).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Agent'
+                $ref: '#/components/schemas/Subaccount'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -369,14 +369,14 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
-  /v1/agents/{id}/transactions:
+  /v1/sub-accounts/{id}/transactions:
     get:
-      operationId: listAgentTransactions
-      summary: The agent's active holds and posted transactions, newest first, with cursor paging.
+      operationId: listSubaccountTransactions
+      summary: The sub-account's active holds and posted transactions, newest first, with cursor paging.
       description: >-
-        Like the account's list, for the agent's sub-account. Open to a client token with the agents scope.
+        Like the account's list, for the sub-account. Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
         - name: limit
           in: query
           required: false
@@ -409,31 +409,31 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
-  /v1/agents/{id}/allocations:
+  /v1/sub-accounts/{id}/allocations:
     post:
-      operationId: allocateToAgent
-      summary: Move money from the main balance to the agent's sub-account.
+      operationId: allocateToSubaccount
+      summary: Move money from the main balance to the sub-account.
       description: >-
-        Idempotency-Key is required and scoped to the caller (a customer, or one API client), the route and the agent; a
+        Idempotency-Key is required and scoped to the caller (a customer, or one API client), the route and the sub-account; a
         repeat returns the stored reply and moves nothing. Refused above the main balance's available funds
-        (422 insufficient_funds), and for a pending, closing or closed agent (409 invalid_state). A refusal is not
-        stored. Open to a client token with the agents scope.
+        (422 insufficient_funds), and for a pending, closing or closed sub-account (409 invalid_state). A refusal is not
+        stored. Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentMovementRequest'
+              $ref: '#/components/schemas/SubaccountMovementRequest'
       responses:
         '201':
           description: Moved, or the stored reply of the same request.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentMovement'
+                $ref: '#/components/schemas/SubaccountMovement'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -450,29 +450,29 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
-  /v1/agents/{id}/returns:
+  /v1/sub-accounts/{id}/returns:
     post:
-      operationId: returnFromAgent
-      summary: Move unspent money from the agent's sub-account back to the main balance.
+      operationId: returnFromSubaccount
+      summary: Move unspent money from the sub-account back to the main balance.
       description: >-
         Like an allocation the other way. Refused above the sub-account's available funds, so money that is held cannot
-        be returned (422 insufficient_funds). Open to a client token with the agents scope.
+        be returned (422 insufficient_funds). Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AgentMovementRequest'
+              $ref: '#/components/schemas/SubaccountMovementRequest'
       responses:
         '201':
           description: Moved, or the stored reply of the same request.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentMovement'
+                $ref: '#/components/schemas/SubaccountMovement'
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -489,17 +489,17 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
-  /v1/agents/{id}/card:
+  /v1/sub-accounts/{id}/card:
     post:
-      operationId: replaceAgentCard
-      summary: Replace the agent's card. The new number appears only in this reply.
+      operationId: replaceSubaccountCard
+      summary: Replace the sub-account's card. The new number appears only in this reply.
       description: >-
-        Closes the agent's open card and issues a new one in one transaction, then publishes agent.updated with the new
+        Closes the sub-account's open card and issues a new one in one transaction, then publishes subaccount.updated with the new
         card's hash and expiry. Idempotency-Key is required, scoped like an allocation; a repeat returns the same card
-        without the number. A pending, closing or closed agent is 409 invalid_state. The old number stops working once
-        policy has applied the event. Open to a client token with the agents scope.
+        without the number. A pending, closing or closed sub-account is 409 invalid_state. The old number stops working once
+        policy has applied the event. Open to a client token with the sub-accounts scope.
       parameters:
-        - $ref: '#/components/parameters/AgentId'
+        - $ref: '#/components/parameters/SubaccountId'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '201':
@@ -541,8 +541,8 @@ paths:
       summary: Create an API client. The secret appears only in this reply.
       description: >-
         Customer token only: a client token gets 403. Idempotency-Key is required and scoped to the customer; a repeat
-        returns the same client without the secret, because only a hash of it is kept. The one scope is agents: it
-        allows the agent API and reading the account, and nothing else.
+        returns the same client without the secret, because only a hash of it is kept. The one scope is sub-accounts: it
+        allows the sub-account API and reading the account, and nothing else.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -678,7 +678,7 @@ components:
       schema:
         type: string
         format: uuid
-    AgentId:
+    SubaccountId:
       name: id
       in: path
       required: true
@@ -773,6 +773,9 @@ components:
           format: uuid
         type:
           type: string
+          description: >-
+            The posting type, such as adjustment, capture or clearing. A move between the main balance and a
+            sub-account is subaccount_allocate or subaccount_return.
         business_date:
           type: string
           description: YYYY-MM-DD.
@@ -865,16 +868,16 @@ components:
           description: Four-digit merchant category codes, at most 100.
           items:
             type: string
-    AgentRequest:
+    SubaccountRequest:
       type: object
-      required: [name, external_ref]
+      required: [name, reference]
       properties:
         name:
           type: string
           description: 1 to 100 characters.
-        external_ref:
+        reference:
           type: string
-          description: The integrator's own ID for the agent. Printable ASCII, 1 to 255 bytes; unique within the account.
+          description: The integrator's own ID for the sub-account. Printable ASCII, 1 to 255 bytes; unique within the account.
         per_txn_limit_minor:
           type: integer
           format: int64
@@ -889,18 +892,18 @@ components:
             type: string
         allowed_merchants:
           type: array
-          description: Merchant IDs the agent may pay, at most 15 characters each. Empty means any merchant.
+          description: Merchant IDs the sub-account may pay, at most 15 characters each. Empty means any merchant.
           items:
             type: string
         expires_at:
           type: string
           format: date-time
-          description: Must be in the future. Absent means the agent does not expire.
+          description: Must be in the future. Absent means the sub-account does not expire.
         opening_allocation_minor:
           type: integer
           format: int64
-          description: Moved from the main balance to the agent. 0 to 999999999999, default 0.
-    AgentPatch:
+          description: Moved from the main balance to the sub-account. 0 to 999999999999, default 0.
+    SubaccountPatch:
       type: object
       properties:
         status:
@@ -946,9 +949,9 @@ components:
         available_minor:
           type: integer
           format: int64
-    Agent:
+    Subaccount:
       type: object
-      required: [id, account_id, name, external_ref, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, version, allocation]
+      required: [id, account_id, name, reference, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, version, allocation]
       properties:
         id:
           type: string
@@ -958,7 +961,7 @@ components:
           format: uuid
         name:
           type: string
-        external_ref:
+        reference:
           type: string
         status:
           type: string
@@ -989,16 +992,16 @@ components:
           allOf:
             - $ref: '#/components/schemas/Balance'
           description: The sub-account's balance. Present on GET only.
-    AgentWithCard:
+    SubaccountWithCard:
       type: object
-      required: [agent]
+      required: [subaccount]
       properties:
-        agent:
-          $ref: '#/components/schemas/Agent'
+        subaccount:
+          $ref: '#/components/schemas/Subaccount'
         card:
           allOf:
             - $ref: '#/components/schemas/Card'
-          description: The agent's card. The number is present only when this request issued it.
+          description: The sub-account's card. The number is present only when this request issued it.
     Me:
       type: object
       required: [customer_id, account_ids]
@@ -1020,6 +1023,9 @@ components:
           description: Present when the token is an API client's.
           items:
             type: string
+        email:
+          type: string
+          description: The customer's email. Present only when the token is the customer's own, never an API client's.
     ApiClientRequest:
       type: object
       required: [name, scopes]
@@ -1029,10 +1035,10 @@ components:
           description: 1 to 100 characters.
         scopes:
           type: array
-          description: At least one. The only scope is agents.
+          description: At least one. The only scope is sub-accounts.
           items:
             type: string
-            enum: [agents]
+            enum: [sub-accounts]
     ApiClient:
       type: object
       required: [id, name, scopes, status, created_at]
@@ -1090,18 +1096,18 @@ components:
         scope:
           type: string
           description: The client's scopes, separated by spaces.
-    AgentList:
+    SubaccountList:
       type: object
-      required: [agents]
+      required: [subaccounts]
       properties:
-        agents:
+        subaccounts:
           type: array
           items:
-            $ref: '#/components/schemas/Agent'
+            $ref: '#/components/schemas/Subaccount'
         next_cursor:
           type: string
           description: Absent on the last page.
-    AgentMovementRequest:
+    SubaccountMovementRequest:
       type: object
       required: [amount_minor]
       properties:
@@ -1109,15 +1115,15 @@ components:
           type: integer
           format: int64
           description: 1 to 999999999999.
-    AgentMovement:
+    SubaccountMovement:
       type: object
-      required: [transaction_id, agent_id, kind, amount_minor]
+      required: [transaction_id, subaccount_id, kind, amount_minor]
       properties:
         transaction_id:
           type: string
           format: uuid
           description: The ledger transaction that moved the money.
-        agent_id:
+        subaccount_id:
           type: string
           format: uuid
         kind:

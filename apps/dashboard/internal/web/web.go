@@ -1,4 +1,4 @@
-// Package web serves the dashboard's pages: sign up and log in, the account, its agents and its holds and postings. The
+// Package web serves the dashboard's pages: sign up and log in, the account, its sub-accounts and its holds and postings. The
 // pages are a thin client of accounts-api over REST and keep no state: the session is the API's JWT in an HTTP-only
 // cookie, and every poll asks the API again.
 //
@@ -16,7 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,9 +25,11 @@ import (
 )
 
 const (
-	cookieName  = "drizzle_session"
-	loginPath   = "/login"
-	accountPath = "/account"
+	cookieName       = "drizzle_session"
+	loginPath        = "/login"
+	accountPath      = "/account"
+	subaccountsPath  = "/sub-accounts"
+	transactionsPath = "/transactions"
 	// callBudget bounds one page's calls to accounts-api; a poll that outlives the next poll is of no use.
 	callBudget    = 5 * time.Second
 	serverTrouble = "Something went wrong on our side. Try again in a moment."
@@ -36,13 +38,17 @@ const (
 //go:embed static
 var static embed.FS
 
-// Deps are what the pages need. HTTP defaults to a client with a timeout.
+// Deps are what the pages need. HTTP defaults to a client with a timeout and Now to the wall clock.
 type Deps struct {
 	AccountsURL string
 	HTTP        *http.Client
+	Now         func() time.Time
 }
 
-type server struct{ api *client }
+type server struct {
+	api *client
+	now func() time.Time
+}
 
 // New returns the dashboard's routes. It fails when AccountsURL is not an http or https URL.
 func New(d Deps) (http.Handler, error) {
@@ -54,7 +60,11 @@ func New(d Deps) (http.Handler, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: callBudget}
 	}
-	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}}
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}, now: now}
 
 	mux := http.NewServeMux()
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST from
@@ -67,9 +77,13 @@ func New(d Deps) (http.Handler, error) {
 	page("GET "+loginPath, s.loginForm)
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
-	page("GET "+accountPath, s.live("Account", accountPath, s.accountView))
-	page("GET /agents", s.live("Agents", "/agents", s.agentsView))
-	page("GET /transactions", s.live("Transactions", "/transactions", s.transactionsView))
+	// A poll of the account page leaves the sub-account shelf alone, so its sideways scroll survives.
+	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity",
+		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
+	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
+		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
+	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
+		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
@@ -81,7 +95,7 @@ func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
@@ -113,10 +127,15 @@ func toLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// live serves one data page. The reply to a poll is the fragment alone; a browser navigation gets the whole page. An
-// expired session (accounts-api answers 401) goes to log-in; any other failure is a notice inside the fragment, so the
-// polling carries on and the page recovers when the API does.
-func (s *server) live(title, path string, view func(ctx context.Context, bearer string) (templ.Component, error)) http.HandlerFunc {
+// pageView builds one data page for the signed-in customer from the page's query.
+type pageView func(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error)
+
+// live serves one data page. The reply to a poll or a control (htmx) is the fragment alone; a browser navigation, or
+// htmx restoring a page from history, gets the whole page. An expired session (accounts-api answers 401) goes to log-in;
+// any other failure is a notice inside the fragment, so the polling carries on and the page recovers when the API does.
+// selfURL is the page's own URL with the query normalised, which the poll asks for again, worked out before any call so
+// a failed call keeps the page's choices. refresh is what a poll replaces (see liveBox).
+func (s *server) live(title, path, refresh string, selfURL func(url.Values) string, view pageView) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || c.Value == "" {
@@ -125,7 +144,12 @@ func (s *server) live(title, path string, view func(ctx context.Context, bearer 
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), callBudget)
 		defer cancel()
-		inner, err := view(ctx, c.Value)
+		var inner templ.Component
+		self, parts := selfURL(r.URL.Query()), refresh
+		who, err := s.api.me(ctx, c.Value)
+		if err == nil {
+			inner, err = view(ctx, c.Value, who, r.URL.Query())
+		}
 		switch {
 		case isStatus(err, http.StatusUnauthorized):
 			setSession(w, r, "", -1)
@@ -134,14 +158,19 @@ func (s *server) live(title, path string, view func(ctx context.Context, bearer 
 		case err != nil:
 			slog.Warn("dashboard: page failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			inner = notice(failureNotice(err))
+			// The notice replaces the whole box, even when the box polls only parts of itself, and its poll then
+			// replaces the whole box again once the API is back.
+			parts = ""
+			w.Header().Set("HX-Reswap", "outerHTML")
 		}
-		box := liveBox(path, inner)
+		box := liveBox(self, parts, inner)
 		w.Header().Set("Vary", "HX-Request")
-		if r.Header.Get("HX-Request") == "true" {
+		w.Header().Add("Vary", "HX-History-Restore-Request")
+		if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true" {
 			render(w, r, box)
 			return
 		}
-		render(w, r, pageShell(title, box))
+		render(w, r, appShell(title, path, who.Email, box))
 	}
 }
 
@@ -155,63 +184,6 @@ func failureNotice(err error) string {
 		return "accounts-api is not reachable. It tries again in 2 seconds."
 	}
 	return "The page could not be loaded. It tries again in 2 seconds."
-}
-
-func (s *server) accountView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
-	if err != nil {
-		return nil, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	agents, more, err := s.api.agents(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	var held int64
-	for _, a := range agents {
-		if a.Balance != nil {
-			held += a.Balance.Held
-		}
-	}
-	return accountBody(acct, held, more), nil
-}
-
-func (s *server) agentsView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
-	if err != nil {
-		return nil, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	agents, more, err := s.api.agents(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	return agentsBody(acct.Currency, agents, more), nil
-}
-
-func (s *server) transactionsView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
-	if err != nil {
-		return nil, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	act, err := s.api.activity(ctx, bearer, id)
-	if err != nil {
-		return nil, err
-	}
-	// The API lists newest first; sorting here keeps the page right whatever order it sends.
-	sort.SliceStable(act.Holds, func(i, j int) bool { return act.Holds[i].CreatedAt.After(act.Holds[j].CreatedAt) })
-	sort.SliceStable(act.Transactions, func(i, j int) bool { return act.Transactions[i].CreatedAt.After(act.Transactions[j].CreatedAt) })
-	return transactionsBody(acct.Currency, act), nil
 }
 
 type formPage struct {
@@ -279,13 +251,21 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// FormatMoney renders integer minor units as a decimal amount with its currency, in integer arithmetic.
+// FormatMoney renders integer minor units in integer arithmetic: "$1,284.50" in USD, "1,284.50 EUR" in any other
+// currency, and a negative amount with a true minus sign (U+2212).
 // shortcut: assumes two decimal places, which holds for every currency in v1 (USD); read the exponent from the
 // account when a currency with another one is added.
 func FormatMoney(minor int64, currency string) string {
 	sign, u := "", uint64(minor) //nolint:gosec // G115: the sign is handled on the next line
 	if minor < 0 {
-		sign, u = "-", -u // unsigned negation also covers the smallest int64
+		sign, u = "−", -u // unsigned negation also covers the smallest int64
 	}
-	return fmt.Sprintf("%s%d.%02d %s", sign, u/100, u%100, currency)
+	whole := strconv.FormatUint(u/100, 10)
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
+	}
+	if currency == "USD" {
+		return fmt.Sprintf("%s$%s.%02d", sign, whole, u%100)
+	}
+	return fmt.Sprintf("%s%s.%02d %s", sign, whole, u%100, currency)
 }

@@ -1,5 +1,6 @@
 // Package harness starts the Drizzle services as host processes for the end-to-end tests (ADR 0048). The tests need
-// `make up`, `make migrate` and `make connectors` to have run: Postgres, Kafka, Kafka Connect and Temporal are the only containers.
+// `make host-stack` to have run: Postgres, Kafka, Kafka Connect, Temporal, Anvil with the mock token and the signer (it needs
+// cgo and SoftHSM2, so it is never a host process) are the containers, and the migrations and connectors are applied.
 // Each service is built from source into a temporary directory and started with the same environment variables a
 // deployment would set, so what runs is what ships. With DRIZZLE_E2E_EXTERNAL=1 nothing is started: the services are the
 // containers of the services stack (ADR 0057) on their default host ports. Nothing here is imported by a service.
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -27,11 +29,13 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
-// ErrInfraDown means Postgres, Kafka, Kafka Connect or Temporal is not reachable: the Compose stack is not up.
-var ErrInfraDown = errors.New("harness: the Compose stack is not running (make up STACKS=\"postgres kafka temporal obs\", make migrate, make connectors)")
+// ErrInfraDown means Postgres, Kafka, Kafka Connect, Temporal, Anvil or the signer is not reachable: the Compose stack is not up.
+var ErrInfraDown = errors.New("harness: the Compose stack is not running (make host-stack, or DRIZZLE_E2E_EXTERNAL=1 make test-e2e)")
 
 // Host ports of the services. They are the defaults of each service's own configuration.
 const (
@@ -42,7 +46,16 @@ const (
 	cardAuthAddr   = "127.0.0.1:8583"
 	networkSimAddr = "127.0.0.1:8091"
 	pourAddr       = "127.0.0.1:9121"
+	treasuryAddr   = "127.0.0.1:9131"
+	reconAddr      = "127.0.0.1:9151"
+	// signerAddr is always a container: no host process listens here.
+	signerAddr = "127.0.0.1:9141"
 )
+
+// chainURL is the Compose Anvil, which the host-process treasury and the tests share; DRIZZLE_ANVIL_PORT moves it like Compose.
+func chainURL() string {
+	return "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545"))
+}
 
 // InvariantInterval is how often the ledger checks its invariants in a harness run (its own default; each check scans
 // the whole ledger, so a shorter one would compete with a load run for the database); the load test waits two of them
@@ -60,29 +73,41 @@ type Stack struct {
 	KafkaBrokers  []string
 	TempoURL      string
 	NetworkSimURL string
+	// ChainURL is the Compose Anvil's JSON-RPC endpoint; treasury and the tests read the same chain.
+	ChainURL string
 	// MerchantKey is Shop3's acquirer API key for this run, random like the other secrets.
 	MerchantKey string
 	Ledger      ledgerv1.LedgerServiceClient
 	Pour        pourv1.PourServiceClient
+	Treasury    treasuryv1.TreasuryServiceClient
+	Recon       reconv1.ReconServiceClient
 	Funder      fund.Funder
 
 	procs []*proc
 	conns []*grpc.ClientConn
 	dir   string
+	// ctl is drizzlectl, built on first use (DrizzleCtl).
+	ctl struct {
+		once sync.Once
+		bin  string
+		dir  string
+		err  error
+	}
 }
 
 type proc struct {
-	name string
-	cmd  *exec.Cmd
-	log  string
-	done chan struct{}
+	name, bin, dir, log, addr string
+	env                       []string
+	cmd                       *exec.Cmd
+	done                      chan struct{}
 }
 
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
-// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim and pour, in that order, and waits for each
-// to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect or Temporal) is missing.
+// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, pour, treasury and recon, in that order, and
+// waits for each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
+// or the signer) is missing.
 func Start(ctx context.Context) (*Stack, error) {
 	if err := checkInfra(); err != nil {
 		return nil, err
@@ -90,7 +115,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	if os.Getenv(ExternalEnv) == "1" {
 		return attach(ctx)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr} {
 		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("harness: %s is already in use: stop the process that holds it before running the end-to-end tests", a)
@@ -107,7 +132,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
 	panKey, jwtKey, merchantKey := randomHex(32), randomHex(32), randomHex(16)
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey, dir: dir,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey, dir: dir,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -126,11 +151,23 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
-			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey,
+			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey, "DRIZZLE_NETWORK_SIM_RPC_URL=" + chainURL(),
 		}},
 		{"pour", "./services/pour/cmd/pour", pourAddr, []string{
 			"DRIZZLE_POUR_ADDR=" + pourAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
 			"DRIZZLE_NETWORK_SIM_URL=http://" + networkSimAddr, "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
+			"DRIZZLE_POUR_TREASURY_TARGET=" + treasuryAddr, "DRIZZLE_POUR_RECON_TARGET=" + reconAddr,
+			// network-sim sees the payment 10 blocks after it is mined; 2m keeps a missed confirmation from stalling a run.
+			"DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT=2m",
+		}},
+		// The chain URL is set here, not inherited: a testnet URL in the developer's environment must not reach the e2e run.
+		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
+			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + signerAddr,
+			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
+		}},
+		{"recon", "./services/recon/cmd/recon", reconAddr, []string{
+			"DRIZZLE_RECON_ADDR=" + reconAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POUR_TARGET=" + pourAddr, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
+			"DRIZZLE_NETWORK_SIM_URL=http://" + networkSimAddr, "DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
 		}},
 	}
 	for _, svc := range services {
@@ -144,13 +181,13 @@ func Start(ctx context.Context) (*Stack, error) {
 			s.Stop()
 			return nil, fmt.Errorf("harness: go build %s: %w\n%s", svc.pkg, err, out)
 		}
-		p, err := startProc(svc.name, bin, root, filepath.Join(dir, svc.name+".log"), svc.env)
+		p, err := startProc(&proc{name: svc.name, bin: bin, dir: root, log: filepath.Join(dir, svc.name+".log"), addr: svc.wait, env: svc.env})
 		if err != nil {
 			s.Stop()
 			return nil, err
 		}
 		s.procs = append(s.procs, p)
-		if err := waitListening(ctx, p, svc.wait, 90*time.Second); err != nil {
+		if err := waitListening(ctx, p, 90*time.Second); err != nil {
 			s.Dump(os.Stderr)
 			s.Stop()
 			return nil, err
@@ -170,13 +207,13 @@ func attach(ctx context.Context) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr, signerAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
 			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
 		}
 	}
 	s := &Stack{
-		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, MerchantKey: merchantKey,
+		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey,
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -205,6 +242,8 @@ func (s *Stack) dialClients() error {
 	}{
 		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
 		{pourAddr, func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
+		{treasuryAddr, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
+		{reconAddr, func(c *grpc.ClientConn) { s.Recon = reconv1.NewReconServiceClient(c) }},
 	} {
 		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
@@ -226,6 +265,57 @@ func (s *Stack) Stop() {
 		s.procs[i].stop()
 	}
 	_ = os.RemoveAll(s.dir)
+	if s.ctl.dir != "" {
+		_ = os.RemoveAll(s.ctl.dir)
+	}
+}
+
+// WaitExited waits until the named host process has exited by itself and returns its exit code. Only a host-mode Stack
+// has processes.
+func (s *Stack) WaitExited(name string, within time.Duration) (int, error) {
+	p, err := s.proc(name)
+	if err != nil {
+		return 0, err
+	}
+	select {
+	case <-p.done:
+		return p.cmd.ProcessState.ExitCode(), nil
+	case <-time.After(within):
+		return 0, fmt.Errorf("harness: %s still running after %s", name, within)
+	}
+}
+
+// Restart starts the named host process again, with the same binary and environment, once it has exited, and waits for
+// it to listen. Its log goes on in the same file.
+func (s *Stack) Restart(ctx context.Context, name string) error {
+	p, err := s.proc(name)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-p.done:
+	default:
+		return fmt.Errorf("harness: %s is still running; Restart only follows an exit", name)
+	}
+	np, err := startProc(p)
+	if err != nil {
+		return err
+	}
+	for i := range s.procs {
+		if s.procs[i] == p {
+			s.procs[i] = np
+		}
+	}
+	return waitListening(ctx, np, 90*time.Second)
+}
+
+func (s *Stack) proc(name string) (*proc, error) {
+	for _, p := range s.procs {
+		if p.name == name {
+			return p, nil
+		}
+	}
+	return nil, fmt.Errorf("harness: no host process %q (with %s=1 the services are containers)", name, ExternalEnv)
 }
 
 // Dump prints the last lines of every service's log, for a failing test.
@@ -238,20 +328,22 @@ func (s *Stack) Dump(w io.Writer) {
 	}
 }
 
-func startProc(name, bin, dir, logPath string, env []string) (*proc, error) {
-	logFile, err := os.Create(logPath) //nolint:gosec // a path under the run's own temporary directory
+// startProc starts the binary spec names and returns the running process. The log is appended to, so a restarted
+// process keeps what the one before it wrote.
+func startProc(spec *proc) (*proc, error) {
+	logFile, err := os.OpenFile(spec.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // a path under the run's own temporary directory
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bin) //nolint:gosec // the binary this harness just built
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd := exec.Command(spec.bin) //nolint:gosec // the binary this harness just built
+	cmd.Dir = spec.dir
+	cmd.Env = append(os.Environ(), spec.env...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
-		return nil, fmt.Errorf("harness: start %s: %w", name, err)
+		return nil, fmt.Errorf("harness: start %s: %w", spec.name, err)
 	}
-	p := &proc{name: name, cmd: cmd, log: logPath, done: make(chan struct{})}
+	p := &proc{name: spec.name, bin: spec.bin, dir: spec.dir, log: spec.log, addr: spec.addr, env: spec.env, cmd: cmd, done: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		_ = logFile.Close()
@@ -287,7 +379,8 @@ func waitDial(ctx context.Context, addr string, within time.Duration) error {
 	}
 }
 
-func waitListening(ctx context.Context, p *proc, addr string, within time.Duration) error {
+func waitListening(ctx context.Context, p *proc, within time.Duration) error {
+	addr := p.addr
 	deadline := time.Now().Add(within)
 	for {
 		select {
@@ -315,6 +408,8 @@ func checkInfra() error {
 		{"localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")},
 		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
 		{"localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")},
+		{"127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545")},
+		{"127.0.0.1", strings.TrimPrefix(signerAddr, "127.0.0.1:")},
 	} {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
 		if err != nil {

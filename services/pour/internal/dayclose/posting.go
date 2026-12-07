@@ -49,7 +49,7 @@ func (a *Activities) PostRecords(ctx context.Context, ref FileRef) error {
 	runID := activity.GetInfo(ctx).WorkflowExecution.RunID
 	for _, r := range records {
 		if err := a.postRecord(ctx, ref, date, runID, r); err != nil {
-			// shortcut: a ledger refusal retries until an operator steps in, revisit with ResumeDay in M5
+			// shortcut: a ledger refusal retries until an operator terminates the run; give it a blocked state if that happens outside tests
 			return fmt.Errorf("clearing record %s:%d: %w", ref.FileID, r.Seq, err)
 		}
 	}
@@ -71,12 +71,18 @@ func (a *Activities) postRecord(ctx context.Context, ref FileRef, date time.Time
 		if err != nil {
 			return err
 		}
-		return a.settle(ctx, func(q *db.Queries) (int64, error) {
+		return a.settle(ctx, func(q *db.Queries) (int64, []outbox.Event, error) {
 			n, err := q.MarkRecordUnknownCard(ctx, db.MarkRecordUnknownCardParams{ID: r.ID, Now: now})
 			if err != nil || n == 0 {
-				return n, err
+				return n, nil, err
 			}
-			return n, q.BlockBatch(ctx, db.BlockBatchParams{BusinessDate: date, RunID: runID, Now: now})
+			reason := reasonUnknownCard
+			blocked, err := q.BlockBatch(ctx, db.BlockBatchParams{BusinessDate: date, BlockReason: &reason, RunID: runID, Now: now})
+			if err != nil || blocked == 0 {
+				return n, nil, err
+			}
+			ev, err := blockedEvent(ctx, ref.BusinessDate, reason, now)
+			return n, []outbox.Event{ev}, err
 		}, ev)
 	}
 	if err != nil {
@@ -125,8 +131,9 @@ func (a *Activities) postRecord(ctx context.Context, ref FileRef, date time.Time
 	if match != "" {
 		stored = &match
 	}
-	return a.settle(ctx, func(q *db.Queries) (int64, error) {
-		return q.MarkRecordPosted(ctx, db.MarkRecordPostedParams{ID: r.ID, MatchKind: stored, LedgerTxID: &txID, Now: now})
+	return a.settle(ctx, func(q *db.Queries) (int64, []outbox.Event, error) {
+		n, err := q.MarkRecordPosted(ctx, db.MarkRecordPostedParams{ID: r.ID, MatchKind: stored, LedgerTxID: &txID, Now: now})
+		return n, nil, err
 	}, events...)
 }
 
@@ -151,18 +158,19 @@ func (a *Activities) postRefund(ctx context.Context, ref FileRef, key, ledgerAcc
 }
 
 // settle stores one record's outcome in one transaction. mark changes the record only while it is still pending; only
-// then are the events inserted. No row changed means another attempt settled the record first, so nothing is published.
-func (a *Activities) settle(ctx context.Context, mark func(*db.Queries) (int64, error), events ...outbox.Event) error {
+// then are the events inserted, with any mark returns. No row changed means another attempt settled the record first,
+// so nothing is published.
+func (a *Activities) settle(ctx context.Context, mark func(*db.Queries) (int64, []outbox.Event, error), events ...outbox.Event) error {
 	tx, err := a.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	n, err := mark(db.New(tx))
+	n, extra, err := mark(db.New(tx))
 	if err != nil || n == 0 {
 		return err
 	}
-	for _, ev := range events {
+	for _, ev := range append(events, extra...) {
 		if err := outbox.Insert(ctx, tx, ev); err != nil {
 			return err
 		}

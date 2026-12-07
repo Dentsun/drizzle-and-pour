@@ -35,8 +35,8 @@ func tapped(t *testing.T, c harness.Card, amountMinor int64) harness.Outcome {
 func closedDay(t *testing.T) harness.Day {
 	t.Helper()
 	d := stack.CloseDay(t)
-	if d.Batch.GetStatus() != "computed" {
-		t.Fatalf("%s is %s, want computed", d.BusinessDate, d.Batch.GetStatus())
+	if !harness.Closed(d.Batch) {
+		t.Fatalf("%s is %s with net %d, want closed", d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetNetMinor())
 	}
 	return d
 }
@@ -174,8 +174,8 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	cust, c := funded(t, 10000)
 	tap := tapped(t, c, 450)
 	stack.Capture(t, tap.LifecycleID, 450, true)
-	stack.SetFaults(t, map[string]bool{"bad_control_total": true})
-	t.Cleanup(func() { stack.SetFaults(t, map[string]bool{}) })
+	stack.SetFaults(t, map[string]any{"bad_control_total": true})
+	t.Cleanup(func() { stack.SetFaults(t, map[string]any{}) })
 
 	d := stack.CloseDay(t)
 	if d.Batch.GetStatus() != "blocked" {
@@ -186,9 +186,9 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	}
 	wantBalance(t, cust, 10000, 450)
 
-	stack.SetFaults(t, map[string]bool{})
-	if b := stack.ReSettle(t, d.BusinessDate); b.GetStatus() != "computed" {
-		t.Fatalf("the corrected file for %s is %s, want computed", d.BusinessDate, b.GetStatus())
+	stack.SetFaults(t, map[string]any{})
+	if b := stack.ReSettle(t, d.BusinessDate); !harness.Closed(b) {
+		t.Fatalf("the corrected file for %s is %s with net %d, want closed", d.BusinessDate, b.GetStatus(), b.GetNetMinor())
 	}
 	wantRecord(t, d, tap.LifecycleID, "purchase", 450, "matched")
 	wantBalance(t, cust, 9550, 0)

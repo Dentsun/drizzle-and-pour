@@ -60,7 +60,7 @@ func decisionOf(row db.GetDecisionRow) (*policyv1.Decision, error) {
 	return d, nil
 }
 
-// ResolveCard maps a card HMAC to its accounts whatever the spender's status: a closed agent keeps its hash, so a late
+// ResolveCard maps a card HMAC to its accounts whatever the spender's status: a closed sub-account keeps its hash, so a late
 // clearing still finds its card.
 func (p *Policy) ResolveCard(ctx context.Context, req *policyv1.ResolveCardRequest) (*policyv1.ResolveCardResponse, error) {
 	if len(req.GetPanHmac()) != 32 {

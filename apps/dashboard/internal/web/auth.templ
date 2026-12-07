@@ -1,0 +1,55 @@
+package web
+
+templ loginPage(p formPage) {
+	@authShell("Log in") {
+		<form class="auth-card" method="post" action="/login">
+			<div>
+				<h1 class="t-title">Log in</h1>
+				<p class="lede">Your balance, your sub-accounts, your activity.</p>
+			</div>
+			if p.Error != "" {
+				<p class="form-error" role="alert">{ p.Error }</p>
+			}
+			<div class="fields">
+				<label class="field" for="email">
+					Email
+					<input type="email" id="email" name="email" value={ p.Email } required autocomplete="email"/>
+				</label>
+				<label class="field" for="password">
+					Password
+					<input type="password" id="password" name="password" required autocomplete="current-password"/>
+				</label>
+			</div>
+			<button class="btn btn-accent" type="submit">Log in</button>
+			<p class="alt">New here? <a href="/signup">Create an account</a></p>
+		</form>
+	}
+}
+
+templ signupPage(p formPage) {
+	@authShell("Sign up") {
+		<form class="auth-card" method="post" action="/signup">
+			<div>
+				<h1 class="t-title">Create an account</h1>
+				<p class="lede">A testnet USD account for you and your sub-accounts.</p>
+			</div>
+			if p.Error != "" {
+				<p class="form-error" role="alert">{ p.Error }</p>
+			}
+			<input type="hidden" name="idem" value={ p.Idem }/>
+			<div class="fields">
+				<label class="field" for="email">
+					Email
+					<input type="email" id="email" name="email" value={ p.Email } required autocomplete="email"/>
+				</label>
+				<label class="field" for="password">
+					Password
+					<input type="password" id="password" name="password" required minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="password-hint"/>
+					<span class="caption" id="password-hint">8 to 128 characters.</span>
+				</label>
+			</div>
+			<button class="btn btn-accent" type="submit">Create account</button>
+			<p class="alt">Already have an account? <a href="/login">Log in</a></p>
+		</form>
+	}
+}

@@ -53,15 +53,19 @@ type Outbox struct {
 }
 
 type SettlementBatch struct {
-	BusinessDate     time.Time
-	Status           string
-	FileID           *uuid.UUID
-	RecordCount      int32
-	RunID            string
-	PurchasesMinor   int64
-	RefundsMinor     int64
-	InterchangeMinor int64
-	NetMinor         int64
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	BusinessDate      time.Time
+	Status            string
+	FileID            *uuid.UUID
+	RecordCount       int32
+	RunID             string
+	PurchasesMinor    int64
+	RefundsMinor      int64
+	InterchangeMinor  int64
+	NetMinor          int64
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	AdviceNetMinor    int64
+	BlockReason       *string
+	TransferIntentKey *string
+	TxHash            *string
 }

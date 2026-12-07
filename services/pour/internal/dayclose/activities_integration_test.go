@@ -28,13 +28,16 @@ import (
 func TestMain(m *testing.M) { os.Exit(pourtest.Main(m)) }
 
 type env struct {
-	db     *pourtest.DB
-	sim    *pourtest.NetworkSim
-	secret []byte
-	ledger *pourtest.FakeLedger
-	policy *pourtest.FakePolicy
-	a      *dayclose.Activities
-	acts   *testsuite.TestActivityEnvironment
+	db       *pourtest.DB
+	sim      *pourtest.NetworkSim
+	secret   []byte
+	ledger   *pourtest.FakeLedger
+	policy   *pourtest.FakePolicy
+	treasury *pourtest.FakeTreasury
+	recon    *pourtest.FakeRecon
+	clock    *clock.Fake
+	a        *dayclose.Activities
+	acts     *testsuite.TestActivityEnvironment
 }
 
 // newEnv runs the real activities through Temporal's activity test environment (activity.GetInfo needs it), as
@@ -42,10 +45,12 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{db: pourtest.New(t), sim: pourtest.StartNetworkSim(t), secret: pourtest.HMACSecret(t),
-		ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy()}
+		ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy(), treasury: pourtest.NewFakeTreasury(),
+		recon: pourtest.NewFakeRecon(), clock: clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC))}
 	e.a = &dayclose.Activities{
 		Pool: e.db.AppPool(2), HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret,
-		Clock: clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)), Ledger: e.ledger, Policy: e.policy,
+		Clock: e.clock, Ledger: e.ledger, Policy: e.policy, Treasury: e.treasury, Recon: e.recon,
+		NetworkConfirmTimeout: 10 * time.Minute,
 	}
 	e.acts = newActs(e.a)
 	return e

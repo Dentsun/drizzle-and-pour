@@ -50,30 +50,44 @@ func HMACSecret(t *testing.T) []byte {
 	return b
 }
 
-// NetworkSim is a fake network-sim serving GET /v1/clearing-files/{date}: the body set for the date, or 404 when none
-// is set. It counts the GETs per date.
+// NetworkSim is a fake network-sim serving GET /v1/clearing-files/{date} (the body set for the date), GET
+// /v1/settlement-advice/{date} and GET /v1/settlements/{date}, each 404 until set. It counts the file GETs per date.
 type NetworkSim struct {
 	URL string
 
-	mu    sync.Mutex
-	files map[string][]byte
-	gets  map[string]int
+	mu      sync.Mutex
+	files   map[string][]byte
+	gets    map[string]int
+	advice  map[string]any
+	settled map[string]any
 }
 
 // StartNetworkSim starts the fake; it stops with the test.
 func StartNetworkSim(t *testing.T) *NetworkSim {
 	t.Helper()
-	n := &NetworkSim{files: map[string][]byte{}, gets: map[string]int{}}
+	n := &NetworkSim{files: map[string][]byte{}, gets: map[string]int{}, advice: map[string]any{}, settled: map[string]any{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		date, ok := strings.CutPrefix(r.URL.Path, "/v1/clearing-files/")
-		if !ok || r.Method != http.MethodGet {
+		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
 		}
 		n.mu.Lock()
+		defer n.mu.Unlock()
+		if date, ok := strings.CutPrefix(r.URL.Path, "/v1/settlement-advice/"); ok {
+			writeJSON(w, r, n.advice[date])
+			return
+		}
+		if date, ok := strings.CutPrefix(r.URL.Path, "/v1/settlements/"); ok {
+			writeJSON(w, r, n.settled[date])
+			return
+		}
+		date, ok := strings.CutPrefix(r.URL.Path, "/v1/clearing-files/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
 		n.gets[date]++
 		body, found := n.files[date]
-		n.mu.Unlock()
 		if !found {
 			http.NotFound(w, r)
 			return
@@ -90,6 +104,30 @@ func (n *NetworkSim) Serve(date string, body []byte) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.files[date] = body
+}
+
+// ServeAdvice sets the date's settlement advice, as network-sim answers it once the date is cut.
+func (n *NetworkSim) ServeAdvice(date string, netMinor int64, address string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.advice[date] = map[string]any{"business_date": date, "net_minor": netMinor, "currency": "USD", "asset": "USDC",
+		"chain_id": 31337, "settlement_address": address}
+}
+
+// Settle makes network-sim confirm that the date's settlement arrived.
+func (n *NetworkSim) Settle(date, txHash string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.settled[date] = map[string]any{"business_date": date, "settled": true, "tx_hash": txHash}
+}
+
+func writeJSON(w http.ResponseWriter, r *http.Request, body any) {
+	if body == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // Gets is how many times date was requested.

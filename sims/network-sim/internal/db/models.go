@@ -6,6 +6,8 @@ package db
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Authorization struct {
@@ -103,4 +105,19 @@ type Reversal struct {
 	ResponseCode  *string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
+}
+
+type Settlement struct {
+	ID           int64
+	TxHash       string
+	LogIndex     int32
+	BlockNumber  int64
+	AmountBase   int64
+	BusinessDate pgtype.Date
+	CreatedAt    time.Time
+}
+
+type SettlementScan struct {
+	ID        bool
+	NextBlock int64
 }

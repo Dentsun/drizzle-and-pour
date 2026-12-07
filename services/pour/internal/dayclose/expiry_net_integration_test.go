@@ -29,9 +29,15 @@ func (e *env) computeNet(ref dayclose.FileRef) error {
 	return err
 }
 
-// closeDay runs the whole DailyClose workflow for date on Temporal's test environment with the real activities.
-func (e *env) closeDay(t *testing.T, date string) error {
+// closeDay runs the whole DailyClose workflow for date on Temporal's test environment with the real activities. The
+// network's advice states net, treasury holds enough and confirms at once, and network-sim confirms the payment: the
+// fake clock never reaches the confirm timeout, so without that the run would never end.
+func (e *env) closeDay(t *testing.T, date string, net int64) error {
 	t.Helper()
+	e.sim.ServeAdvice(date, net, settlementAddress)
+	e.sim.Settle(date, "0xsettled")
+	e.treasury.SetBalance(1_000_000_00)
+	e.treasury.AutoConfirm()
 	var suite testsuite.WorkflowTestSuite
 	wf := suite.NewTestWorkflowEnvironment()
 	wf.RegisterActivity(e.a)
@@ -103,7 +109,7 @@ func TestDailyClose_ExpiresHoldsPastAsOf(t *testing.T) {
 	for n := range 8 {
 		d := addDays(t, day, n)
 		e.sim.Serve(d, pourtest.File(t, d, nil, nil))
-		if err := e.closeDay(t, d); err != nil {
+		if err := e.closeDay(t, d, 0); err != nil {
 			t.Fatalf("close %s: %v", d, err)
 		}
 		want := ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
@@ -271,7 +277,7 @@ func TestDailyClose_LateClearingAfterExpiry_PostsAndLinks(t *testing.T) {
 	for n := range 8 {
 		d := addDays(t, day, n)
 		e.sim.Serve(d, pourtest.File(t, d, nil, nil))
-		if err := e.closeDay(t, d); err != nil {
+		if err := e.closeDay(t, d, 0); err != nil {
 			t.Fatalf("close %s: %v", d, err)
 		}
 	}
@@ -281,7 +287,7 @@ func TestDailyClose_LateClearingAfterExpiry_PostsAndLinks(t *testing.T) {
 
 	lateDay := addDays(t, day, 8)
 	e.sim.Serve(lateDay, pourtest.File(t, lateDay, []pourtest.Record{late}, nil))
-	if err := e.closeDay(t, lateDay); err != nil {
+	if err := e.closeDay(t, lateDay, 2000); err != nil {
 		t.Fatal(err)
 	}
 	ref := e.mustFetch(t, lateDay)
@@ -293,7 +299,7 @@ func TestDailyClose_LateClearingAfterExpiry_PostsAndLinks(t *testing.T) {
 	if len(ex) != 1 || ex[0].GetType() != "late_clearing" || ex[0].GetBusinessDate() != lateDay {
 		t.Fatalf("exceptions %v, want one late_clearing on %s", ex, lateDay)
 	}
-	if got, want := e.totals(t, lateDay), (totals{"computed", 2000, 0, 0, 2000, 1}); got != want {
+	if got, want := e.totals(t, lateDay), (totals{"settled", 2000, 0, 0, 2000, 1}); got != want {
 		t.Fatalf("batch %+v, want %+v: the late clearing is part of its day's net", got, want)
 	}
 }

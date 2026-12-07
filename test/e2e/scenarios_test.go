@@ -20,6 +20,9 @@ import (
 const (
 	coffeeShop = "SIMCOFFEE000001" // MCC 5814
 	casino     = "SIMCASINO000001" // MCC 7995
+
+	// treasuryFloatCents is what treasury holds before the scenarios run: the clearing days' nets plus the buffer.
+	treasuryFloatCents = 200_000
 )
 
 var stack *harness.Stack
@@ -40,6 +43,15 @@ func run(m *testing.M) int {
 	}
 	stack = s
 	defer s.Stop()
+	// Every close with a positive net pays on chain, and treasury pays only from its net plus buffer.
+	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
+	err = s.FundTreasury(ctx, treasuryFloatCents)
+	cancel()
+	if err != nil {
+		fmt.Println("e2e:", err)
+		s.Dump(os.Stderr)
+		return 1
+	}
 	code := m.Run()
 	if code != 0 {
 		s.Dump(os.Stderr)

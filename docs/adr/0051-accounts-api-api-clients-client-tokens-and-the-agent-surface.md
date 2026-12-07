@@ -4,6 +4,8 @@ status: accepted
 
 # accounts-api: API clients, client tokens and the rest of the agent surface
 
+The names in this ADR are superseded by ADR 0077; the reasoning stands.
+
 Decided for M2 task 2.11, by the task's implementer on Denton's delegation. It adds what Allowance needs on top of the customer API of ADRs 0039 to 0043: a way for a program to call the agent routes without a person's password, and the routes for moving money to and from an agent, replacing its card and listing agents and their activity. The contract is `services/accounts-api/api/openapi.yaml`, written first and generated into `internal/api/`.
 
 **API clients.** A customer creates a client (`POST /v1/api-clients`, with an `Idempotency-Key`) with a name and the one scope that exists, `agents`. The reply holds a client ID and a random secret (`secret`, 32 bytes, base64url) once; only the secret's SHA-256 is stored, because a secret that long needs no slow hash and a request finds its client with one read by ID. A client can be listed (`GET /v1/api-clients`) and revoked (`DELETE /v1/api-clients/{id}`) by its customer. A revoked client cannot get a token. The listing is not paged: a customer has a handful of clients (a `shortcut:` for a limit if that stops being true).

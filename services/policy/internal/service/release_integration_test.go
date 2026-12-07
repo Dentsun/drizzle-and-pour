@@ -149,24 +149,24 @@ func TestRelease_ConcurrentWithUnkeyedHoldReleased_NonFirstRow_OneEffectNoDeadlo
 	}
 }
 
-func TestPolicy_AgentUpdated_V2AgainstV3_ConcurrentEndsAtV3(t *testing.T) {
+func TestPolicy_SubaccountUpdated_V2AgainstV3_ConcurrentEndsAtV3(t *testing.T) {
 	e := newEnv(t)
 	for round := range 50 {
-		agentID, account, ledger := uuid.NewString(), uuid.NewString(), uuid.NewString()
-		state := func(version, perTxn int64) *eventsv1.AgentState {
-			return &eventsv1.AgentState{
-				AgentId: agentID, AccountId: account, LedgerAccountId: ledger, Status: "active", PerTxnLimitMinor: perTxn,
+		subID, account, ledger := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		state := func(version, perTxn int64) *eventsv1.SubaccountState {
+			return &eventsv1.SubaccountState{
+				SubaccountId: subID, AccountId: account, LedgerAccountId: ledger, Status: "active", PerTxnLimitMinor: perTxn,
 				DailyLimitMinor: 90000, Version: version, ExpiresAt: timestamppb.New(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)),
 			}
 		}
-		if err := e.events.Handle(ctxT(t), newEvent(t, "agent.created", &eventsv1.AgentCreated{Agent: state(1, 1000)})); err != nil {
+		if err := e.events.Handle(ctxT(t), newEvent(t, "subaccount.created", &eventsv1.SubaccountCreated{Subaccount: state(1, 1000)})); err != nil {
 			t.Fatal(err)
 		}
 		v2 := func() error {
-			return e.events.Handle(ctxT(t), newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: state(2, 2000)}))
+			return e.events.Handle(ctxT(t), newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: state(2, 2000)}))
 		}
 		v3 := func() error {
-			return e.events.Handle(ctxT(t), newEvent(t, "agent.updated", &eventsv1.AgentUpdated{Agent: state(3, 3000)}))
+			return e.events.Handle(ctxT(t), newEvent(t, "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: state(3, 3000)}))
 		}
 		fns := []func() error{v2, v3}
 		if round%2 == 1 {
@@ -180,7 +180,7 @@ func TestPolicy_AgentUpdated_V2AgainstV3_ConcurrentEndsAtV3(t *testing.T) {
 		}
 
 		var version, perTxn int64
-		if err := e.d.Owner.QueryRow(ctxT(t), `select version, per_txn_limit_minor from spenders where source_id = $1`, agentID).Scan(&version, &perTxn); err != nil {
+		if err := e.d.Owner.QueryRow(ctxT(t), `select version, per_txn_limit_minor from spenders where source_id = $1`, subID).Scan(&version, &perTxn); err != nil {
 			t.Fatal(err)
 		}
 		if version != 3 || perTxn != 3000 {

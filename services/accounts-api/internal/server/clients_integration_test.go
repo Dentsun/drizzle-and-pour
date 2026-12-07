@@ -19,7 +19,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 )
 
-const clientBody = `{"name":"Allowance","scopes":["agents"]}`
+const clientBody = `{"name":"Allowance","scopes":["sub-accounts"]}`
 
 // createClient makes an API client for the customer and returns the reply, which carries the secret.
 func (e *env) createClient(t *testing.T, c customer, key, body string) api.ApiClient {
@@ -71,8 +71,8 @@ func TestAPIClient_Create_ShowsTheSecretOnceAndStoresOnlyAHash(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
 	cl := e.createClient(t, c, "k1", clientBody)
-	if cl.Secret == nil || len(*cl.Secret) < 32 || cl.Status != api.ApiClientStatusActive || len(cl.Scopes) != 1 || cl.Scopes[0] != "agents" || cl.Name != "Allowance" {
-		t.Fatalf("client = %+v, want an active agents client with a long secret", cl)
+	if cl.Secret == nil || len(*cl.Secret) < 32 || cl.Status != api.ApiClientStatusActive || len(cl.Scopes) != 1 || cl.Scopes[0] != "sub-accounts" || cl.Name != "Allowance" {
+		t.Fatalf("client = %+v, want an active sub-accounts client with a long secret", cl)
 	}
 	var plain int
 	if err := e.db.Owner.QueryRow(t.Context(), "select count(*) from api_clients where secret_hash = convert_to($1, 'UTF8')", *cl.Secret).Scan(&plain); err != nil || plain != 0 {
@@ -127,7 +127,7 @@ func TestAPIClient_Create_SameKeyOtherBody_Conflict(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
 	e.createClient(t, c, "k1", clientBody)
-	e.mustDo(t, http.StatusConflict, "POST", "/v1/api-clients", c.Token, "k1", `{"name":"Other","scopes":["agents"]}`)
+	e.mustDo(t, http.StatusConflict, "POST", "/v1/api-clients", c.Token, "k1", `{"name":"Other","scopes":["sub-accounts"]}`)
 }
 
 func TestAPIClient_Create_RefusesBadRequests(t *testing.T) {
@@ -136,10 +136,10 @@ func TestAPIClient_Create_RefusesBadRequests(t *testing.T) {
 	for name, body := range map[string]string{
 		"no scopes":       `{"name":"x","scopes":[]}`,
 		"unknown scope":   `{"name":"x","scopes":["admin"]}`,
-		"empty name":      `{"name":"","scopes":["agents"]}`,
-		"long name":       `{"name":"` + strings.Repeat("n", 101) + `","scopes":["agents"]}`,
-		"control in name": `{"name":"a\u0000b","scopes":["agents"]}`,
-		"unknown field":   `{"name":"x","scopes":["agents"],"extra":1}`,
+		"empty name":      `{"name":"","scopes":["sub-accounts"]}`,
+		"long name":       `{"name":"` + strings.Repeat("n", 101) + `","scopes":["sub-accounts"]}`,
+		"control in name": `{"name":"a\u0000b","scopes":["sub-accounts"]}`,
+		"unknown field":   `{"name":"x","scopes":["sub-accounts"],"extra":1}`,
 	} {
 		if status, got, _ := e.do("POST", "/v1/api-clients", c.Token, "k-"+strings.ReplaceAll(name, " ", "-"), body); status != http.StatusBadRequest {
 			t.Errorf("%s: %d %s, want 400", name, status, got)
@@ -152,7 +152,19 @@ func TestAPIClient_Create_RefusesBadRequests(t *testing.T) {
 	}
 }
 
-func TestOAuthToken_ClientTokenReachesAgentRoutesAndNamesTheClient(t *testing.T) {
+func TestApiClient_OldScopeRefused(t *testing.T) {
+	e := newEnv(t)
+	c := e.newCustomer(t, "alice")
+	got := e.mustDo(t, http.StatusBadRequest, "POST", "/v1/api-clients", c.Token, "k1", `{"name":"Allowance","scopes":["agents"]}`)
+	if !strings.Contains(got, `"reason":"invalid_request"`) {
+		t.Errorf("reply %s, want reason invalid_request", got)
+	}
+	if n := e.count(t, "api_clients"); n != 0 {
+		t.Errorf("%d clients after the old scope, want 0", n)
+	}
+}
+
+func TestOAuthToken_ClientTokenReachesSubaccountRoutesAndNamesTheClient(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")
 	cl := e.createClient(t, c, "k1", clientBody)
@@ -162,12 +174,12 @@ func TestOAuthToken_ClientTokenReachesAgentRoutesAndNamesTheClient(t *testing.T)
 	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", token, "", "")), &me); err != nil {
 		t.Fatal(err)
 	}
-	if me.ClientId == nil || *me.ClientId != cl.Id || me.Scopes == nil || (*me.Scopes)[0] != "agents" || len(me.AccountIds) != 1 || me.AccountIds[0] != c.AccountID {
-		t.Errorf("me = %+v, want the client, its scope and the customer's account", me)
+	if me.ClientId == nil || *me.ClientId != cl.Id || me.Scopes == nil || (*me.Scopes)[0] != "sub-accounts" || len(me.AccountIds) != 1 || me.AccountIds[0] != c.AccountID || me.Email != nil {
+		t.Errorf("me = %+v, want the client, its scope, the customer's account and no email", me)
 	}
 	var own api.Me
-	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", c.Token, "", "")), &own); err != nil || own.ClientId != nil || own.Scopes != nil {
-		t.Errorf("a customer's own me = %+v (%v), want no client", own, err)
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", c.Token, "", "")), &own); err != nil || own.ClientId != nil || own.Scopes != nil || own.Email == nil || *own.Email != "alice@example.com" {
+		t.Errorf("a customer's own me = %+v (%v), want no client and the customer's email", own, err)
 	}
 	e.mustDo(t, http.StatusOK, "GET", "/v1/accounts/"+c.AccountID.String(), token, "", "")
 	var used api.ApiClientList
@@ -176,7 +188,7 @@ func TestOAuthToken_ClientTokenReachesAgentRoutesAndNamesTheClient(t *testing.T)
 	}
 }
 
-// The agents scope allows nothing but the agent API and reading the account.
+// The sub-accounts scope allows nothing but the sub-account API and reading the account.
 func TestOAuthToken_ClientTokenIsRefusedWhereTheRouteIsNotForClients(t *testing.T) {
 	e := newEnv(t)
 	c := e.newCustomer(t, "alice")

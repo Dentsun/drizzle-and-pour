@@ -1,0 +1,66 @@
+-- +goose Up
+-- Run as the table owner, like 00002. Drizzle calls its sub-wallets sub-accounts (ADR 0077). Grants follow a rename.
+alter table agents rename to subaccounts;
+alter table subaccounts rename column external_ref to reference;
+alter table cards rename column agent_id to subaccount_id;
+
+-- Postgres 18 also names each not-null constraint after its table and column.
+alter table subaccounts rename constraint agents_pkey to subaccounts_pkey;
+alter table subaccounts rename constraint agents_account_id_fkey to subaccounts_account_id_fkey;
+alter table subaccounts rename constraint agents_created_by_client_id_fkey to subaccounts_created_by_client_id_fkey;
+alter table subaccounts rename constraint agents_account_id_external_ref_key to subaccounts_account_id_reference_key;
+alter table subaccounts rename constraint agents_status_check to subaccounts_status_check;
+alter table subaccounts rename constraint agents_per_txn_limit_minor_check to subaccounts_per_txn_limit_minor_check;
+alter table subaccounts rename constraint agents_daily_limit_minor_check to subaccounts_daily_limit_minor_check;
+alter table subaccounts rename constraint agents_opening_allocation_minor_check to subaccounts_opening_allocation_minor_check;
+alter table subaccounts rename constraint agents_opening_allocation_status_check to subaccounts_opening_allocation_status_check;
+alter table subaccounts rename constraint agents_id_not_null to subaccounts_id_not_null;
+alter table subaccounts rename constraint agents_account_id_not_null to subaccounts_account_id_not_null;
+alter table subaccounts rename constraint agents_name_not_null to subaccounts_name_not_null;
+alter table subaccounts rename constraint agents_external_ref_not_null to subaccounts_reference_not_null;
+alter table subaccounts rename constraint agents_status_not_null to subaccounts_status_not_null;
+alter table subaccounts rename constraint agents_per_txn_limit_minor_not_null to subaccounts_per_txn_limit_minor_not_null;
+alter table subaccounts rename constraint agents_daily_limit_minor_not_null to subaccounts_daily_limit_minor_not_null;
+alter table subaccounts rename constraint agents_blocked_mccs_not_null to subaccounts_blocked_mccs_not_null;
+alter table subaccounts rename constraint agents_allowed_merchants_not_null to subaccounts_allowed_merchants_not_null;
+alter table subaccounts rename constraint agents_version_not_null to subaccounts_version_not_null;
+alter table subaccounts rename constraint agents_create_fingerprint_not_null to subaccounts_create_fingerprint_not_null;
+alter table subaccounts rename constraint agents_opening_allocation_minor_not_null to subaccounts_opening_allocation_minor_not_null;
+alter table subaccounts rename constraint agents_opening_allocation_status_not_null to subaccounts_opening_allocation_status_not_null;
+alter table subaccounts rename constraint agents_created_at_not_null to subaccounts_created_at_not_null;
+alter table subaccounts rename constraint agents_updated_at_not_null to subaccounts_updated_at_not_null;
+alter table cards rename constraint cards_agent_id_fkey to cards_subaccount_id_fkey;
+alter index agents_closing_idx rename to subaccounts_closing_idx;
+alter index cards_one_open_card_per_agent rename to cards_one_open_card_per_subaccount;
+
+-- +goose Down
+alter index cards_one_open_card_per_subaccount rename to cards_one_open_card_per_agent;
+alter index subaccounts_closing_idx rename to agents_closing_idx;
+alter table cards rename constraint cards_subaccount_id_fkey to cards_agent_id_fkey;
+alter table subaccounts rename constraint subaccounts_updated_at_not_null to agents_updated_at_not_null;
+alter table subaccounts rename constraint subaccounts_created_at_not_null to agents_created_at_not_null;
+alter table subaccounts rename constraint subaccounts_opening_allocation_status_not_null to agents_opening_allocation_status_not_null;
+alter table subaccounts rename constraint subaccounts_opening_allocation_minor_not_null to agents_opening_allocation_minor_not_null;
+alter table subaccounts rename constraint subaccounts_create_fingerprint_not_null to agents_create_fingerprint_not_null;
+alter table subaccounts rename constraint subaccounts_version_not_null to agents_version_not_null;
+alter table subaccounts rename constraint subaccounts_allowed_merchants_not_null to agents_allowed_merchants_not_null;
+alter table subaccounts rename constraint subaccounts_blocked_mccs_not_null to agents_blocked_mccs_not_null;
+alter table subaccounts rename constraint subaccounts_daily_limit_minor_not_null to agents_daily_limit_minor_not_null;
+alter table subaccounts rename constraint subaccounts_per_txn_limit_minor_not_null to agents_per_txn_limit_minor_not_null;
+alter table subaccounts rename constraint subaccounts_status_not_null to agents_status_not_null;
+alter table subaccounts rename constraint subaccounts_reference_not_null to agents_external_ref_not_null;
+alter table subaccounts rename constraint subaccounts_name_not_null to agents_name_not_null;
+alter table subaccounts rename constraint subaccounts_account_id_not_null to agents_account_id_not_null;
+alter table subaccounts rename constraint subaccounts_id_not_null to agents_id_not_null;
+alter table subaccounts rename constraint subaccounts_opening_allocation_status_check to agents_opening_allocation_status_check;
+alter table subaccounts rename constraint subaccounts_opening_allocation_minor_check to agents_opening_allocation_minor_check;
+alter table subaccounts rename constraint subaccounts_daily_limit_minor_check to agents_daily_limit_minor_check;
+alter table subaccounts rename constraint subaccounts_per_txn_limit_minor_check to agents_per_txn_limit_minor_check;
+alter table subaccounts rename constraint subaccounts_status_check to agents_status_check;
+alter table subaccounts rename constraint subaccounts_account_id_reference_key to agents_account_id_external_ref_key;
+alter table subaccounts rename constraint subaccounts_created_by_client_id_fkey to agents_created_by_client_id_fkey;
+alter table subaccounts rename constraint subaccounts_account_id_fkey to agents_account_id_fkey;
+alter table subaccounts rename constraint subaccounts_pkey to agents_pkey;
+alter table cards rename column subaccount_id to agent_id;
+alter table subaccounts rename column reference to external_ref;
+alter table subaccounts rename to agents;

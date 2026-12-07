@@ -1,0 +1,123 @@
+syntax = "proto3";
+
+package drizzle.treasury.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1;treasuryv1";
+
+// TreasuryService is the only chain client: it owns the deposit addresses, the block scanner and the transfers. Ops
+// gRPC, never public. Addresses and tx_hash are 0x-prefixed hex. Chain amounts are int64 base units (USDC has 6
+// decimals, 1 cent = 10_000 base units); amount_minor, net_minor and the like are USD cents.
+// InvalidArgument for a malformed field. Unavailable when the chain or the signer cannot be reached, so the caller
+// retries. Internal for anything else.
+service TreasuryService {
+  // GetDepositAddress returns the account's deposit address, creating it and its key on the first call. The account ID
+  // is the idempotency key. ledger_account_code is the ledger account deposits are credited to.
+  rpc GetDepositAddress(GetDepositAddressRequest) returns (GetDepositAddressResponse);
+  // EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. It moves no money, and a
+  // repeat is harmless; on a shortfall the caller waits. intent_key ("liq:<date>") names the check in logs and
+  // exceptions.
+  rpc EnsureLiquidity(EnsureLiquidityRequest) returns (EnsureLiquidityResponse);
+  // SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
+  // ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
+  // and makes no second intent, nonce or on-chain transfer. The same key with another amount or recipient is
+  // FailedPrecondition. It returns once the intent is stored, without waiting for confirmations.
+  rpc SendSettlement(SendSettlementRequest) returns (SendSettlementResponse);
+  // GetTransfer returns the transfer for an intent key, with its confirmations. NotFound for an unknown key.
+  rpc GetTransfer(GetTransferRequest) returns (GetTransferResponse);
+  // GetOnChainBalances reads treasury's and the deposit addresses' USDC at one block, for recon.
+  // InvalidArgument when block_number is ahead of the chain.
+  rpc GetOnChainBalances(GetOnChainBalancesRequest) returns (GetOnChainBalancesResponse);
+}
+
+message GetDepositAddressRequest {
+  string account_id = 1;
+}
+
+message GetDepositAddressResponse {
+  string account_id = 1;
+  string address = 2;
+  // "customer:<account_id>".
+  string ledger_account_code = 3;
+}
+
+message EnsureLiquidityRequest {
+  // "liq:<date>".
+  string intent_key = 1;
+  int64 net_minor = 2;
+}
+
+message EnsureLiquidityResponse {
+  // True when balance_minor covers net_minor plus the buffer.
+  bool ready = 1;
+  // Treasury's USDC in whole cents (the sub-cent remainder is dropped).
+  int64 balance_minor = 2;
+  // net_minor plus the buffer minus balance_minor when not ready; 0 when ready.
+  int64 shortfall_minor = 3;
+}
+
+message SendSettlementRequest {
+  // "settlement:<date>".
+  string intent_key = 1;
+  string to_address = 2;
+  // The transfer moves exactly amount_minor * 10_000 base units.
+  int64 amount_minor = 3;
+}
+
+message SendSettlementResponse {
+  Transfer transfer = 1;
+}
+
+message GetTransferRequest {
+  string intent_key = 1;
+}
+
+message GetTransferResponse {
+  Transfer transfer = 1;
+}
+
+// Transfer is one on-chain movement treasury sends, found by its intent key.
+message Transfer {
+  // The cause: "settlement:<date>", "sweep:<tx_hash>:<log_index>" or "cancel:<intent_key>".
+  string intent_key = 1;
+  // settlement, sweep or cancel.
+  string kind = 2;
+  string from = 3;
+  string to = 4;
+  int64 amount_base = 5;
+  // The nonce allocated to the intent; a cancel uses the nonce of the intent the signer refused.
+  uint64 nonce = 6;
+  // The hash of the newest attempt; empty until something is signed.
+  string tx_hash = 7;
+  // intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted or
+  // refused), cancelled (its nonce was used by its cancel transfer).
+  string status = 8;
+  // Confirmations of the newest attempt's block; 0 until it is mined.
+  int32 confirmations = 9;
+}
+
+message GetOnChainBalancesRequest {
+  // 0 means the newest block with 10 confirmations.
+  uint64 block_number = 1;
+}
+
+// Every amount is read at block_number, so ledger and chain are compared at the same height.
+message GetOnChainBalancesResponse {
+  uint64 block_number = 1;
+  string block_hash = 2;
+  string treasury_address = 3;
+  int64 treasury_base = 4;
+  // The sum over every deposit address, dust included.
+  int64 deposit_addresses_base = 5;
+  // The part of deposit_addresses_base that is below one cent per deposit and is never swept.
+  int64 dust_base = 6;
+  // Items still in flight at that block: they explain a difference and are not breaks.
+  repeated Pending pending = 7;
+}
+
+message Pending {
+  // deposit (seen, not yet credited), sweep or settlement (sent, not yet confirmed).
+  string kind = 1;
+  // The deposit's "<tx_hash>:<log_index>" or the transfer's intent key.
+  string ref = 2;
+  int64 amount_base = 3;
+}

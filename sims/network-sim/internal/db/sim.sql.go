@@ -326,6 +326,24 @@ func (q *Queries) GetReply(ctx context.Context, arg GetReplyParams) (Idempotency
 	return i, err
 }
 
+const getSettlementStatus = `-- name: GetSettlementStatus :one
+select f.net_minor, coalesce(s.tx_hash, '')::text as tx_hash
+from clearing_files f left join settlements s on s.business_date = f.business_date
+where f.business_date = $1
+`
+
+type GetSettlementStatusRow struct {
+	NetMinor int64
+	TxHash   string
+}
+
+func (q *Queries) GetSettlementStatus(ctx context.Context, businessDate time.Time) (GetSettlementStatusRow, error) {
+	row := q.db.QueryRow(ctx, getSettlementStatus, businessDate)
+	var i GetSettlementStatusRow
+	err := row.Scan(&i.NetMinor, &i.TxHash)
+	return i, err
+}
+
 const insertAuthorization = `-- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
                             transmitted_at, business_date, status, created_at, updated_at)
@@ -501,6 +519,31 @@ func (q *Queries) InsertReversal(ctx context.Context, arg InsertReversalParams) 
 	return err
 }
 
+const insertSettlement = `-- name: InsertSettlement :exec
+insert into settlements (tx_hash, log_index, block_number, amount_base, created_at)
+values ($1, $2, $3, $4, $5)
+on conflict (tx_hash, log_index) do nothing
+`
+
+type InsertSettlementParams struct {
+	TxHash      string
+	LogIndex    int32
+	BlockNumber int64
+	AmountBase  int64
+	Now         time.Time
+}
+
+func (q *Queries) InsertSettlement(ctx context.Context, arg InsertSettlementParams) error {
+	_, err := q.db.Exec(ctx, insertSettlement,
+		arg.TxHash,
+		arg.LogIndex,
+		arg.BlockNumber,
+		arg.AmountBase,
+		arg.Now,
+	)
+	return err
+}
+
 const leaveReversalUnanswered = `-- name: LeaveReversalUnanswered :exec
 update reversals set status = 'unanswered', updated_at = $1
 where lifecycle_id = $2 and stan = $3 and status = 'sent'
@@ -576,6 +619,30 @@ func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time
 	return items, nil
 }
 
+const listUnmatchedSettlements = `-- name: ListUnmatchedSettlements :many
+select id from settlements where business_date is null order by id
+`
+
+func (q *Queries) ListUnmatchedSettlements(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listUnmatchedSettlements)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockBusinessDate = `-- name: LockBusinessDate :one
 select open_date, next_seq from business_date for update
 `
@@ -591,6 +658,34 @@ func (q *Queries) LockBusinessDate(ctx context.Context) (LockBusinessDateRow, er
 	var i LockBusinessDateRow
 	err := row.Scan(&i.OpenDate, &i.NextSeq)
 	return i, err
+}
+
+const lockSettlementScan = `-- name: LockSettlementScan :one
+select next_block from settlement_scan for update
+`
+
+// Takes the cursor's row lock, so one poller scans at a time.
+func (q *Queries) LockSettlementScan(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, lockSettlementScan)
+	var next_block int64
+	err := row.Scan(&next_block)
+	return next_block, err
+}
+
+const matchSettlement = `-- name: MatchSettlement :exec
+update settlements s set business_date = (
+  select f.business_date from clearing_files f
+  where f.net_minor > 0 and f.net_minor * 10000 = s.amount_base
+    and not exists (select 1 from settlements o where o.business_date = f.business_date)
+  order by f.business_date limit 1)
+where s.id = $1 and s.business_date is null
+`
+
+// Marks the oldest closed day with no payment yet whose net, in base units, is this log's amount. A zero net is never
+// matched: a zero log would pay every empty day.
+func (q *Queries) MatchSettlement(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, matchSettlement, id)
+	return err
 }
 
 const nextLifecycleID = `-- name: NextLifecycleID :one
@@ -656,6 +751,15 @@ func (q *Queries) SetMerchantKey(ctx context.Context, arg SetMerchantKeyParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setSettlementScan = `-- name: SetSettlementScan :exec
+update settlement_scan set next_block = $1
+`
+
+func (q *Queries) SetSettlementScan(ctx context.Context, nextBlock int64) error {
+	_, err := q.db.Exec(ctx, setSettlementScan, nextBlock)
+	return err
 }
 
 const spendPaymentToken = `-- name: SpendPaymentToken :one

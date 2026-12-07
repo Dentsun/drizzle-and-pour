@@ -4,8 +4,9 @@
 SERVICE_KEYS := deploy/compose/.env.services
 COMPOSE_ENV = $(if $(filter services,$(STACKS)),--env-file $(SERVICE_KEYS))
 
-# Compose builds an image only when it is missing, so naming the services stack rebuilds: what runs is what ships.
-COMPOSE_UP_FLAGS = $(if $(filter services,$(STACKS)),--build)
+# Compose builds an image only when it is missing, so up always rebuilds the images of the files it joins (the services,
+# and the chain stack's token-deploy): what runs is what ships. Layer caching keeps an unchanged rebuild fast.
+COMPOSE_UP_FLAGS = --build
 
 up: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
 
@@ -16,3 +17,19 @@ down: export DRIZZLE_ACCOUNTS_JWT_KEY ?= unused
 
 $(SERVICE_KEYS):
 	@umask 077; p=$$(openssl rand -hex 32) && j=$$(openssl rand -hex 32) && test -n "$$p" && test -n "$$j" && printf 'DRIZZLE_PAN_HMAC_KEY=%s\nDRIZZLE_ACCOUNTS_JWT_KEY=%s\n' "$$p" "$$j" > $@
+
+# What the host-process runs (make test-e2e, make load) need running: the infrastructure, Anvil with the mock token, and the
+# signer. The signer is the one service that is never a host process (it needs cgo and SoftHSM2 on Linux), so its container is
+# started alone, after the migrations and the connectors, with --no-deps. Compose still reads every file the services file
+# refers to, so the signer's file list names postgres, kafka and temporal too, and needs the key file to interpolate it.
+# Teardown: make down STACKS="postgres kafka temporal obs chain services"
+HOST_STACKS = postgres kafka temporal obs chain
+SIGNER_STACKS = postgres kafka temporal chain services
+SIGNER_FILES = $(addprefix -f deploy/compose/compose.,$(addsuffix .yml,$(SIGNER_STACKS)))
+
+.PHONY: host-stack
+host-stack: $(SERVICE_KEYS)
+	$(MAKE) up STACKS="$(HOST_STACKS)"
+	$(MAKE) migrate
+	$(MAKE) connectors
+	docker compose --env-file $(SERVICE_KEYS) $(SIGNER_FILES) up -d --wait --build --no-deps signer

@@ -44,7 +44,7 @@ func collect(t *testing.T, c *kafka.Consumer, n int) []kafka.Record {
 }
 
 // The migrated accounts database runs behind the committed accounts connector: what the service commits arrives on the
-// account, card and agent topics keyed as the catalog says, with the type and traceparent as headers and the Envelope as
+// account, card and sub-account topics keyed as the catalog says, with the type and traceparent as headers and the Envelope as
 // the value.
 func TestEvents_ReachKafkaThroughDebezium(t *testing.T) {
 	stack := outboxtest.StartDB(t, "accounts", accountstest.Provision)
@@ -64,7 +64,7 @@ func TestEvents_ReachKafkaThroughDebezium(t *testing.T) {
 	e := &env{db: &accountstest.DB{Owner: stack.Pool}, ledger: fake, srv: srv, url: ts.URL}
 
 	consumers := map[string]*kafka.Consumer{}
-	for _, topic := range []string{"drizzle.account.v1", "drizzle.card.v1", "drizzle.agent.v1"} {
+	for _, topic := range []string{"drizzle.account.v1", "drizzle.card.v1", "drizzle.subaccount.v1"} {
 		c, err := kafka.NewConsumer(stack.Brokers, "accounts-it-"+topic, topic)
 		if err != nil {
 			t.Fatal(err)
@@ -93,13 +93,13 @@ func TestEvents_ReachKafkaThroughDebezium(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	e.mustDo(t, http.StatusOK, "PATCH", "/v1/cards/"+card.Id.String(), alice.Token, "", `{"status":"frozen"}`)
-	agent := e.createAgent(t, http.StatusCreated, alice, botBody).Agent
+	subaccount := e.createSubaccount(t, http.StatusCreated, alice, botBody).Subaccount
 
 	// Each record: topic, key and type from the catalog; the envelope agrees with the headers.
 	want := map[string][]struct{ typ, key string }{
-		"drizzle.account.v1": {{"account.created", alice.AccountID.String()}},
-		"drizzle.card.v1":    {{"card.created", card.Id.String()}, {"card.updated", card.Id.String()}},
-		"drizzle.agent.v1":   {{"agent.created", alice.AccountID.String()}},
+		"drizzle.account.v1":    {{"account.created", alice.AccountID.String()}},
+		"drizzle.card.v1":       {{"card.created", card.Id.String()}, {"card.updated", card.Id.String()}},
+		"drizzle.subaccount.v1": {{"subaccount.created", alice.AccountID.String()}},
 	}
 	for topic, wants := range want {
 		recs := collect(t, consumers[topic], len(wants))
@@ -117,10 +117,10 @@ func TestEvents_ReachKafkaThroughDebezium(t *testing.T) {
 			if wants[i].typ == "card.created" && !strings.HasPrefix(r.Headers["traceparent"], "00-"+traceID+"-") {
 				t.Fatalf("%s traceparent header = %q, want a child of the request's trace %s", wants[i].typ, r.Headers["traceparent"], traceID)
 			}
-			if env.Type == "agent.created" {
-				var m eventsv1.AgentCreated
-				if err := env.Payload.UnmarshalTo(&m); err != nil || m.Agent.AgentId != agent.Id.String() || m.Agent.Version != 1 || len(m.Agent.CardPanHmac) != 32 {
-					t.Fatalf("agent.created = %v (%v)", &m, err)
+			if env.Type == "subaccount.created" {
+				var m eventsv1.SubaccountCreated
+				if err := env.Payload.UnmarshalTo(&m); err != nil || m.Subaccount.SubaccountId != subaccount.Id.String() || m.Subaccount.Version != 1 || len(m.Subaccount.CardPanHmac) != 32 {
+					t.Fatalf("subaccount.created = %v (%v)", &m, err)
 				}
 			}
 		}
