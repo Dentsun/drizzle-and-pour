@@ -65,11 +65,12 @@ type provisionedRule struct {
 	} `json:"data"`
 }
 
+// rules is the provisioned rules, or nil while Grafana does not answer yet.
 func (g grafana) rules(t *testing.T) []provisionedRule {
 	t.Helper()
 	var rs []provisionedRule
-	if s := g.get(t, "/api/v1/provisioning/alert-rules", &rs); s != http.StatusOK {
-		t.Fatalf("alert rules: HTTP %d", s)
+	if g.get(t, "/api/v1/provisioning/alert-rules", &rs) != http.StatusOK {
+		return nil
 	}
 	return rs
 }
@@ -105,7 +106,9 @@ func TestGrafana_DashboardsAndAlertsProvisioned(t *testing.T) {
 	})
 
 	// The first evaluation is within the group interval (1m). A rule whose query or expression does not run reports
-	// health "error"; "nodata" is fine for a series nothing exports yet.
+	// health "error", and so does one that ran before Prometheus was ready, until its next evaluation a minute later:
+	// an error is "not yet", and a rule still in error at the deadline fails the test (the log names it). "nodata" is
+	// fine for a series nothing exports yet.
 	eventually(t, "every rule evaluated without error", 3*time.Minute, func() bool {
 		var res struct {
 			Data struct {
@@ -124,7 +127,7 @@ func TestGrafana_DashboardsAndAlertsProvisioned(t *testing.T) {
 		for _, grp := range res.Data.Groups {
 			for _, r := range grp.Rules {
 				if r.Health == "error" {
-					t.Fatalf("rule %q reports health error", r.Name)
+					t.Logf("rule %q reports health error; waiting for its next evaluation", r.Name)
 				}
 				if r.Health == "ok" || r.Health == "nodata" {
 					evaluated++

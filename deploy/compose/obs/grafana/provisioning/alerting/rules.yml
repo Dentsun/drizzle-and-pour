@@ -1,5 +1,5 @@
 apiVersion: 1
-# Grafana-managed alert rules, provisioned from this file. Read-only in the UI. See ../../README.md.
+# Grafana-managed alert rules, provisioned from this file. Read-only in the UI. See ../../../README.md.
 # Each rule is query (A), reduce (B), threshold (C). Thresholds are in the metric's own units: base units for the
 # treasury balances (USDC 6 decimals, ETH in wei), seconds for ages.
 groups:
@@ -226,7 +226,7 @@ groups:
           severity: critical
         annotations:
           summary: 'A business day is not settled 30 minutes after its close.'
-          description: 'drizzle_settlement_pending_seconds is above 1800. Open the Pour dashboard and the ops view: the day is blocked or the transfer has not confirmed.'
+          description: 'drizzle_settlement_pending_seconds is above 1800. Open the Pour dashboard and check the day''s batch: it is blocked or its transfer has not confirmed.'
         data:
           - refId: A
             relativeTimeRange:
@@ -382,7 +382,7 @@ groups:
           severity: warning
         annotations:
           summary: 'A reconciliation exception has been open for more than an hour.'
-          description: 'drizzle_recon_exception_max_age_seconds is above 3600. Resolve it in the ops view or with drizzlectl.'
+          description: 'drizzle_recon_exception_max_age_seconds is above 3600. Once handled, close it with `drizzlectl resolve --id ID --note N`.'
         data:
           - refId: A
             relativeTimeRange:
@@ -486,7 +486,7 @@ groups:
           severity: critical
         annotations:
           summary: 'A transfer ended unverified in the last 10 minutes.'
-          description: 'Treasury could not check a transfer''s result, so its day is blocked. Resolve it with ResolveUnverified from the ops view or drizzlectl.'
+          description: 'Treasury could not check a transfer''s result, so its day is blocked. Check the chain, then settle it with `drizzlectl resolve-unverified`.'
         data:
           - refId: A
             relativeTimeRange:
