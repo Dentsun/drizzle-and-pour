@@ -286,6 +286,42 @@ func TestModeSwitch_PatchesTheModeTheFormNames(t *testing.T) {
 	}
 }
 
+// submitShowAddress posts the switch's "show" form and names the outcome: where it sends the browser.
+func (g *rig) submitShowAddress() (string, error) {
+	rec := g.do("POST", "/account/mode", url.Values{"deposit_address": {"show"}}, g.fake.bearer)
+	if rec.Code != http.StatusSeeOther {
+		return "", fmt.Errorf("got %d: %s", rec.Code, rec.Body.String())
+	}
+	return rec.Header().Get("Location"), nil
+}
+
+// onlyShowPatches fails unless every PATCH the switch sent asked for usdc_visible: a toggle would flip it back.
+func onlyShowPatches(t *testing.T, g *rig, want int) {
+	t.Helper()
+	g.fake.mu.Lock()
+	defer g.fake.mu.Unlock()
+	if len(g.fake.patches) != want {
+		t.Fatalf("%d patches, want %d", len(g.fake.patches), want)
+	}
+	for _, p := range g.fake.patches {
+		if p != `{"mode":"usdc_visible"}` {
+			t.Fatalf("patch %s, want every one to set usdc_visible", p)
+		}
+	}
+}
+
+func TestModeSwitch_Duplicate(t *testing.T) {
+	g := newRig(t)
+	idempotencytest.Duplicate(t, g.submitShowAddress)
+	onlyShowPatches(t, g, 2)
+}
+
+func TestModeSwitch_Concurrent(t *testing.T) {
+	g := newRig(t)
+	idempotencytest.Concurrent(t, 8, g.submitShowAddress)
+	onlyShowPatches(t, g, 8)
+}
+
 func TestModeSwitch_ExpiredSession_GoesToLogin(t *testing.T) {
 	g := newRig(t)
 	g.fake.expired = true
