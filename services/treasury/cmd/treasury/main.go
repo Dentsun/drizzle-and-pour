@@ -114,10 +114,15 @@ func run(ctx context.Context) error {
 	clk := clock.System()
 	w := worker.New(tc, transfer.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(transfer.Transfer)
-	w.RegisterActivity(&transfer.Activities{
+	acts := &transfer.Activities{
 		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID,
 		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter,
-	})
+	}
+	if cfg.CrashPoint == config.CrashAfterSubmit {
+		slog.Warn("treasury: crash point set, the first settlement send exits the process", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)
+		acts.AfterSend = crashOnce(cfg.CrashMarker, os.Exit)
+	}
+	w.RegisterActivity(acts)
 	w.RegisterWorkflow(sweep.Sweep)
 	w.RegisterActivity(&sweep.Activities{
 		Pool: pool, Chain: evm, Signer: signer, Ledger: ledger, Clock: clk, ChainID: cfg.ChainID,
@@ -156,4 +161,19 @@ func run(ctx context.Context) error {
 	slog.Info("treasury listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
 		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "ledger", cfg.LedgerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
 	return srv.Serve(ctx, lis)
+}
+
+// crashOnce is the chaos test's after_submit hook: unless marker exists, it creates it and exits with code 3, so a
+// restarted process with the same configuration runs on. A marker that cannot be written means no crash, never a loop.
+func crashOnce(marker string, exit func(int)) func(string) {
+	return func(intentKey string) {
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // a path the operator set for the test
+		if err != nil {
+			return
+		}
+		_, _ = f.WriteString(intentKey + "\n")
+		_ = f.Close()
+		slog.Error("treasury: crash point after_submit, exiting", "intent_key", intentKey)
+		exit(3)
+	}
 }

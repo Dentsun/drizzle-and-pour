@@ -13,6 +13,7 @@ var vars = []string{
 	"DRIZZLE_TEMPORAL_TARGET", "DRIZZLE_SIGNER_TARGET", "DRIZZLE_CHAIN_ID", "DRIZZLE_CHAIN_RPC_URL", "DRIZZLE_USDC_ADDRESS",
 	"DRIZZLE_TREASURY_CONFIRMATIONS", "DRIZZLE_TREASURY_STUCK_AFTER", "DRIZZLE_TREASURY_BUFFER_MINOR",
 	"DRIZZLE_LEDGER_TARGET", "DRIZZLE_TREASURY_CAPITAL_SOURCES", "DRIZZLE_TREASURY_EIP712_NAME", "DRIZZLE_TREASURY_EIP712_VERSION",
+	"DRIZZLE_TREASURY_CRASH_POINT", "DRIZZLE_TREASURY_CRASH_MARKER",
 }
 
 func clearEnv(t *testing.T) {
@@ -59,6 +60,32 @@ func TestLoad_BadValues_Error(t *testing.T) {
 				t.Fatalf("%s=%q was accepted", c.name, c.value)
 			}
 		})
+	}
+}
+
+// The crash point is a test hook: off unless set, only after_submit is known, and it needs a marker so it fires once.
+func TestLoad_CrashPoint_DefaultOffUnknownRefused(t *testing.T) {
+	clearEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CrashPoint != "" || cfg.CrashMarker != "" {
+		t.Fatalf("crash point %q marker %q, want both off by default", cfg.CrashPoint, cfg.CrashMarker)
+	}
+
+	t.Setenv("DRIZZLE_TREASURY_CRASH_POINT", "after_submit")
+	if _, err := Load(); err == nil {
+		t.Fatal("after_submit without a marker was accepted")
+	}
+	t.Setenv("DRIZZLE_TREASURY_CRASH_MARKER", "/tmp/crashed")
+	if cfg, err = Load(); err != nil || cfg.CrashPoint != "after_submit" || cfg.CrashMarker != "/tmp/crashed" {
+		t.Fatalf("cfg %q %q err %v, want after_submit and the marker", cfg.CrashPoint, cfg.CrashMarker, err)
+	}
+
+	t.Setenv("DRIZZLE_TREASURY_CRASH_POINT", "before_sign")
+	if _, err := Load(); err == nil {
+		t.Fatal("an unknown crash point was accepted")
 	}
 }
 

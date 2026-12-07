@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -39,6 +40,9 @@ type Activities struct {
 	ChainID       uint64
 	Confirmations int
 	StuckAfter    time.Duration
+	// AfterSend, when set, runs in Submit for a settlement once the node has the transaction and before it is recorded
+	// as sent. It is nil except in the chaos test, which exits the process there.
+	AfterSend func(intentKey string)
 }
 
 // Attempt is one stored signature of a transfer.
@@ -171,6 +175,9 @@ func (a *Activities) Submit(ctx context.Context, intentKey string, attempt int) 
 	}
 	if err := a.Chain.Send(ctx, at.RawTx); err != nil {
 		return err
+	}
+	if a.AfterSend != nil && strings.HasPrefix(intentKey, "settlement:") {
+		a.AfterSend(intentKey)
 	}
 	now := a.Clock.Now()
 	return pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {

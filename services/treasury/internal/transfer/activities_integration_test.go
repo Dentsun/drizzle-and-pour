@@ -408,6 +408,35 @@ func TestTransfer_CrashAfterSubmitBeforeRecord_OneTransfer(t *testing.T) {
 	}
 }
 
+// The chaos test's crash hook runs after the node has the transaction and before treasury records it as sent, and only
+// for a settlement: a sweep or a cancel goes through Submit without it.
+func TestSubmit_CrashHook_FiresAfterSendBeforeRecord(t *testing.T) {
+	e := treasurytest.Start(t)
+	var fired []string
+	e.Acts.AfterSend = func(intentKey string) {
+		fired = append(fired, intentKey)
+		at := e.Attempts(t, intentKey)[0]
+		if at.SubmittedAt != nil {
+			t.Errorf("%s: the hook ran after submitted_at was recorded", intentKey)
+		}
+		if _, pending, err := e.Anvil.Client.TransactionByHash(context.Background(), common.HexToHash(*at.TxHash)); err != nil || !pending {
+			t.Errorf("%s: the node has no pending transaction %s (pending %v, err %v)", intentKey, *at.TxHash, pending, err)
+		}
+	}
+	const sweepKey = "sweep:0x0000000000000000000000000000000000000000000000000000000000000001:0"
+	e.Settle(t, key, recipient(t), 100)
+	e.Settle(t, sweepKey, recipient(t), 100)
+	e.SignAndSubmit(t, key, 1)
+	e.SignAndSubmit(t, sweepKey, 1)
+
+	if !slices.Equal(fired, []string{key}) {
+		t.Fatalf("the hook fired for %v, want only %s", fired, key)
+	}
+	if e.Attempts(t, key)[0].SubmittedAt == nil {
+		t.Error("Submit returned without recording submitted_at")
+	}
+}
+
 func TestTransfer_Reverted_FailedAndEvent(t *testing.T) {
 	e := treasurytest.Start(t)
 	e.Settle(t, key, recipient(t), treasurytest.StartCents+1)

@@ -70,6 +70,7 @@ Every deposit is keyed by its log, `<tx_hash>:<log_index>`, so a rescan, a dupli
 | `DRIZZLE_LEDGER_TARGET` | `localhost:9101` | ledger gRPC, for deposit, capital, suspense and sweep postings |
 | `DRIZZLE_TREASURY_CAPITAL_SOURCES` | `0x0000000000000000000000000000000000000000` | comma-separated senders whose transfers to treasury are capital; setting it replaces the default, so a testnet run can leave out the zero address |
 | `DRIZZLE_TREASURY_EIP712_NAME`, `_VERSION` | `USDC`, `2` | the token's EIP-712 domain; treasury refuses to start when the token reports another |
+| `DRIZZLE_TREASURY_CRASH_POINT`, `_CRASH_MARKER` | empty | test hook, unset everywhere but `make test-chaos`: `after_submit` exits the process once, after a settlement's transaction reaches the node and before it is recorded as sent; the marker file, required with it, is created first so a restart runs on |
 
 A malformed value stops the service at startup.
 
@@ -77,7 +78,7 @@ In the services stack (`compose.services.yml`) treasury is a container on `127.0
 
 ## Failure modes
 
-- Crash after submit: on restart it reads the stored hash and the on-chain nonce; intent before effect means one transfer (INV-7).
+- Crash after submit: on restart it reads the stored hash and the on-chain nonce; intent before effect means one transfer (INV-7). `make test-chaos` kills the real process at that point and checks the day still pays once (`test/chaos`).
 - Stuck transaction: re-signed on the same nonce with higher fees; only one can be mined.
 - Reorg before 10 confirmations: the stored raw transaction is resubmitted. An orphaned deposit is never credited; a deposit mined again in a new block goes back to `detected` and is credited once. A reorg deeper than the confirmation count is out of scope (finality assumption).
 - Crash after a deposit's posting and before `credited`: the next tick posts again and the ledger replays the key.

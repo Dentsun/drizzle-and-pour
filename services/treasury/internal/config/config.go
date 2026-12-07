@@ -48,7 +48,14 @@ type Config struct {
 	// TokenName and TokenVersion are the token's EIP-712 domain; treasury refuses to start when the token reports others
 	// (DRIZZLE_TREASURY_EIP712_NAME and _VERSION, default USDC and 2).
 	TokenName, TokenVersion string
+	// CrashPoint is a test hook for the chaos test (DRIZZLE_TREASURY_CRASH_POINT): empty is off, after_submit exits the
+	// process once, right after a settlement transaction is sent and before it is recorded. CrashMarker
+	// (DRIZZLE_TREASURY_CRASH_MARKER, required with it) is the file whose existence stops it firing again.
+	CrashPoint, CrashMarker string
 }
+
+// CrashAfterSubmit is the one known CrashPoint.
+const CrashAfterSubmit = "after_submit"
 
 // Load reads the configuration; empty or unset variables mean the default.
 func Load() (Config, error) {
@@ -92,6 +99,13 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CAPITAL_SOURCES: %q is not a hex address", a)
 		}
 		cfg.CapitalSources = append(cfg.CapitalSources, common.HexToAddress(a))
+	}
+	cfg.CrashPoint, cfg.CrashMarker = os.Getenv("DRIZZLE_TREASURY_CRASH_POINT"), os.Getenv("DRIZZLE_TREASURY_CRASH_MARKER")
+	switch {
+	case cfg.CrashPoint != "" && cfg.CrashPoint != CrashAfterSubmit:
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT must be empty or %s", CrashAfterSubmit)
+	case cfg.CrashPoint != "" && cfg.CrashMarker == "":
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT needs DRIZZLE_TREASURY_CRASH_MARKER, the file that stops it firing twice")
 	}
 	return cfg, nil
 }
