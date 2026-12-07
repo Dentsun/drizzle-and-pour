@@ -6,7 +6,8 @@
 # Re-running is safe. Sign-up replays by email, the bank transfer and the tap and capture carry keys derived from Ada's
 # account and card, and the closed day is remembered, so a second run changes nothing. The API shows a card number once, so
 # the card, the generated password and the closed day are kept in an owner-only file (DRIZZLE_DEMO_STATE). The file is
-# checked against the account sign-up returns, so after `make down` the story starts over.
+# checked against the customer sign-up returns (the account ID is derived from the email, so it survives `make down`; the
+# customer ID is made by the database), so after `make down` the story starts over.
 set -eu
 
 CTL=${DRIZZLE_CTL:-drizzlectl}
@@ -23,8 +24,8 @@ field() { sed -n "s/^$1 //p" | sed -n 1p; }
 
 save() {
 	(umask 077 && mkdir -p "$(dirname "$STATE")")
-	(umask 077 && printf 'PASSWORD=%s\nACCOUNT=%s\nCARD_ID=%s\nCARD_NUMBER=%s\nCARD_EXPIRY=%s\nCLOSED=%s\n' \
-		"$PASSWORD" "$ACCOUNT" "$CARD_ID" "$CARD_NUMBER" "$CARD_EXPIRY" "$CLOSED" >"$STATE")
+	(umask 077 && printf 'PASSWORD=%s\nCUSTOMER=%s\nACCOUNT=%s\nCARD_ID=%s\nCARD_NUMBER=%s\nCARD_EXPIRY=%s\nCLOSED=%s\n' \
+		"$PASSWORD" "$CUSTOMER" "$ACCOUNT" "$CARD_ID" "$CARD_NUMBER" "$CARD_EXPIRY" "$CLOSED" >"$STATE")
 }
 
 # tap AMOUNT [tap flags] taps Ada's card and prints drizzlectl's answer.
@@ -48,7 +49,7 @@ await_code() {
 	done
 }
 
-PASSWORD='' ACCOUNT='' CARD_ID='' CARD_NUMBER='' CARD_EXPIRY='' CLOSED=''
+PASSWORD='' CUSTOMER='' ACCOUNT='' CARD_ID='' CARD_NUMBER='' CARD_EXPIRY='' CLOSED=''
 if [ -f "$STATE" ]; then
 	# shellcheck disable=SC1090 # the file is written by save() above: names and hex or digits only
 	. "$STATE"

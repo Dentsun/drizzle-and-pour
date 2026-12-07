@@ -103,12 +103,12 @@ func TestDemoScript_NewDatabase_StartsTheStoryOver(t *testing.T) {
 	if out, err := r.once(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	r.extra = []string{"FAKE_ACCOUNT=acct-2"} // make down, then make demo: sign-up returns a new account
+	r.extra = []string{"FAKE_CUSTOMER=c2"} // make down, then make demo: the account ID is derived from the email and comes back the same, the customer is new
 	if out, err := r.once(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if r.calls("card issue") != 2 || r.calls("close-day") != 2 {
-		t.Errorf("%d cards and %d closes for two accounts, want a card and a close each", r.calls("card issue"), r.calls("close-day"))
+		t.Errorf("%d cards and %d closes for two databases, want a card and a close each", r.calls("card issue"), r.calls("close-day"))
 	}
 }
 

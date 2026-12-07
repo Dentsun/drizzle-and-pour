@@ -5,7 +5,7 @@ echo "$*" >>"$D/log"
 case $1 in
 signup)
 	[ -z "${FAKE_REFUSE_SIGNUP:-}" ] || { echo "drizzlectl: idempotency_conflict (HTTP 409)" >&2; exit 1; }
-	printf 'customer_id c1\naccount_id %s\n' "${FAKE_ACCOUNT:-acct-1}" ;;
+	printf 'customer_id %s\naccount_id acct-1\n' "${FAKE_CUSTOMER:-c1}" ;;
 login) echo "logged in" ;;
 card)
 	case $2 in
