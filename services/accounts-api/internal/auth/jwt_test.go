@@ -98,7 +98,7 @@ func TestJWT_ClientTokenRoundTrip(t *testing.T) {
 	}
 	got, err := tk.Verify(signed)
 	if err != nil || got.CustomerID != customer || got.ClientID != client || !got.IsClient() || !got.HasScope("sub-accounts") || got.HasScope("other") {
-		t.Fatalf("verify = %+v, %v; want customer %v, client %v, scope agents", got, err, customer, client)
+		t.Fatalf("verify = %+v, %v; want customer %v, client %v, scope sub-accounts", got, err, customer, client)
 	}
 	own, _ := tk.Issue(customer)
 	if p, _ := tk.Verify(own); p.HasScope("sub-accounts") {
