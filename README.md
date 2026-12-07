@@ -153,7 +153,7 @@ platform/        shared Go packages, no business rules
 proto/, gen/     gRPC and event contracts, generated code
 contracts/       Foundry project for the mock USDC token
 deploy/          Docker Compose and k3s manifests
-test/            end-to-end, chaos and load suites
+test/            end-to-end, chaos, load and browser (ui) suites
 docs/adr/        architecture decision records
 ```
 

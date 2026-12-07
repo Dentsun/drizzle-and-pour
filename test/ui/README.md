@@ -1,0 +1,39 @@
+# UI tests
+
+Browser tests for the dashboard, written with Playwright (ADR 0086). They load the same pages a visitor sees and fail the way a visitor would notice: a page that does not render, a console error, a chain address on screen.
+
+## Rules
+
+- Tests use the public dashboard URL only. They never call internal gRPC or the simulators.
+- A test that needs a customer signs up with a unique email. No test writes to a shared database.
+- Each repository tests its own pages. The cross-app purchase journey lives in the shop's repository.
+
+## Run
+
+The dashboard must be running (the services stack serves it on port 8092):
+
+```sh
+make up STACKS="postgres kafka temporal obs services"
+make test-ui
+make down STACKS="postgres kafka temporal obs chain services"
+```
+
+`make test-ui` runs `npm ci` and then `npx playwright test` in this folder. It is not part of `make test`; it runs at the end-of-stream Docker pass.
+
+| Variable | Effect |
+| --- | --- |
+| `DRIZZLE_UI_BASE_URL` | Dashboard address. Default `http://127.0.0.1:8092`. |
+| `PW_HEADED=1` | Open the browser so the run can be watched. |
+
+A failed test keeps a trace in `test-results/`; open it with `npx playwright show-trace <trace.zip>`.
+
+## Setup
+
+- `@playwright/test` is pinned to 1.65.2 (no range) and `package-lock.json` is committed. Node 24 or newer.
+- The browser is not installed by the repo. On a new machine run `npx playwright install chromium` once in this folder; the build must match the pinned version.
+
+## Tests
+
+| File | Checks |
+| --- | --- |
+| `tests/smoke.spec.ts` | The sign-in page renders, logs no console error and shows no `0x` string. |
