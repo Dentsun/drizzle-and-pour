@@ -133,7 +133,7 @@ sequenceDiagram
   CH-->>N: payment seen at 10 confirmations
   PR->>N: GET /v1/settlements/date until settled (bounded wait)
   PR->>R: Run (recon:date): records, transfer, advice, assets
-  Note over O,R: an unknown card, an advice mismatch or a failed transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks
+  Note over O,R: an unknown card, an advice mismatch, a failed transfer or an unverified transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks
 ```
 
 ## Repository layout
