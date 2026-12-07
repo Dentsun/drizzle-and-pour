@@ -1,6 +1,7 @@
 package usdc
 
 import (
+	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -36,6 +37,18 @@ type Authorization struct {
 type Signature struct {
 	V    uint8
 	R, S common.Hash
+}
+
+// SignatureFromBytes splits a 65-byte r‖s‖v signature, as the signer returns it. It refuses any other length and a v
+// other than 27 or 28, the only values the token's ecrecover accepts.
+func SignatureFromBytes(b []byte) (Signature, error) {
+	if len(b) != 65 {
+		return Signature{}, fmt.Errorf("usdc: signature is %d bytes, want 65", len(b))
+	}
+	if b[64] != 27 && b[64] != 28 {
+		return Signature{}, fmt.Errorf("usdc: signature v is %d, want 27 or 28", b[64])
+	}
+	return Signature{V: b[64], R: common.BytesToHash(b[:32]), S: common.BytesToHash(b[32:64])}, nil
 }
 
 func word(v int64) []byte { return common.LeftPadBytes(big.NewInt(v).Bytes(), 32) }

@@ -58,3 +58,5 @@ a.Reorg(1)                         // the newest block is replaced by an empty o
 ```
 
 Also `Snapshot`/`Revert`, `SetNextBaseFee`, `Impersonate`, `SetBalance`, `DropTx`, `WaitReceipt` (fails on a revert) and `WaitMined`. Call `DeployToken` and `Mint` before `SetAutomine(false)`: they wait for a receipt. `anviltest.Image` must equal the image in `deploy/compose/compose.chain.yml` and `contracts/Dockerfile`; a unit test checks it. Chain tests carry the `integration` tag and need Docker.
+
+`anviltest.Attach(t, url, token)` controls a chain that is already running instead, the Compose Anvil in the end-to-end scenarios (`url` is `http://127.0.0.1:8545` by default, `token` the default address above). It has the same helpers, starts and stops nothing, and fills `a.Accounts` with the node's unlocked accounts, `a.Deployer` first. Mint and Send work on a stack whose blocks come every second, but every transaction waits for its receipt, so do not call `SetAutomine` or `Reorg` on a shared stack.

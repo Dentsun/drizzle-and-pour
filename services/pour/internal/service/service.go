@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -81,6 +82,41 @@ func (s *Service) GetBatch(ctx context.Context, req *pourv1.GetBatchRequest) (*p
 	return &pourv1.GetBatchResponse{Batch: batchOf(b)}, nil
 }
 
+// ResumeDay signals the date's blocked run to check again and returns the batch without waiting. Only a batch that is
+// blocked, and not by a bad file (that run failed and nothing waits), is signalled; the batch stays blocked while the
+// run re-checks, so repeats and concurrent calls all signal and answer alike. A run Temporal no longer has (one that
+// completed blocked before runs waited) is FailedPrecondition, never Unavailable, so callers do not retry forever.
+func (s *Service) ResumeDay(ctx context.Context, req *pourv1.ResumeDayRequest) (*pourv1.ResumeDayResponse, error) {
+	date, err := parseDate(req.GetBusinessDate())
+	if err != nil {
+		return nil, err
+	}
+	q := db.New(s.pool)
+	b, err := q.GetBatch(ctx, date)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, status.Error(codes.NotFound, "no batch for this business date")
+	}
+	if err != nil {
+		return nil, internal("resume day", err)
+	}
+	if b.Status != "blocked" || deref(b.BlockReason) == dayclose.BadFileType {
+		return nil, status.Error(codes.FailedPrecondition, "the batch is not blocked by a step that waits for a resume")
+	}
+	err = s.temporal.SignalWorkflow(ctx, dayclose.WorkflowID(req.GetBusinessDate()), "", dayclose.ResumeSignal, nil)
+	var gone *serviceerror.NotFound
+	if errors.As(err, &gone) {
+		return nil, status.Error(codes.FailedPrecondition, "no run waits for this date")
+	}
+	if err != nil {
+		slog.Warn("pour: resume day", "business_date", req.GetBusinessDate(), "err", err)
+		return nil, status.Error(codes.Unavailable, "could not signal the day close; retry")
+	}
+	if b, err = q.GetBatch(ctx, date); err != nil {
+		return nil, internal("resume day", err)
+	}
+	return &pourv1.ResumeDayResponse{Batch: batchOf(b)}, nil
+}
+
 // ListClearingRecords returns the records of the date's accepted file in seq order.
 func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClearingRecordsRequest) (*pourv1.ListClearingRecordsResponse, error) {
 	date, err := parseDate(req.GetBusinessDate())
@@ -111,7 +147,11 @@ func parseDate(s string) (time.Time, error) {
 }
 
 func batchOf(b db.SettlementBatch) *pourv1.Batch {
-	out := &pourv1.Batch{BusinessDate: b.BusinessDate.Format(dateLayout), Status: b.Status, RecordCount: b.RecordCount, NetMinor: b.NetMinor}
+	out := &pourv1.Batch{
+		BusinessDate: b.BusinessDate.Format(dateLayout), Status: b.Status, RecordCount: b.RecordCount, NetMinor: b.NetMinor,
+		AdviceNetMinor: b.AdviceNetMinor, BlockReason: deref(b.BlockReason), TransferIntentKey: deref(b.TransferIntentKey),
+		TxHash: deref(b.TxHash),
+	}
 	if b.FileID != nil {
 		out.FileId = b.FileID.String()
 	}

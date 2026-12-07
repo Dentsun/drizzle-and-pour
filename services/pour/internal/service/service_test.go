@@ -21,3 +21,13 @@ func TestCloseDay_BadDate_InvalidArgument(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeDay_BadDate_InvalidArgument(t *testing.T) {
+	s := service.New(nil, nil, "unused", clock.System())
+	for _, d := range []string{"", "2026-1-05", "2026-02-30"} {
+		_, err := s.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: d})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("ResumeDay(%q): %v, want InvalidArgument", d, err)
+		}
+	}
+}

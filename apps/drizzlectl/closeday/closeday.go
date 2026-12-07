@@ -71,16 +71,16 @@ func CutDay(ctx context.Context, hc *http.Client, simURL, date string) (Cut, err
 	return cut, nil
 }
 
-// Settle starts pour's close of the date and waits until the batch is no longer running: computed, or blocked (a
-// rejected file or an unknown card). Blocked is an answer, not an error; the caller decides what it means. It waits
-// until ctx ends.
+// Settle starts pour's close of the date and waits until the batch stops moving on its own: settled (paid on chain, or a
+// zero net), receivable (a negative net), or blocked (see its block_reason). Running, computed and settling are steps
+// on the way. Blocked is an answer, not an error; the caller decides what it means. It waits until ctx ends.
 func Settle(ctx context.Context, p Pour, date string, poll time.Duration) (*pourv1.Batch, error) {
 	res, err := p.CloseDay(ctx, &pourv1.CloseDayRequest{BusinessDate: date})
 	if err != nil {
 		return nil, err
 	}
 	batch := res.GetBatch()
-	for batch.GetStatus() == "running" {
+	for inProgress(batch.GetStatus()) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -93,4 +93,8 @@ func Settle(ctx context.Context, p Pour, date string, poll time.Duration) (*pour
 		batch = got.GetBatch()
 	}
 	return batch, nil
+}
+
+func inProgress(status string) bool {
+	return status == "running" || status == "computed" || status == "settling"
 }

@@ -10,17 +10,17 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday/closedaytest"
 )
 
-func TestCloseDay_CutsThenClosesEachDayAndWaitsForComputed(t *testing.T) {
+func TestCloseDay_CutsThenClosesEachDayAndWaitsUntilSettledOrReceivable(t *testing.T) {
 	e := newEnv(t)
 	e.days = []string{"2026-12-06", "2026-12-07"}
-	e.pour = &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "computed"}}}
+	e.pour = &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "computed", "settling", "settled"}, "2026-12-07": {"receivable"}}}
 	if code := e.run("close-day", "--days", "2"); code != 0 {
 		t.Fatalf("exit %d: %s", code, e.err.String())
 	}
 	if got := strings.Join(e.pour.Closed, ","); got != "2026-12-06,2026-12-07" {
 		t.Errorf("pour closed %s, want the two dates in order", got)
 	}
-	for _, want := range []string{"business_date 2026-12-06 status computed records 2 net 527", "business_date 2026-12-07 status computed records 2 net 527"} {
+	for _, want := range []string{"business_date 2026-12-06 status settled records 2 net 527\n", "business_date 2026-12-07 status receivable records 2 net 527\n"} {
 		if !strings.Contains(e.out.String(), want) {
 			t.Errorf("output %q lacks %q", e.out.String(), want)
 		}
@@ -50,15 +50,20 @@ func TestCloseDay_DefaultsToOneDayAndReadsThePourTarget(t *testing.T) {
 	}
 }
 
-func TestCloseDay_BlockedBatchStopsTheRunAndExitsNonZero(t *testing.T) {
+// A blocked day ends the run with exit 1 and says why: the line gains the block reason, and stderr points at the
+// exceptions.
+func TestCloseDay_BlockedPrintsReason(t *testing.T) {
 	e := newEnv(t)
 	e.days = []string{"2026-12-06", "2026-12-07"}
-	e.pour = &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"blocked"}}}
+	e.pour = &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "computed", "blocked"}}, BlockReason: "liquidity_shortfall"}
 	if code := e.run("close-day", "--days", "2"); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
-	if !strings.Contains(e.out.String(), "business_date 2026-12-06 status blocked") || !strings.Contains(e.err.String(), "blocked") {
-		t.Errorf("stdout %q stderr %q, want the blocked day shown and named", e.out.String(), e.err.String())
+	if want := "business_date 2026-12-06 status blocked records 2 net 527 block_reason liquidity_shortfall\n"; !strings.Contains(e.out.String(), want) {
+		t.Errorf("stdout %q, want %q", e.out.String(), want)
+	}
+	if !strings.Contains(e.err.String(), "liquidity_shortfall") || !strings.Contains(e.err.String(), "exceptions --date 2026-12-06") {
+		t.Errorf("stderr %q, want the reason and where to look", e.err.String())
 	}
 	if len(e.pour.Closed) != 1 {
 		t.Errorf("pour closed %v, want the run to stop after the blocked day", e.pour.Closed)

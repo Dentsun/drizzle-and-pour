@@ -59,7 +59,7 @@ func (h *Handler) Routes() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/faults", h.getFaults)
 	mux.HandleFunc("PUT /v1/faults", h.putFaults)
-	return mux
+	return traced(mux)
 }
 
 type reply struct {

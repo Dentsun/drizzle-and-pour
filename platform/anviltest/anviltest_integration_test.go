@@ -113,3 +113,43 @@ func TestAnviltest_DeployToken_AtComposeAddress(t *testing.T) {
 		t.Fatalf("balance = %d, want 10004999", got)
 	}
 }
+
+// An off-ledger outflow without a transaction: the balance moves, no Transfer log is written and no nonce is used.
+func TestSetBalanceOf_WritesTheBalanceSlotOnly(t *testing.T) {
+	a := anviltest.Start(t)
+	a.DeployToken()
+	holder := crypto.PubkeyToAddress(mustKey(t).PublicKey)
+	a.Mint(holder, 5_000_000)
+	head, err := a.Client.BlockNumber(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.SetBalanceOf(holder, 4_000_000)
+	if got := a.BalanceOf(holder); got != 4_000_000 {
+		t.Fatalf("balance = %d, want 4000000", got)
+	}
+	a.Mine(1)
+	logs, err := a.Client.FilterLogs(context.Background(), ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(head + 1), Addresses: []common.Address{a.Token}})
+	if err != nil || len(logs) != 0 {
+		t.Fatalf("logs %v err %v, want no token event", logs, err)
+	}
+	a.SetBalanceOf(holder, 5_000_000)
+	if got := a.BalanceOf(holder); got != 5_000_000 {
+		t.Fatalf("balance after the restore = %d, want 5000000", got)
+	}
+}
+
+func TestAttach_SharesTheChainAndTokenOfAnotherClient(t *testing.T) {
+	owner := anviltest.Start(t)
+	token := owner.DeployToken()
+	other := anviltest.Attach(t, owner.URL, token)
+	if len(other.Accounts) < 2 || other.Deployer != other.Accounts[0] || other.Deployer != owner.Deployer {
+		t.Fatalf("attached accounts %v, deployer %s: want the node's unlocked accounts, the first being the deployer %s", other.Accounts, other.Deployer, owner.Deployer)
+	}
+	holder := crypto.PubkeyToAddress(mustKey(t).PublicKey)
+	other.Mint(holder, 12_345)
+	if got := owner.BalanceOf(holder); got != 12_345 {
+		t.Fatalf("balance seen by the starter = %d, want the 12345 minted through the attached client", got)
+	}
+}

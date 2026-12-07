@@ -2,6 +2,8 @@ package pourtest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 )
 
 // FakePolicy is a policy client that resolves the cards added to it. Any other method panics.
@@ -276,4 +280,163 @@ func (f *FakeLedger) Keys() []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// FakeTreasury is a treasury client for the day close: a balance check, one stored transfer per intent key and a
+// scripted GetTransfer. Any method it does not implement panics.
+type FakeTreasury struct {
+	treasuryv1.TreasuryServiceClient
+
+	mu          sync.Mutex
+	balance     int64
+	buffer      int64
+	autoConfirm bool
+	transfers   map[string]*treasuryv1.Transfer
+	effects     map[string]int
+	loseOnce    map[string]bool
+	calls       []*treasuryv1.SendSettlementRequest
+}
+
+// NewFakeTreasury returns a FakeTreasury holding nothing, with no buffer.
+func NewFakeTreasury() *FakeTreasury {
+	return &FakeTreasury{transfers: map[string]*treasuryv1.Transfer{}, effects: map[string]int{}, loseOnce: map[string]bool{}}
+}
+
+// SetBalance sets treasury's USDC in cents.
+func (f *FakeTreasury) SetBalance(minor int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.balance = minor
+}
+
+// SetBuffer sets what treasury must hold beyond the net, in cents.
+func (f *FakeTreasury) SetBuffer(minor int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.buffer = minor
+}
+
+// AutoConfirm makes every new transfer confirmed at once, for tests that run the whole close.
+func (f *FakeTreasury) AutoConfirm() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoConfirm = true
+}
+
+// LoseReplyOnce makes the first SendSettlement under key store its transfer, then fail with Unavailable.
+func (f *FakeTreasury) LoseReplyOnce(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loseOnce[key] = true
+}
+
+// EnsureLiquidity answers ready when the balance covers the net plus the buffer, and the shortfall otherwise.
+func (f *FakeTreasury) EnsureLiquidity(_ context.Context, in *treasuryv1.EnsureLiquidityRequest, _ ...grpc.CallOption) (*treasuryv1.EnsureLiquidityResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	need := in.GetNetMinor() + f.buffer
+	if f.balance >= need {
+		return &treasuryv1.EnsureLiquidityResponse{Ready: true, BalanceMinor: f.balance}, nil
+	}
+	return &treasuryv1.EnsureLiquidityResponse{BalanceMinor: f.balance, ShortfallMinor: need - f.balance}, nil
+}
+
+// SendSettlement stores one transfer per intent key, submitted with a hash made from the key, and returns it again on
+// a repeat. The same key with another amount or recipient is FailedPrecondition.
+func (f *FakeTreasury) SendSettlement(_ context.Context, in *treasuryv1.SendSettlementRequest, _ ...grpc.CallOption) (*treasuryv1.SendSettlementResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, proto.Clone(in).(*treasuryv1.SendSettlementRequest))
+	base := in.GetAmountMinor() * 10_000
+	t, ok := f.transfers[in.GetIntentKey()]
+	switch {
+	case !ok:
+		sum := sha256.Sum256([]byte(in.GetIntentKey()))
+		t = &treasuryv1.Transfer{IntentKey: in.GetIntentKey(), Kind: "settlement", To: in.GetToAddress(), AmountBase: base,
+			TxHash: "0x" + hex.EncodeToString(sum[:]), Status: "submitted"}
+		if f.autoConfirm {
+			t.Status, t.Confirmations = "confirmed", 10
+		}
+		f.transfers[in.GetIntentKey()] = t
+		f.effects[in.GetIntentKey()]++
+	case t.GetTo() != in.GetToAddress() || t.GetAmountBase() != base:
+		return nil, status.Error(codes.FailedPrecondition, "intent key already names another transfer")
+	}
+	if f.loseOnce[in.GetIntentKey()] {
+		delete(f.loseOnce, in.GetIntentKey())
+		return nil, status.Error(codes.Unavailable, "reply lost")
+	}
+	return &treasuryv1.SendSettlementResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}, nil
+}
+
+// GetTransfer returns the key's transfer, or NotFound.
+func (f *FakeTreasury) GetTransfer(_ context.Context, in *treasuryv1.GetTransferRequest, _ ...grpc.CallOption) (*treasuryv1.GetTransferResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.transfers[in.GetIntentKey()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "transfer not found")
+	}
+	return &treasuryv1.GetTransferResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}, nil
+}
+
+// Confirm, Fail and Cancel set the status GetTransfer answers for key.
+func (f *FakeTreasury) Confirm(key string) { f.setStatus(key, "confirmed") }
+
+// Fail makes the key's transfer failed.
+func (f *FakeTreasury) Fail(key string) { f.setStatus(key, "failed") }
+
+// Cancel makes the key's transfer cancelled.
+func (f *FakeTreasury) Cancel(key string) { f.setStatus(key, "cancelled") }
+
+func (f *FakeTreasury) setStatus(key, s string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.transfers[key].Status = s
+}
+
+// Calls is every SendSettlement request received, repeats included.
+func (f *FakeTreasury) Calls() []*treasuryv1.SendSettlementRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*treasuryv1.SendSettlementRequest(nil), f.calls...)
+}
+
+// Effects is how many transfers were stored under key: at most 1 (INV-7).
+func (f *FakeTreasury) Effects(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.effects[key]
+}
+
+// FakeRecon is a recon client whose Run stores the first reply per idempotency key. Any other method panics.
+type FakeRecon struct {
+	reconv1.ReconServiceClient
+
+	mu      sync.Mutex
+	replies map[string]*reconv1.RunResponse
+	runs    []string
+}
+
+// NewFakeRecon returns a FakeRecon that has run nothing.
+func NewFakeRecon() *FakeRecon { return &FakeRecon{replies: map[string]*reconv1.RunResponse{}} }
+
+// Run answers the first run under the key, or a new one numbered after it.
+func (f *FakeRecon) Run(_ context.Context, in *reconv1.RunRequest, _ ...grpc.CallOption) (*reconv1.RunResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs = append(f.runs, in.GetIdempotencyKey())
+	r, ok := f.replies[in.GetIdempotencyKey()]
+	if !ok {
+		r = &reconv1.RunResponse{Run: &reconv1.ReconRun{BusinessDate: in.GetBusinessDate(), RunNo: int32(len(f.replies) + 1)}} //nolint:gosec // G115: a test makes a handful of runs
+		f.replies[in.GetIdempotencyKey()] = r
+	}
+	return proto.Clone(r).(*reconv1.RunResponse), nil
+}
+
+// Runs is the idempotency key of every Run received, repeats included.
+func (f *FakeRecon) Runs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.runs...)
 }

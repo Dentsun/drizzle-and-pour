@@ -22,6 +22,8 @@ import (
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
@@ -73,7 +75,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("temporal %s: %w", cfg.TemporalTarget, err)
 	}
 	defer tc.Close()
-	// No readiness wait: a posting activity that cannot reach the ledger or policy retries.
+	// No readiness wait: an activity that cannot reach the ledger, policy, treasury or recon retries.
 	ledgerConn, err := dial(cfg.LedgerTarget)
 	if err != nil {
 		return err
@@ -84,17 +86,33 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = policyConn.Close() }()
+	treasuryConn, err := dial(cfg.TreasuryTarget)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = treasuryConn.Close() }()
+	reconConn, err := dial(cfg.ReconTarget)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reconConn.Close() }()
 	clk := clock.System()
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
+	w.RegisterWorkflow(dayclose.ScheduledClose)
 	w.RegisterActivity(&dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
 		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Policy: policyv1.NewPolicyServiceClient(policyConn),
+		Treasury: treasuryv1.NewTreasuryServiceClient(treasuryConn), Recon: reconv1.NewReconServiceClient(reconConn),
+		NetworkConfirmTimeout: cfg.NetworkConfirmTimeout,
 	})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("temporal worker: %w", err)
 	}
 	defer w.Stop()
+	if err := dayclose.EnsureSchedule(ctx, tc.ScheduleClient(), cfg.CloseSchedule); err != nil {
+		return fmt.Errorf("daily-close schedule: %w", err)
+	}
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

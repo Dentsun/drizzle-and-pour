@@ -12,34 +12,141 @@ import (
 // TaskQueue is the queue pour's worker polls for DailyClose and its activities.
 const TaskQueue = "pour-daily-close"
 
+// ResumeSignal is the signal ResumeDay sends to a blocked DailyClose: re-run the blocked step's checks.
+const ResumeSignal = "resume"
+
 // WorkflowID is the one workflow ID of a business date's close. Temporal refuses a second run under it unless the last
 // one failed, which makes the date the close's idempotency key.
 func WorkflowID(businessDate string) string { return "daily-close-" + businessDate }
 
+var closeActivityOptions = workflow.ActivityOptions{
+	StartToCloseTimeout: time.Minute,
+	// shortcut: a close for a date network-sim never cuts retries until an operator terminates the run; give it a blocked state if that happens outside tests.
+	RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+}
+
 // DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file, validates it, posts each of
-// its records to the ledger, expires the holds that ended by the close of the date, and computes the day's net. A
-// rejected file fails the run, so a close with a corrected file can start a new one. A record-level exception (an
-// unknown card, a force post) never fails the run. It never continues as new: the batch row matches runs by the run ID
-// that starting the workflow returns.
+// its records to the ledger, expires the holds that ended by the close of the date and computes the day's net. Then it
+// settles: it checks the network's advice, makes sure treasury holds the net, pays it once under settlement:<date>,
+// posts it once the transfer confirms, waits a bounded time for the network to confirm it, and runs recon. A zero net
+// pays nothing; a negative one is only recorded as receivable.
+//
+// A rejected file fails the run, so a close with a corrected file can start a new one. Every other problem (an unknown
+// card, an advice mismatch, a failed transfer) blocks the batch and waits for ResumeSignal, then checks again; a blocked
+// run never completes, because a completed run can never restart. It never continues as new: the batch row matches
+// runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
-	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	ctx = workflow.WithActivityOptions(ctx, closeActivityOptions)
+	// Polling steps wait by failing retryably, so the history holds one activity however long the wait.
+	polling := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
-		// shortcut: a close for a date network-sim never cuts retries until an operator terminates it, revisit with ResumeDay in M5.
-		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 30 * time.Second},
 	})
+	resume := workflow.GetSignalChannel(ctx, ResumeSignal)
+	// A resume sent before a block became visible must not approve it: each check drops what is buffered, so several
+	// resumes in one wait make one re-check.
+	drain := func() {
+		for resume.ReceiveAsync(nil) {
+		}
+	}
+	wait := func() error { return workflow.Await(ctx, func() bool { return resume.Len() > 0 }) }
+	run := func(c workflow.Context, activity, in, out any) error {
+		return workflow.ExecuteActivity(c, activity, in).Get(c, out)
+	}
+
 	var a *Activities
 	var ref FileRef
-	if err := workflow.ExecuteActivity(ctx, a.FetchFile, businessDate).Get(ctx, &ref); err != nil {
+	if err := run(ctx, a.FetchFile, businessDate, &ref); err != nil {
 		return err
 	}
-	if err := workflow.ExecuteActivity(ctx, a.ValidateFile, ref).Get(ctx, nil); err != nil {
+	if err := run(ctx, a.ValidateFile, ref, nil); err != nil {
 		return err
 	}
-	if err := workflow.ExecuteActivity(ctx, a.PostRecords, ref).Get(ctx, nil); err != nil {
+	drain()
+	if err := run(ctx, a.PostRecords, ref, nil); err != nil {
 		return err
 	}
-	if err := workflow.ExecuteActivity(ctx, a.ExpireHolds, businessDate).Get(ctx, nil); err != nil {
+	if err := run(ctx, a.ExpireHolds, businessDate, nil); err != nil {
 		return err
 	}
-	return workflow.ExecuteActivity(ctx, a.ComputeNet, ref).Get(ctx, nil)
+	var net Net
+	if err := run(ctx, a.ComputeNet, ref, &net); err != nil {
+		return err
+	}
+	for net.Blocked {
+		if err := wait(); err != nil {
+			return err
+		}
+		drain()
+		if err := run(ctx, a.ReopenUnknownCards, ref, nil); err != nil {
+			return err
+		}
+		if err := run(ctx, a.PostRecords, ref, nil); err != nil {
+			return err
+		}
+		if err := run(ctx, a.ComputeNet, ref, &net); err != nil {
+			return err
+		}
+	}
+
+	var advice Advice
+	for {
+		drain()
+		if err := run(ctx, a.CheckAdvice, businessDate, &advice); err != nil {
+			return err
+		}
+		if advice.Matches {
+			break
+		}
+		if err := wait(); err != nil {
+			return err
+		}
+	}
+
+	recon := ReconInput{Key: "recon:" + businessDate, BusinessDate: businessDate}
+	switch {
+	case net.NetMinor == 0:
+		if err := run(ctx, a.FinishWithoutTransfer, businessDate, nil); err != nil {
+			return err
+		}
+		return run(ctx, a.RunRecon, recon, nil)
+	case net.NetMinor < 0:
+		if err := run(ctx, a.MarkReceivable, businessDate, nil); err != nil {
+			return err
+		}
+		return run(ctx, a.RunRecon, recon, nil)
+	}
+
+	drain()
+	if err := run(polling, a.EnsureLiquidity, LiquidityInput{Key: "liq:" + businessDate, BusinessDate: businessDate, NetMinor: net.NetMinor}, nil); err != nil {
+		return err
+	}
+	intent := "settlement:" + businessDate
+	if err := run(ctx, a.SendSettlement, SendInput{Key: intent, BusinessDate: businessDate, To: advice.SettlementAddress, NetMinor: net.NetMinor}, nil); err != nil {
+		return err
+	}
+	var transfer TransferResult
+	for {
+		drain()
+		if err := run(polling, a.WaitTransfer, TransferInput{Key: intent, BusinessDate: businessDate}, &transfer); err != nil {
+			return err
+		}
+		if !transfer.Failed {
+			break
+		}
+		if err := run(ctx, a.BlockTransferFailed, businessDate, nil); err != nil {
+			return err
+		}
+		if err := wait(); err != nil {
+			return err
+		}
+	}
+	post := PostInput{Key: "stl:" + businessDate, BusinessDate: businessDate, NetMinor: net.NetMinor, IntentKey: intent, TxHash: transfer.TxHash}
+	if err := run(ctx, a.PostSettlement, post, nil); err != nil {
+		return err
+	}
+	if err := run(polling, a.ConfirmSettled, ConfirmInput{BusinessDate: businessDate, Since: workflow.Now(ctx)}, nil); err != nil {
+		return err
+	}
+	return run(ctx, a.RunRecon, recon, nil)
 }

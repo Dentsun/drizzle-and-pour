@@ -65,8 +65,14 @@ Treasury lists an item as pending only when its on-chain effect is at or before 
 
 ## Not yet
 
-- The bank leg and INV-8 (M6). The service in Compose, the e2e scenarios and `drizzlectl exceptions` and `resolve` come with the wire-up task.
+- The bank leg and INV-8 (M6).
 - Shortcuts: chain amounts use a local `10_000` base units per cent until `platform/usdc` is on this branch; the `network_payable` match pages the account's whole history on each run.
+
+## In the stack
+
+- Compose runs it in the services stack on `127.0.0.1:9151`; pour reaches it as `recon:9151` and calls `Run(recon:<date>)` as the day close's last step. The end-to-end harness runs it as a host process.
+- Operators read and close exceptions with `drizzlectl exceptions [--date D] [--open]` and `drizzlectl resolve --id --note`.
+- `test/e2e/settlement_test.go` plays a clean day, the faults (a bad control total, an advice offset, an off-ledger outflow that shows as `asset_break`) and a liquidity shortfall. A test runs recon under a key of its own, never `recon:<date>`, which is pour's.
 
 ## Tests
 

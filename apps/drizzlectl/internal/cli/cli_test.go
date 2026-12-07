@@ -52,12 +52,16 @@ type env struct {
 	scenario    func(name string, params map[string]any) string // the scenario reply body
 	days        []string                                        // the dates /v1/days/close answers with, in turn
 	pour        *closedaytest.Pour
+	pourOps     *pourOpsFake
+	treasury    *treasuryFake
+	recon       *reconFake
+	dialedOps   map[string]string // service -> the target the command dialed
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), session: uuid.NewString(), password: uuid.NewString(), probeCode: "51",
-		ledger: &fundtest.Ledger{}}
+		ledger: &fundtest.Ledger{}, dialedOps: map[string]string{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
 	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL}
@@ -147,7 +151,17 @@ func (e *env) run(args ...string) int {
 	e.t.Helper()
 	e.out.Reset()
 	e.err.Reset()
-	d := Deps{
+	return Run(context.Background(), args, e.deps(&e.out, &e.err))
+}
+
+func (e *env) dial(service, target string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dialedOps[service] = target
+}
+
+func (e *env) deps(stdout, stderr io.Writer) Deps {
+	return Deps{
 		Getenv:    func(k string) string { return e.vars[k] },
 		HTTP:      e.srv.Client(),
 		ConfigDir: e.dir,
@@ -160,10 +174,21 @@ func (e *env) run(args ...string) int {
 			e.pourDialed = target
 			return e.pour, func() error { return nil }, nil
 		},
+		DialPourOps: func(target string) (PourOps, func() error, error) {
+			e.dial("pour", target)
+			return e.pourOps, func() error { return nil }, nil
+		},
+		DialTreasury: func(target string) (Treasury, func() error, error) {
+			e.dial("treasury", target)
+			return e.treasury, func() error { return nil }, nil
+		},
+		DialRecon: func(target string) (Recon, func() error, error) {
+			e.dial("recon", target)
+			return e.recon, func() error { return nil }, nil
+		},
 		Poll:   time.Nanosecond,
-		Stdout: &e.out, Stderr: &e.err,
+		Stdout: stdout, Stderr: stderr,
 	}
-	return Run(context.Background(), args, d)
 }
 
 func (e *env) calls(method, path string) []seen {

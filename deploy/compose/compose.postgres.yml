@@ -9,6 +9,10 @@ services:
       - max_wal_senders=10
       - -c
       - max_replication_slots=10
+      # Nine service pools of up to one connection per CPU, Temporal's pools and Debezium outgrow the default 100
+      # under the e2e suite's load, and a refused connection fails whichever call needed it.
+      - -c
+      - max_connections=300
     environment:
       POSTGRES_USER: ${DRIZZLE_PG_USER:-drizzle}
       POSTGRES_PASSWORD: ${DRIZZLE_PG_PASSWORD:-drizzle}
@@ -27,6 +31,10 @@ services:
       DRIZZLE_POUR_PG_PASSWORD: ${DRIZZLE_POUR_PG_PASSWORD:-pour_app}
       # Read by init/10-recon-role.sh.
       DRIZZLE_RECON_PG_PASSWORD: ${DRIZZLE_RECON_PG_PASSWORD:-recon_app}
+      # Read by init/09-treasury-role.sh.
+      DRIZZLE_TREASURY_PG_PASSWORD: ${DRIZZLE_TREASURY_PG_PASSWORD:-treasury_app}
+      # Read by init/08-signer-role.sh.
+      DRIZZLE_SIGNER_PG_PASSWORD: ${DRIZZLE_SIGNER_PG_PASSWORD:-signer_app}
     ports:
       - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
     volumes:

@@ -36,7 +36,9 @@ type Anvil struct {
 	Client *ethclient.Client
 	// Deployer is Anvil's first unlocked account. Its first transaction deploys the token to the default address.
 	Deployer common.Address
-	// Token is set by DeployToken.
+	// Accounts are the node's unlocked accounts, Deployer first.
+	Accounts []common.Address
+	// Token is set by DeployToken, or given to Attach.
 	Token common.Address
 
 	t *testing.T
@@ -60,18 +62,31 @@ func Start(t *testing.T) *Anvil {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := rpc.DialContext(ctx, endpoint)
+	return connect(t, endpoint)
+}
+
+// Attach controls an Anvil that is already running, such as the Compose stack's, instead of starting a private one.
+// token is the MockUSDC deployed there (the default address on a fresh Compose chain). Nothing is stopped with the test.
+func Attach(t *testing.T, url string, token common.Address) *Anvil {
+	t.Helper()
+	a := connect(t, url)
+	a.Token = token
+	return a
+}
+
+func connect(t *testing.T, endpoint string) *Anvil {
+	t.Helper()
+	client, err := rpc.DialContext(context.Background(), endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
 	a := &Anvil{URL: endpoint, RPC: client, Client: ethclient.NewClient(client), t: t}
-	var accounts []common.Address
-	a.call(&accounts, "eth_accounts")
-	if len(accounts) == 0 {
+	a.call(&a.Accounts, "eth_accounts")
+	if len(a.Accounts) == 0 {
 		t.Fatal("anvil has no unlocked account")
 	}
-	a.Deployer = accounts[0]
+	a.Deployer = a.Accounts[0]
 	return a
 }
 

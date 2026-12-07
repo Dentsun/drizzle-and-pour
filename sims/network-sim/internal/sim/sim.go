@@ -67,6 +67,9 @@ type Faults struct {
 	BadControlTotal bool `json:"bad_control_total"`
 	// BadChecksum serves each clearing file with a wrong sha256 in its trailer.
 	BadChecksum bool `json:"bad_checksum"`
+	// AdviceOffsetMinor is added to net_minor in the settlement advice as it is served, and changes nothing else: the stored
+	// file, its trailer and the day's own net stay true.
+	AdviceOffsetMinor int64 `json:"advice_offset_minor"`
 }
 
 // Sim is the simulator. It is safe for concurrent use.

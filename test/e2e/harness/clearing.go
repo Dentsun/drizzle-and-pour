@@ -31,8 +31,8 @@ type Day struct {
 }
 
 // CloseDay closes the open business date as an operator does (drizzlectl close-day): network-sim cuts the file, pour
-// closes that date, and the call returns once the batch is computed or blocked. Blocked is returned, not failed, so a
-// test can assert it.
+// closes that date, and the call returns once the batch is settled, receivable or blocked. A positive net is paid on
+// chain first, so treasury needs the USDC (FundTreasury). Blocked is returned, not failed, so a test can assert it.
 func (s *Stack) CloseDay(t testing.TB) Day {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
@@ -49,21 +49,27 @@ func (s *Stack) CloseDay(t testing.TB) Day {
 	return Day{Cut: cut, Batch: batch}
 }
 
-// CloseDays closes n days and fails unless each batch is computed.
+// CloseDays closes n days and fails unless each batch is Closed.
 func (s *Stack) CloseDays(t testing.TB, n int) {
 	t.Helper()
 	for i := 1; i <= n; i++ {
-		if d := s.CloseDay(t); d.Batch.GetStatus() != "computed" {
-			t.Fatalf("day %d of %d (%s) is %s, want computed", i, n, d.BusinessDate, d.Batch.GetStatus())
+		if d := s.CloseDay(t); !Closed(d.Batch) {
+			t.Fatalf("day %d of %d (%s) is %s with net %d, want closed", i, n, d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetNetMinor())
 		}
 	}
+}
+
+// Closed reports whether pour closed the day: settled (a positive net paid on chain and posted, or a zero net) or
+// receivable (a negative net).
+func Closed(b *pourv1.Batch) bool {
+	return b.GetStatus() == "settled" || b.GetStatus() == "receivable"
 }
 
 // ReSettle has pour close a date again, as after a rejected file was corrected, and waits for the outcome.
 //
 // Pour writes the batch as blocked before Temporal closes the failed run, so for a moment CloseDay still returns the old
 // run and its blocked batch, and a close made in that moment starts nothing. A blocked answer is therefore asked again
-// for retryBlockedFor; only a close that starts a new run can come back computed.
+// for retryBlockedFor; only a close that starts a new run can come back closed.
 func (s *Stack) ReSettle(t testing.TB, date string) *pourv1.Batch {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
@@ -143,8 +149,9 @@ func (s *Stack) ForcePost(t testing.TB, c Card, amountMinor int64, mcc, merchant
 	})
 }
 
-// SetFaults replaces network-sim's fault switches as a set: a switch left out is off.
-func (s *Stack) SetFaults(t testing.TB, faults map[string]bool) {
+// SetFaults replaces network-sim's fault switches as a set: a switch left out is off. The values are booleans, except
+// advice_offset_minor, which is cents.
+func (s *Stack) SetFaults(t testing.TB, faults map[string]any) {
 	t.Helper()
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
 }

@@ -21,6 +21,7 @@ func (h *Handler) clearingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/days/close", h.closeDay)
 	mux.HandleFunc("GET /v1/clearing-files/{date}", h.clearingFile)
 	mux.HandleFunc("GET /v1/settlement-advice/{date}", h.settlementAdvice)
+	mux.HandleFunc("GET /v1/settlements/{date}", h.settlement)
 	mux.HandleFunc("GET /v1/interchange", h.getInterchange)
 	mux.HandleFunc("PUT /v1/interchange", h.putInterchange)
 }
@@ -159,6 +160,19 @@ func (h *Handler) settlementAdvice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, jsonReply(http.StatusOK, a), false)
+}
+
+func (h *Handler) settlement(w http.ResponseWriter, r *http.Request) {
+	d, ok := dateOf(w, r)
+	if !ok {
+		return
+	}
+	st, err := h.sim.Settlement(r.Context(), d)
+	if err != nil {
+		write(w, failure(err), false)
+		return
+	}
+	write(w, jsonReply(http.StatusOK, st), false)
 }
 
 type interchangeMode struct {
