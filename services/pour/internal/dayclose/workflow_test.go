@@ -47,10 +47,10 @@ type standIns struct {
 	liquidityShort     int  // EnsureLiquidity fails retryably this many times
 	sendFails          int  // SendSettlement fails this many times after treasury stored the intent
 	sends              []dayclose.SendInput
-	transferPending    int  // WaitTransfer fails retryably this many times
-	transferFailed     bool // WaitTransfer answers failed while set
-	transferUnverified bool // WaitTransfer answers unverified while set
-	transferCancelled  bool // WaitTransfer answers cancelled while set
+	transferPending    int                                // WaitTransfer fails retryably this many times
+	transferFailed     bool                               // WaitTransfer answers failed while set
+	transferUnverified bool                               // WaitTransfer answers unverified while set
+	transferCancelled  bool                               // WaitTransfer answers cancelled while set
 	waits              map[string]dayclose.TransferResult // WaitTransfer's answer per intent key, before the flags above
 	waitKeys           []string
 	posts              []dayclose.PostInput
