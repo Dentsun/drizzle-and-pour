@@ -1,0 +1,249 @@
+package web
+
+import "strconv"
+
+// opsShell is an ops page: the top bar with the ops tabs, then the page. Basic auth, not the customer session, guards it.
+templ opsShell(title, active string, body templ.Component) {
+	@document("Ops " + title) {
+		<header class="topbar">
+			<div class="topbar-inner">
+				<a class="wordmark" href="/ops/days">Drizzle ops</a>
+				<nav class="nav" aria-label="Ops">
+					@navLink("/ops/days", "Days", active)
+					@navLink("/ops/money", "Money", active)
+					@navLink("/ops/exceptions", "Exceptions", active)
+					@navLink("/ops/timeline", "Timeline", active)
+				</nav>
+			</div>
+		</header>
+		<main class="page">
+			@body
+		</main>
+	}
+}
+
+templ daysBody(rows []dayRow, shown int) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Days</h1>
+		</div>
+		<section class="panel">
+			@band("clock", "Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			if len(rows) == 0 {
+				<p class="empty">No day was closed in this range.</p>
+			}
+			for _, r := range rows {
+				<div class="row" id={ "day-" + r.Date }>
+					<div class="row-main">
+						<span class="name">{ r.Date }</span>
+						<span class="caption">
+							{ r.Status }
+							if r.Reason != "" {
+								<span class="status-warn">{ " · " + r.Reason }</span>
+							}
+						</span>
+						if r.Intent != "" {
+							<span class="ref">{ r.Intent }</span>
+						}
+						if r.HashLink != "" {
+							<a class="ref link" href={ templ.URL(r.HashLink) } rel="noreferrer">{ r.Hash }</a>
+						} else if r.Hash != "" {
+							<span class="ref">{ r.Hash }</span>
+						}
+					</div>
+					<div class="row-side">
+						<span class="amount">{ r.Net }</span>
+						<div class="chips">
+							if r.Resume {
+								@dayButton("resume", "Resume", r)
+							}
+							if r.Retry {
+								@dayButton("retry", "Retry settlement", r)
+							}
+							if r.ResolveUnverified {
+								@dayButton("resolve-unverified", "Resolve unverified", r)
+							}
+						</div>
+					</div>
+				</div>
+			}
+		</section>
+	</div>
+}
+
+// dayButton opens the confirm step for one action; it calls nothing itself.
+templ dayButton(action, label string, r dayRow) {
+	<form method="post" action={ templ.SafeURL("/ops/days/" + action) }>
+		<input type="hidden" name="date" value={ r.Date }/>
+		<input type="hidden" name="at" value={ r.At }/>
+		<button id={ action + "-" + r.Date } class="btn btn-quiet" type="submit">{ label }</button>
+	</form>
+}
+
+// confirmStep repeats the action's fields with confirm=yes; only that second post reaches pour.
+templ confirmStep(f confirmForm) {
+	<section class="panel">
+		@band("check", f.Label+" for "+f.Date+"?", "")
+		<form class="panel-body" method="post" action={ templ.SafeURL("/ops/days/" + f.Action) }>
+			<p>{ f.Explain }</p>
+			<input type="hidden" name="date" value={ f.Date }/>
+			<input type="hidden" name="at" value={ f.At }/>
+			<input type="hidden" name="confirm" value="yes"/>
+			if f.NeedsNote {
+				<label class="field" for="note">
+					Note (why; logged with the action)
+					<input id="note" name="note" type="text" maxlength="500" required value={ f.Note }/>
+				</label>
+			}
+			if f.Error != "" {
+				<p class="form-error" role="alert">{ f.Error }</p>
+			}
+			<div class="chips">
+				<button id="confirm" class="btn btn-accent" type="submit">{ "Confirm: " + f.Label }</button>
+				<a id="cancel" class="btn btn-quiet" href="/ops/days">Cancel</a>
+			</div>
+		</form>
+	</section>
+}
+
+// outcomePanel is what an action did (msg) or why it did nothing (problem), with the way back.
+templ outcomePanel(msg, problem, back string) {
+	<div class="stack">
+		if problem != "" {
+			@notice(problem)
+		} else {
+			<section class="panel">
+				<div class="panel-body">
+					<p id="outcome" role="status">{ msg }</p>
+				</div>
+			</section>
+		}
+		<a id="back" class="link" href={ templ.SafeURL(back) }>Back</a>
+	</div>
+}
+
+templ moneyBody(p moneyPage) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Money</h1>
+		</div>
+		<section class="panel">
+			@band("wallet", "Trial balance", "Posted balances, from the ledger")
+			<div class="panel-body">
+				if p.Balanced {
+					<p class="status">Balanced</p>
+				} else {
+					<p class="status status-warn" role="alert">Not balanced</p>
+				}
+				<p>{ "Debit-normal accounts " + p.Debits + " · credit-normal accounts " + p.Credits }</p>
+			</div>
+			for _, a := range p.Accounts {
+				<div class="row">
+					<div class="row-main">
+						<span class="name">{ a.Code }</span>
+						<span class="caption">{ "On hold " + a.Held + " · available " + a.Available }</span>
+					</div>
+					<div class="row-side">
+						<span class="amount">{ a.Posted }</span>
+					</div>
+				</div>
+			}
+		</section>
+		<section class="panel">
+			@band("clock", "Hold aging", "Active holds by age")
+			for _, a := range p.Aging {
+				<div class="row">
+					<div class="row-main">
+						<span class="name">{ a.Label }</span>
+						<span class="caption">{ strconv.Itoa(a.Count) + " holds" }</span>
+					</div>
+					<div class="row-side">
+						<span class="amount">{ a.Held }</span>
+					</div>
+				</div>
+			}
+			if p.HoldsCut {
+				<div class="foot"><span>{ "Counted the oldest " + strconv.Itoa(holdPages*holdPageSize) + " active holds only." }</span></div>
+			}
+		</section>
+	</div>
+}
+
+templ timelineBody(rows []timelineRow, shown int) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Timeline</h1>
+		</div>
+		<section class="panel">
+			@band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", from the ledger's holds. Times in UTC.")
+			if len(rows) == 0 {
+				<p class="empty">No card payment yet.</p>
+			}
+			for _, r := range rows {
+				<div class="row">
+					<div class="row-main">
+						<span class="name">{ r.Stage }</span>
+						<span class="caption">{ "Authorized " + r.Started + " · last change " + r.Changed }</span>
+						<span class="ref">{ r.Lifecycle + " · account " + r.Account }</span>
+					</div>
+					<div class="row-side">
+						<span class="amount">{ r.Authorized }</span>
+						<span class="caption">{ "captured " + r.Captured }</span>
+					</div>
+				</div>
+			}
+		</section>
+	</div>
+}
+
+templ exceptionsBody(p exceptionsPage) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Exceptions</h1>
+			<nav class="chips" aria-label="Filter exceptions">
+				@opsChip("status-open", "/ops/exceptions", "Open", p.Filter == "open")
+				@opsChip("status-resolved", "/ops/exceptions?status=resolved", "Resolved", p.Filter == "resolved")
+				@opsChip("status-all", "/ops/exceptions?status=all", "All", p.Filter == "all")
+			</nav>
+		</div>
+		<section class="panel">
+			@band("check", "From recon", "In the order they opened. Times in UTC.")
+			if len(p.Rows) == 0 {
+				<p class="empty">Nothing here.</p>
+			}
+			for _, e := range p.Rows {
+				<div class="row">
+					<div class="row-main">
+						<span class="name">{ e.Type }</span>
+						<span class="caption">{ e.Date + " · opened " + e.Opened + " · " + e.Status }</span>
+						if e.Ref != "" {
+							<span class="ref">{ e.Ref }</span>
+						}
+						if e.Detail != "" {
+							<span class="caption">{ e.Detail }</span>
+						}
+						if e.Note != "" {
+							<span class="caption">{ "Note: " + e.Note }</span>
+						}
+					</div>
+					if e.Status == "open" {
+						<form class="row-side" method="post" action="/ops/exceptions/resolve">
+							<input type="hidden" name="id" value={ e.ID }/>
+							<label class="sr-only" for={ "note-" + e.ID }>Note</label>
+							<input id={ "note-" + e.ID } name="note" type="text" maxlength="500" required placeholder="What was done"/>
+							<button id={ "resolve-" + e.ID } class="btn btn-quiet" type="submit">Resolve</button>
+						</form>
+					}
+				</div>
+			}
+		</section>
+	</div>
+}
+
+templ opsChip(id, href, label string, on bool) {
+	if on {
+		<a id={ id } class="chip" href={ templ.SafeURL(href) } aria-current="true">{ label }</a>
+	} else {
+		<a id={ id } class="chip" href={ templ.SafeURL(href) }>{ label }</a>
+	}
+}

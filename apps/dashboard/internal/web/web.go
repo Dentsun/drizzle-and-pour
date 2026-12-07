@@ -1,10 +1,10 @@
 // Package web serves the dashboard's pages: sign up and log in, the account (with Add funds and the account mode), its
-// sub-accounts and its holds and postings. The pages are a thin client of accounts-api over REST and keep no state: the
+// sub-accounts and its holds and postings, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
 // session is the API's JWT in an HTTP-only cookie, and every poll asks the API again. Add funds asks bank-sim for a
 // simulated inbound transfer; the balance moves only when bank-sim's webhook reaches accounts-api.
 //
-// shortcut: v0 has no Kafka consumer or payment timeline, no operations view and no "Connect Allowance". They need data
-// accounts-api does not expose; add them with the live dashboard (M7).
+// shortcut: v0 has no Kafka consumer or payment timeline and no "Connect Allowance". They need data accounts-api does
+// not expose; add them with the live dashboard.
 package web
 
 import (
@@ -23,6 +23,8 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/google/uuid"
+
+	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
 )
 
 const (
@@ -46,6 +48,13 @@ type Deps struct {
 	BankSimURL string
 	HTTP       *http.Client
 	Now        func() time.Time
+	// Ops are the ops view's service clients; nil leaves the /ops pages out.
+	Ops *ops.Clients
+	// OpsAuth is "user:password" for basic auth on every /ops route; empty leaves the ops pages open (local only).
+	OpsAuth string
+	// ExplorerURL is the block explorer a settlement's transaction hash links to, as <ExplorerURL>/tx/<hash>; empty
+	// shows the hash as text.
+	ExplorerURL string
 }
 
 type server struct {
@@ -95,6 +104,11 @@ func New(d Deps) (http.Handler, error) {
 		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
 		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
+	if d.Ops != nil {
+		if err := addOps(mux, page, *d.Ops, d.OpsAuth, d.ExplorerURL, now); err != nil {
+			return nil, err
+		}
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
