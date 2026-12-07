@@ -51,8 +51,10 @@ test('a blocked day shows its ways out', async ({ page }) => {
 test('the confirm step comes before the call, and Cancel goes back', async ({ page }) => {
   const date = await firstResumableDay(page);
   test.skip(date === undefined, 'no blocked day in this stack');
-  page.on('dialog', () => {
-    throw new Error('the ops view must not open a browser dialog');
+  const dialogs: string[] = [];
+  page.on('dialog', async (d) => {
+    dialogs.push(d.message());
+    await d.dismiss();
   });
   await page.locator(`#resume-${date}`).click();
   await expect(page.getByRole('heading', { name: `Resume for ${date}?` })).toBeVisible();
@@ -60,4 +62,5 @@ test('the confirm step comes before the call, and Cancel goes back', async ({ pa
   await expect(page.locator('#outcome')).toHaveCount(0);
   await page.getByRole('link', { name: 'Cancel' }).click();
   await expect(page).toHaveURL(/\/ops\/days$/);
+  expect(dialogs).toEqual([]);
 });
