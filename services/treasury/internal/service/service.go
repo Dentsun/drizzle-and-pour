@@ -26,6 +26,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/db"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/ramp"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 )
 
@@ -47,6 +48,8 @@ type Options struct {
 	Clock       clock.Clock
 	// Signer creates the deposit keys.
 	Signer signerv1.SignerServiceClient
+	// Ramp is true when a ramp provider is configured: a short EnsureLiquidity then buys the shortfall.
+	Ramp bool
 }
 
 // Service is the TreasuryService server.
@@ -163,11 +166,14 @@ func (s *Service) GetTransfer(ctx context.Context, req *treasuryv1.GetTransferRe
 	return &treasuryv1.GetTransferResponse{Transfer: transferOf(row)}, nil
 }
 
-// EnsureLiquidity compares treasury's whole cents of USDC at the newest final block with the net plus the buffer. It
-// moves no money.
+// EnsureLiquidity compares treasury's whole cents of USDC at the newest final block with the net plus the buffer. With
+// the ramp off it moves no money. With it on, a short call stores the date's one Ramp order for the shortfall (a later
+// call keeps the stored amount), re-arms a failed order when rearm is above the order's count, and starts the order's
+// Ramp workflow while it is in progress; a ready call only reports an existing order.
 func (s *Service) EnsureLiquidity(ctx context.Context, req *treasuryv1.EnsureLiquidityRequest) (*treasuryv1.EnsureLiquidityResponse, error) {
-	date, ok := strings.CutPrefix(req.GetIntentKey(), "liq:")
-	if _, err := time.Parse("2006-01-02", date); !ok || err != nil {
+	day, ok := strings.CutPrefix(req.GetIntentKey(), "liq:")
+	date, err := time.Parse("2006-01-02", day)
+	if !ok || err != nil {
 		return nil, status.Error(codes.InvalidArgument, `intent_key must be "liq:<YYYY-MM-DD>"`)
 	}
 	if req.GetNetMinor() < 0 || req.GetNetMinor() > math.MaxInt64-s.o.BufferMinor {
@@ -185,11 +191,60 @@ func (s *Service) EnsureLiquidity(ctx context.Context, req *treasuryv1.EnsureLiq
 	}
 	cents, _ := usdc.SplitBase(base)
 	need := req.GetNetMinor() + s.o.BufferMinor
-	resp := &treasuryv1.EnsureLiquidityResponse{Ready: cents >= need, BalanceMinor: cents}
+	resp := &treasuryv1.EnsureLiquidityResponse{Ready: cents >= need, BalanceMinor: cents, RampStatus: ramp.StatusNone}
 	if !resp.Ready {
 		resp.ShortfallMinor = need - cents
 	}
+	if !s.o.Ramp {
+		return resp, nil
+	}
+	o, err := s.rampOrder(ctx, req, date, resp)
+	if err != nil {
+		return nil, err
+	}
+	if o != nil {
+		resp.RampStatus, resp.RampOrderKey = ramp.Status(o), o.IntentKey
+	}
 	return resp, nil
+}
+
+// rampOrder is the liquidity key's Ramp order, nil when there is none. A ready answer only reads it. A short one plans
+// it, re-arms it for a new operator resume, and starts its workflow while it is in progress, even for a stored order:
+// an earlier call may have stored it and then failed to start.
+func (s *Service) rampOrder(ctx context.Context, req *treasuryv1.EnsureLiquidityRequest, date time.Time, resp *treasuryv1.EnsureLiquidityResponse) (*db.RampOrder, error) {
+	key := ramp.Key(req.GetIntentKey())
+	if resp.GetReady() {
+		o, err := db.New(s.pool).GetRampOrder(ctx, key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, internal("ensure liquidity", err)
+		}
+		return &o, nil
+	}
+	now := s.o.Clock.Now()
+	o, err := ramp.Plan(ctx, s.pool, key, date, resp.GetShortfallMinor(), now)
+	if err != nil {
+		return nil, internal("ensure liquidity", err)
+	}
+	if req.GetRearm() > 0 {
+		if o, _, err = ramp.Rearm(ctx, s.pool, key, req.GetRearm(), now); err != nil {
+			return nil, internal("ensure liquidity", err)
+		}
+	}
+	if !ramp.InProgress(o) {
+		return &o, nil
+	}
+	_, err = s.wf.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID: key, TaskQueue: s.o.TaskQueue, WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, ramp.Ramp, key)
+	var running *serviceerror.WorkflowExecutionAlreadyStarted
+	if err != nil && !errors.As(err, &running) {
+		slog.Warn("treasury: start ramp", "intent_key", key, "err", err)
+		return nil, status.Error(codes.Unavailable, "the order is stored but could not be started; retry")
+	}
+	return &o, nil
 }
 
 func transferOf(t db.Transfer) *treasuryv1.Transfer {
