@@ -27,7 +27,7 @@ func TestSignerImage_ArchIsArm64(t *testing.T) {
 
 	// The same cgo build the signer image runs, compiled natively in this container.
 	bin := filepath.Join(t.TempDir(), "signer")
-	build := exec.Command("go", "build", "-tags", "softhsm", "-o", bin, "github.com/Dentsun/drizzle-and-pour/services/signer/cmd/signer")
+	build := exec.Command("go", "build", "-tags", "softhsm", "-o", bin, "github.com/Dentsun/drizzle-and-pour/services/signer/cmd/signer") //nolint:gosec // bin is under this test's own temporary directory
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -35,7 +35,7 @@ func TestSignerImage_ArchIsArm64(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	t.Cleanup(func() { _ = f.Close() })
 	if f.Machine != elf.EM_AARCH64 {
 		t.Fatalf("signer ELF machine = %v, want EM_AARCH64", f.Machine)
 	}
