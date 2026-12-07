@@ -1,0 +1,168 @@
+package transfer_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"testing"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
+)
+
+const key = "settlement:2026-12-05"
+
+// standIns replace the real activities under their registered names and record each call in order.
+type standIns struct {
+	calls []string
+	// sign answers Sign(key, attempt); nil means it signs.
+	sign func(key string, attempt int) error
+	// awaits are Await's answers per key, in order; when they run out the transfer is confirmed.
+	awaits map[string][]transfer.Outcome
+}
+
+func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
+	env.RegisterActivityWithOptions(func(_ context.Context, k string, attempt int) (transfer.Attempt, error) {
+		s.calls = append(s.calls, fmt.Sprintf("Sign %s#%d", k, attempt))
+		if s.sign != nil {
+			if err := s.sign(k, attempt); err != nil {
+				return transfer.Attempt{}, err
+			}
+		}
+		return transfer.Attempt{Attempt: attempt, TxHash: fmt.Sprintf("0x%s-%d", k, attempt)}, nil
+	}, activity.RegisterOptions{Name: "Sign"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string, attempt int) error {
+		s.calls = append(s.calls, fmt.Sprintf("Submit %s#%d", k, attempt))
+		return nil
+	}, activity.RegisterOptions{Name: "Submit"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string) (transfer.Outcome, error) {
+		s.calls = append(s.calls, "Await "+k)
+		if q := s.awaits[k]; len(q) > 0 {
+			s.awaits[k] = q[1:]
+			return q[0], nil
+		}
+		return transfer.Outcome{Verdict: transfer.Confirmed, TxHash: "0xmined", BlockNumber: 10, Confirmations: 10}, nil
+	}, activity.RegisterOptions{Name: "Await"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string, _ transfer.Outcome) error {
+		s.calls = append(s.calls, "Confirm "+k)
+		return nil
+	}, activity.RegisterOptions{Name: "Confirm"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string) error {
+		s.calls = append(s.calls, "Fail "+k)
+		return nil
+	}, activity.RegisterOptions{Name: "Fail"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string) (string, error) {
+		s.calls = append(s.calls, "Refuse "+k)
+		return "cancel:" + k, nil
+	}, activity.RegisterOptions{Name: "Refuse"})
+}
+
+func run(t *testing.T, s *standIns) error {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	s.register(env)
+	env.ExecuteWorkflow(transfer.Transfer, key)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	return env.GetWorkflowError()
+}
+
+func expectCalls(t *testing.T, s *standIns, want ...string) {
+	t.Helper()
+	if !slices.Equal(s.calls, want) {
+		t.Fatalf("activities =\n  %v\nwant\n  %v", s.calls, want)
+	}
+}
+
+func refused() error {
+	return temporal.NewNonRetryableApplicationError("signer refused", transfer.ErrTypeRefused, nil)
+}
+
+func stuck() transfer.Outcome { return transfer.Outcome{Verdict: transfer.Stuck} }
+
+func TestTransferWorkflow_SignSubmitAwaitConfirm_InOrder(t *testing.T) {
+	s := &standIns{}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key, "Confirm "+key)
+}
+
+func TestTransferWorkflow_Stuck_SignsNextAttemptSameIntent(t *testing.T) {
+	s := &standIns{awaits: map[string][]transfer.Outcome{key: {stuck()}}}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key,
+		"Sign "+key+"#2", "Submit "+key+"#2", "Await "+key, "Confirm "+key)
+}
+
+func TestTransferWorkflow_Reverted_FailsWithoutCancel(t *testing.T) {
+	s := &standIns{awaits: map[string][]transfer.Outcome{key: {{Verdict: transfer.Reverted, TxHash: "0xr", BlockNumber: 5, Confirmations: 10}}}}
+	err := run(t, s)
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeReverted {
+		t.Fatalf("workflow error = %v, want an application error of type %s", err, transfer.ErrTypeReverted)
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key, "Fail "+key)
+}
+
+func TestTransferWorkflow_Refused_RecordsRefusalThenRunsCancel(t *testing.T) {
+	s := &standIns{sign: func(k string, _ int) error {
+		if k == key {
+			return refused()
+		}
+		return nil
+	}}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	c := "cancel:" + key
+	expectCalls(t, s, "Sign "+key+"#1", "Refuse "+key, "Sign "+c+"#1", "Submit "+c+"#1", "Await "+c, "Confirm "+c)
+}
+
+func TestTransferWorkflow_RefusedAfterFirstAttempt_FailsWithoutCancel(t *testing.T) {
+	s := &standIns{
+		sign: func(_ string, attempt int) error {
+			if attempt == 2 {
+				return refused()
+			}
+			return nil
+		},
+		awaits: map[string][]transfer.Outcome{key: {stuck()}},
+	}
+	if err := run(t, s); err == nil {
+		t.Fatal("workflow succeeded, want it to fail: attempt 1 may still be mined on the nonce")
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key, "Sign "+key+"#2")
+}
+
+func TestTransferWorkflow_CancelRefused_FailsWithoutSecondCancel(t *testing.T) {
+	s := &standIns{sign: func(string, int) error { return refused() }}
+	if err := run(t, s); err == nil {
+		t.Fatal("workflow succeeded, want it to fail when the cancel is refused too")
+	}
+	c := "cancel:" + key
+	expectCalls(t, s, "Sign "+key+"#1", "Refuse "+key, "Sign "+c+"#1")
+}
+
+func TestTransferWorkflow_SignerUnavailable_Retries(t *testing.T) {
+	fails := 2
+	s := &standIns{sign: func(string, int) error {
+		if fails > 0 {
+			fails--
+			return errors.New("signer unavailable")
+		}
+		return nil
+	}}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	expectCalls(t, s, "Sign "+key+"#1", "Sign "+key+"#1", "Sign "+key+"#1", "Submit "+key+"#1", "Await "+key, "Confirm "+key)
+}

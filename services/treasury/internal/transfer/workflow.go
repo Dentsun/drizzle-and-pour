@@ -1,0 +1,85 @@
+// Package transfer is the Transfer Temporal workflow and its activities: treasury's one way to move USDC on chain. An
+// intent is stored with its nonce before anything is signed (Plan), every signature is stored before it is sent, and
+// every step looks at the database and the chain before it acts, so a crash or a retry anywhere replays the same nonce
+// and the same bytes, and the chain sees one transfer per intent (INV-7).
+package transfer
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+)
+
+// TaskQueue is the queue treasury's worker polls for Transfer and its activities.
+const TaskQueue = "treasury-transfer"
+
+// Application error types the activities return and the workflow branches on.
+const (
+	// ErrTypeRefused is the signer's refusal (PermissionDenied).
+	ErrTypeRefused = "refused"
+	// ErrTypePending is Await's retryable "not final yet".
+	ErrTypePending = "pending"
+	// ErrTypeForeign is Await's verdict that someone else used the transfer's nonce.
+	ErrTypeForeign = "foreign"
+	// ErrTypeReverted is the workflow's own error after a mined transfer reverted.
+	ErrTypeReverted = "reverted"
+)
+
+const cancelPrefix = "cancel:"
+
+// Transfer takes one stored intent to its final state. The workflow ID is the intent key, started with
+// WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, so an intent runs once. A stuck attempt is signed again on the same nonce
+// with higher fees. A signer refusal of the first attempt cancels the intent and runs the zero-value self-transfer
+// that uses its nonce, under the key "cancel:<intent_key>". A refusal of a later attempt, or of a cancel, fails the
+// run without a cancel: an earlier attempt may still be mined on that nonce.
+func Transfer(ctx workflow.Context, intentKey string) error {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+	})
+	// Each pending poll is a retry of one activity, so waiting for confirmations adds nothing to the history.
+	awaitCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 5 * time.Second},
+	})
+	var a *Activities
+	key, attempt := intentKey, 1
+	for {
+		err := workflow.ExecuteActivity(ctx, a.Sign, key, attempt).Get(ctx, nil)
+		if isType(err, ErrTypeRefused) && attempt == 1 && !strings.HasPrefix(key, cancelPrefix) {
+			if err := workflow.ExecuteActivity(ctx, a.Refuse, key).Get(ctx, &key); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := workflow.ExecuteActivity(ctx, a.Submit, key, attempt).Get(ctx, nil); err != nil {
+			return err
+		}
+		var o Outcome
+		if err := workflow.ExecuteActivity(awaitCtx, a.Await, key).Get(ctx, &o); err != nil {
+			return err
+		}
+		switch o.Verdict {
+		case Stuck:
+			attempt++
+		case Reverted:
+			if err := workflow.ExecuteActivity(ctx, a.Fail, key).Get(ctx, nil); err != nil {
+				return err
+			}
+			return temporal.NewNonRetryableApplicationError("transfer "+key+" reverted", ErrTypeReverted, nil)
+		default:
+			return workflow.ExecuteActivity(ctx, a.Confirm, key, o).Get(ctx, nil)
+		}
+	}
+}
+
+func isType(err error, typ string) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.Type() == typ
+}

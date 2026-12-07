@@ -1,0 +1,90 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/db"
+)
+
+// Fixed gas limits: an estimate fails for a transfer that will revert, and a revert must still be mined to be final.
+const (
+	tokenCallGas = 100_000
+	cancelGas    = 21_000
+)
+
+// ErrIntentMismatch is a known intent key asked for with another kind, recipient or amount.
+var ErrIntentMismatch = errors.New("transfer: the intent key was used for another transfer")
+
+// Intent is one transfer to store: what it moves (From, To, AmountBase) and the call that does it (CallTo, CallData,
+// GasLimit), fixed now so every attempt signs the same call. Addresses are compared and stored checksummed.
+type Intent struct {
+	Key        string
+	Kind       string
+	From, To   common.Address
+	AmountBase int64
+	CallTo     common.Address
+	CallData   []byte
+	GasLimit   int64
+	PlannedAt  time.Time
+}
+
+// Settlement is the intent of a settlement: base units of token from treasury to to.
+func Settlement(key string, treasury, token, to common.Address, base int64, at time.Time) (Intent, error) {
+	data, err := usdc.PackTransfer(to, base)
+	if err != nil {
+		return Intent{}, err
+	}
+	return Intent{Key: key, Kind: "settlement", From: treasury, To: to, AmountBase: base, CallTo: token, CallData: data,
+		GasLimit: tokenCallGas, PlannedAt: at}, nil
+}
+
+// Plan stores the intent with the next nonce of its sender and returns its row; a repeat of the same intent returns
+// the stored row and uses no nonce. The nonce row is locked in the same transaction as the insert, so concurrent
+// plans get consecutive nonces with no gap and no reuse. The chain's pending nonce is read first, outside the
+// transaction, and seeds the counter only on the sender's first use.
+func Plan(ctx context.Context, pool *pgxpool.Pool, c chain.Adapter, in Intent) (db.Transfer, error) {
+	from := in.From.Hex()
+	pending, err := c.PendingNonce(ctx, in.From)
+	if err != nil {
+		return db.Transfer{}, fmt.Errorf("transfer: pending nonce: %w", err)
+	}
+	var row db.Transfer
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.SeedNonce(ctx, db.SeedNonceParams{Address: from, NextNonce: int64(pending), Now: in.PlannedAt}); err != nil { //nolint:gosec // G115: a nonce never reaches 2^63
+			return err
+		}
+		next, err := q.LockNonce(ctx, from)
+		if err != nil {
+			return err
+		}
+		row, err = q.GetTransfer(ctx, in.Key)
+		if err == nil {
+			if row.Kind != in.Kind || row.ToAddress != in.To.Hex() || row.AmountBase != in.AmountBase {
+				return ErrIntentMismatch
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		row, err = q.InsertTransfer(ctx, db.InsertTransferParams{
+			IntentKey: in.Key, Kind: in.Kind, FromAddress: from, ToAddress: in.To.Hex(), AmountBase: in.AmountBase,
+			Nonce: next, CallTo: in.CallTo.Hex(), CallData: in.CallData, GasLimit: in.GasLimit, Now: in.PlannedAt,
+		})
+		if err != nil {
+			return err
+		}
+		return q.SetNextNonce(ctx, db.SetNextNonceParams{Address: from, NextNonce: next + 1, Now: in.PlannedAt})
+	})
+	return row, err
+}
