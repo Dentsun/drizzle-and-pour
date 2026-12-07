@@ -17,7 +17,7 @@ k3d and `kubectl` must be on PATH (or set `K3D=<path to k3d>`). Stop the Compose
 make k3d-up       # builds the Compose images, creates cluster `drizzle` (context k3d-drizzle), imports the images
 make k8s-secrets  # the Secrets (below)
 make k8s-apply    # kubectl apply -k overlays/local; re-creates the Jobs, which are all safe to re-run
-make k8s-check    # every Job complete, every other pod Ready (10 minutes each at most)
+make k8s-check    # every Job complete, every other pod Ready (10 minutes each at most), no pod in a crash or pull loop
 kubectl --context k3d-drizzle -n drizzle port-forward svc/dashboard 8092   # to look at it
 make k3d-down     # deletes the cluster and its volumes
 ```
