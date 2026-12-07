@@ -164,7 +164,7 @@ func TestSweep_FullAmountMoved_PostedAfterDeposit(t *testing.T) {
 	events := f.sweepEvents(t)
 	o := f.Transfer(t, f.key)
 	if len(events) != 1 || events[0].GetTxHash() != o.TxHash || events[0].GetAmountBase() != amount || events[0].GetAccountId() != "acct-1" ||
-		events[0].GetBlockNumber() != uint64(*o.BlockNumber) {
+		events[0].GetBlockNumber() != uint64(*o.BlockNumber) { //nolint:gosec // G115: a test chain's height
 		t.Fatalf("sweep.confirmed %v, want one with the sweep's hash %s and the full amount", events, o.TxHash)
 	}
 	if f.sweepPosts() != 1 {

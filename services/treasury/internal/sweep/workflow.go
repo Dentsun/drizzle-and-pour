@@ -59,10 +59,14 @@ func Sweep(ctx workflow.Context, ref string) error {
 		return err
 	}
 	if p.Transfer {
-		var appErr *temporal.ApplicationError
-		if err := transfer.Transfer(ctx, IntentKey(ref)); err != nil && !(errors.As(err, &appErr) && appErr.Type() == transfer.ErrTypeReverted) {
+		if err := transfer.Transfer(ctx, IntentKey(ref)); err != nil && !reverted(err) {
 			return err
 		}
 	}
 	return workflow.ExecuteActivity(finishCtx, a.FinishSweep, ref).Get(ctx, nil)
+}
+
+func reverted(err error) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.Type() == transfer.ErrTypeReverted
 }

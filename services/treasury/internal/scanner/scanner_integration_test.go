@@ -89,7 +89,7 @@ func (f *fixture) eventsOfType(t *testing.T, typ string) []treasurytest.Event {
 
 func (f *fixture) setCursor(t *testing.T, block uint64, hash string) {
 	t.Helper()
-	if _, err := f.DB.Owner.Exec(context.Background(), `update chain_cursor set last_block = $1, last_hash = $2`, int64(block), hash); err != nil {
+	if _, err := f.DB.Owner.Exec(context.Background(), `update chain_cursor set last_block = $1, last_hash = $2`, block, hash); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -207,8 +207,8 @@ func TestScanner_RescanSameBlocks_NoNewCredit(t *testing.T) {
 	if d := f.DepositOf(t, tx); d.Status != "credited" || f.Ledger.Calls(key) != 1 || len(f.Ledger.Posts()) != 1 {
 		t.Fatalf("after the rescan: %s, %d calls, %d postings; want credited, 1, 1", d.Status, f.Ledger.Calls(key), len(f.Ledger.Posts()))
 	}
-	var last int64
-	if err := f.DB.Owner.QueryRow(context.Background(), `select last_block from chain_cursor`).Scan(&last); err != nil || uint64(last) != f.head(t) {
+	var last uint64
+	if err := f.DB.Owner.QueryRow(context.Background(), `select last_block from chain_cursor`).Scan(&last); err != nil || last != f.head(t) {
 		t.Fatalf("cursor at %d (%v), want back at the head %d", last, err, f.head(t))
 	}
 }
