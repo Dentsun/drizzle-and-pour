@@ -270,23 +270,26 @@ func TestTransactions_MerchantNameFromCardEvent(t *testing.T) {
 	e := newEnv(t)
 	c, a := e.botFor(t, "alice")
 	e.label(t, "000000000000042", "CORNER COFFEE SF")
-	e.label(t, "000000000000043", "BOOKS INC")
-	e.ledger.Hold(t, subCode(c, a), "000000000000042", 300)
-	e.postClearing(t, subCode(c, a), "000000000000043", 150)
+	e.ledger.Hold(t, subCode(c, a), "000000000000042", 300) // the hold and the clearing of one lifecycle both name the merchant
+	e.postClearing(t, subCode(c, a), "000000000000042", 300)
 	e.postClearing(t, subCode(c, a), "000000000000044", 100) // no label
 
 	page, _ := e.activity(t, c, subaccountPath(a)+"/transactions")
 	if len(page.Holds) != 1 || page.Holds[0].MerchantName == nil || *page.Holds[0].MerchantName != "CORNER COFFEE SF" {
 		t.Errorf("holds = %+v, want the hold to carry CORNER COFFEE SF", page.Holds)
 	}
-	got := map[string]string{}
+	named, unnamed := 0, 0
 	for _, tx := range page.Transactions {
-		if tx.Type == "clearing" && tx.MerchantName != nil {
-			got[*tx.MerchantName] = tx.Type
+		switch {
+		case tx.Type != "clearing":
+		case tx.MerchantName != nil && *tx.MerchantName == "CORNER COFFEE SF":
+			named++
+		case tx.MerchantName == nil:
+			unnamed++
 		}
 	}
-	if len(got) != 1 || got["BOOKS INC"] != "clearing" {
-		t.Errorf("transactions = %+v, want only the labelled clearing to carry BOOKS INC", page.Transactions)
+	if named != 1 || unnamed != 1 {
+		t.Errorf("transactions = %+v, want one clearing named CORNER COFFEE SF and one with no name", page.Transactions)
 	}
 }
 
