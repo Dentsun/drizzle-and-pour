@@ -53,12 +53,19 @@ func Settlement(key string, treasury, token, to common.Address, base int64, at t
 // Plan stores the intent with the next nonce of its sender and returns its row; a repeat of the same intent returns
 // the stored row and uses no nonce. The nonce row is locked in the same transaction as the insert, so concurrent
 // plans get consecutive nonces with no gap and no reuse. The chain's pending nonce is read first, outside the
-// transaction, and seeds the counter only on the sender's first use.
+// transaction, and only on the sender's first use, the only time it seeds the counter; a repeat of a stored intent
+// never needs the chain.
 func Plan(ctx context.Context, pool *pgxpool.Pool, c chain.Adapter, in Intent) (db.Transfer, error) {
 	from := in.From.Hex()
-	pending, err := c.PendingNonce(ctx, in.From)
+	seeded, err := db.New(pool).NonceSeeded(ctx, from)
 	if err != nil {
-		return db.Transfer{}, fmt.Errorf("%w: pending nonce: %w", ErrChain, err)
+		return db.Transfer{}, err
+	}
+	var pending uint64
+	if !seeded {
+		if pending, err = c.PendingNonce(ctx, in.From); err != nil {
+			return db.Transfer{}, fmt.Errorf("%w: pending nonce: %w", ErrChain, err)
+		}
 	}
 	var row db.Transfer
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

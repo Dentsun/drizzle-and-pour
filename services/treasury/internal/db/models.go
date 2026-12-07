@@ -48,7 +48,7 @@ type TransferAttempt struct {
 	IntentKey            string
 	Attempt              int32
 	RawTx                []byte
-	TxHash               string
+	TxHash               *string
 	MaxFeePerGas         int64
 	MaxPriorityFeePerGas int64
 	SubmittedAt          *time.Time

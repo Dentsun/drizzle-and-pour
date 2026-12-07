@@ -15,11 +15,15 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"go.temporal.io/sdk/temporal"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/treasurytest"
 )
@@ -177,6 +181,9 @@ func TestTransfer_ReorgBeforeTenConfirmations_ResubmitsStoredRawTx(t *testing.T)
 
 	e.Anvil.Reorg(4)
 	requirePending(t, e, key) // no receipt any more: the stored bytes are sent again
+	if row := e.Transfer(t, key); row.Confirmations != 0 || row.BlockNumber != nil {
+		t.Fatalf("after the reorg: confirmations %d, block %v, want 0 and none", row.Confirmations, row.BlockNumber)
+	}
 	e.Anvil.Mine(10)
 	e.AwaitConfirm(t, key)
 
@@ -240,6 +247,91 @@ func TestTransfer_CrashBetweenSignAndSubmit_NoSecondSignature(t *testing.T) {
 	if !slices.Equal(sent, attempts[0].RawTx) {
 		t.Fatal("the mined transaction's bytes differ from the stored raw_tx")
 	}
+}
+
+// risingFees is a chain whose suggested fees go up on every call, as a busy chain's do between two retries.
+type risingFees struct {
+	chain.Adapter
+	calls int64
+}
+
+func (r *risingFees) SuggestFees(ctx context.Context) (int64, int64, error) {
+	maxFee, tip, err := r.Adapter.SuggestFees(ctx)
+	r.calls++
+	return maxFee + r.calls, tip + r.calls, err
+}
+
+// lostReply is a signer whose first signature is made and stored but never reaches the caller.
+type lostReply struct {
+	*treasurytest.FakeSigner
+	lost bool
+}
+
+func (l *lostReply) SignTransaction(ctx context.Context, in *signerv1.SignTransactionRequest, opts ...grpc.CallOption) (*signerv1.SignTransactionResponse, error) {
+	resp, err := l.FakeSigner.SignTransaction(ctx, in, opts...)
+	if err == nil && !l.lost {
+		l.lost = true
+		return nil, status.Error(codes.Unavailable, "connection reset")
+	}
+	return resp, err
+}
+
+func TestTransfer_SignRetryAfterLostReply_SameRequestNoRefusal(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	acts := *e.Acts
+	acts.Chain = &risingFees{Adapter: e.Chain}
+	acts.Signer = &lostReply{FakeSigner: e.Signer}
+
+	if _, err := acts.Sign(context.Background(), key, 1); status.Code(err) != codes.Unavailable {
+		t.Fatalf("first Sign: %v, want the lost reply's Unavailable", err)
+	}
+	at, err := acts.Sign(context.Background(), key, 1) // the activity's retry, on a chain whose fees have moved
+	if err != nil {
+		t.Fatalf("retried Sign: %v, want the signature the signer already made", err)
+	}
+	if got := e.Signer.Signings(); got != 1 {
+		t.Fatalf("the signer signed %d times, want 1", got)
+	}
+	attempts := e.Attempts(t, key)
+	if len(attempts) != 1 || attempts[0].TxHash == nil || *attempts[0].TxHash != at.TxHash {
+		t.Fatalf("attempts %+v, want one holding %s", attempts, at.TxHash)
+	}
+}
+
+func TestTransfer_SignKeyReused_FailsWithoutRefusal(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	if _, err := e.Signer.SignTransaction(context.Background(), &signerv1.SignTransactionRequest{
+		IdempotencyKey: key + ":1", KeyLabel: transfer.KeyLabel, ChainId: 1, To: e.Treasury.Hex(), GasLimit: 21_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Acts.Sign(context.Background(), key, 1)
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeMismatch || !appErr.NonRetryable() {
+		t.Fatalf("Sign on a reused signer key: %v, want a non-retryable %s error, never a refusal", err, transfer.ErrTypeMismatch)
+	}
+}
+
+func TestPlan_StoredIntent_ChainDown_ReturnsRow(t *testing.T) {
+	e := treasurytest.Start(t)
+	to := recipient(t)
+	first := e.Settle(t, key, to, 300)
+	in, err := transfer.Settlement(key, e.Treasury, e.Anvil.Token, to, usdc.BaseFromCents(300), e.Clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := transfer.Plan(context.Background(), e.Pool, chainDown{e.Chain}, in)
+	if err != nil || again.Nonce != first.Nonce {
+		t.Fatalf("repeat plan with the chain down = nonce %d, %v, want the stored nonce %d", again.Nonce, err, first.Nonce)
+	}
+}
+
+type chainDown struct{ chain.Adapter }
+
+func (chainDown) PendingNonce(context.Context, common.Address) (uint64, error) {
+	return 0, errors.New("chain down")
 }
 
 func TestTransfer_CrashAfterSubmitBeforeRecord_OneTransfer(t *testing.T) {

@@ -16,19 +16,19 @@ Built so far: settlement transfers (`SendSettlement`, `GetTransfer`, the `Transf
 
 ## Data
 
-Now: `transfers` (one row per intent, with the nonce and the call to sign), `transfer_attempts` (every signed attempt: raw transaction, hash, fees, first send time), `nonces` (the next nonce per sending address) and `outbox`. Later: `deposit_addresses`, `deposits` and `chain_cursor` with deposits, `ramp_orders` in M6.
+Now: `transfers` (one row per intent, with the nonce and the call to sign), `transfer_attempts` (every attempt: fees fixed before signing, then raw transaction and hash, first send time), `nonces` (the next nonce per sending address) and `outbox`. Later: `deposit_addresses`, `deposits` and `chain_cursor` with deposits, `ramp_orders` in M6.
 
-The service connects as `treasury_app`, which may update only status, hash and confirmation columns, and never deletes a transfer or an attempt.
+The service connects as `treasury_app`, which may update only status, hash, signature and confirmation columns, and never deletes a transfer or an attempt.
 
 ## Transfer flow
 
 Write the intent, then look before you act: a crash anywhere replays the same nonce and the same bytes, so the chain sees one transfer (INV-7).
 
 1. **Plan** (inside `SendSettlement`): under a row lock on `nonces`, in one transaction, store the transfer as `intent` with the next nonce. A repeat of the key returns the row; the same key with another amount or recipient is `FailedPrecondition`. Then start the workflow with the intent key as its ID (`REJECT_DUPLICATE`).
-2. **Sign** attempt n with request key `<intent_key>:<n>` and store the raw transaction before sending. A stored attempt is never signed again.
+2. **Sign** attempt n with request key `<intent_key>:<n>`: its fees are stored first, so a retried signing asks the signer the same thing, and the raw transaction is stored before sending. A signed attempt is never signed again. The signer's `KEY_REUSED` fails the workflow; it is not a refusal.
 3. **Submit** the stored bytes; the transfer becomes `submitted`. "Already known" and "nonce too low" count as sent.
 4. **Await**: look up a receipt for every stored hash. At 10 confirmations it is `confirmed` (the token `Transfer` log is checked) or, if it reverted, `failed`.
-   - No receipt (a reorg, a dropped transaction): send the latest stored raw transaction again.
+   - No receipt (a reorg, a dropped transaction): clear the recorded confirmations and send the latest stored raw transaction again.
    - No receipt after `DRIZZLE_TREASURY_STUCK_AFTER`: sign a new attempt on the same nonce with fees ×1.25 (at least the node's suggestion).
 5. **Signer refusal** of the first attempt: the intent becomes `cancelled`, and a zero-value self-transfer `cancel:<intent_key>` on the same nonce goes through steps 2-4, so later nonces are not blocked. A refusal of a later attempt, or of a cancel, fails the workflow and leaves the row as it is.
 

@@ -10,6 +10,22 @@ import (
 	"time"
 )
 
+const clearMined = `-- name: ClearMined :exec
+update transfers set confirmations = 0, block_number = null, updated_at = $1
+where intent_key = $2 and status in ('intent', 'submitted') and (confirmations <> 0 or block_number is not null)
+`
+
+type ClearMinedParams struct {
+	Now       time.Time
+	IntentKey string
+}
+
+// A reorg took the receipt away: the transfer has no confirmations until it is mined again.
+func (q *Queries) ClearMined(ctx context.Context, arg ClearMinedParams) error {
+	_, err := q.db.Exec(ctx, clearMined, arg.Now, arg.IntentKey)
+	return err
+}
+
 const finish = `-- name: Finish :one
 update transfers set status = $1, updated_at = $2
 where intent_key = $3 and status in ('intent', 'submitted')
@@ -100,28 +116,24 @@ func (q *Queries) GetTransfer(ctx context.Context, intentKey string) (Transfer, 
 }
 
 const insertAttempt = `-- name: InsertAttempt :exec
-insert into transfer_attempts (intent_key, attempt, raw_tx, tx_hash, max_fee_per_gas, max_priority_fee_per_gas,
-                               created_at)
-values ($1, $2, $3, $4, $5, $6, $7)
+insert into transfer_attempts (intent_key, attempt, max_fee_per_gas, max_priority_fee_per_gas, created_at)
+values ($1, $2, $3, $4, $5)
 on conflict (intent_key, attempt) do nothing
 `
 
 type InsertAttemptParams struct {
 	IntentKey            string
 	Attempt              int32
-	RawTx                []byte
-	TxHash               string
 	MaxFeePerGas         int64
 	MaxPriorityFeePerGas int64
 	Now                  time.Time
 }
 
+// The fees are fixed before the signer is asked; a retry keeps the first row's.
 func (q *Queries) InsertAttempt(ctx context.Context, arg InsertAttemptParams) error {
 	_, err := q.db.Exec(ctx, insertAttempt,
 		arg.IntentKey,
 		arg.Attempt,
-		arg.RawTx,
-		arg.TxHash,
 		arg.MaxFeePerGas,
 		arg.MaxPriorityFeePerGas,
 		arg.Now,
@@ -212,9 +224,10 @@ func (q *Queries) InsertTransfer(ctx context.Context, arg InsertTransferParams) 
 }
 
 const listAttempts = `-- name: ListAttempts :many
-select intent_key, attempt, raw_tx, tx_hash, max_fee_per_gas, max_priority_fee_per_gas, submitted_at, created_at from transfer_attempts where intent_key = $1 order by attempt
+select intent_key, attempt, raw_tx, tx_hash, max_fee_per_gas, max_priority_fee_per_gas, submitted_at, created_at from transfer_attempts where intent_key = $1 and raw_tx is not null order by attempt
 `
 
+// Only signed attempts: one without raw_tx was never sent.
 func (q *Queries) ListAttempts(ctx context.Context, intentKey string) ([]TransferAttempt, error) {
 	rows, err := q.db.Query(ctx, listAttempts, intentKey)
 	if err != nil {
@@ -286,6 +299,17 @@ func (q *Queries) MarkSubmitted(ctx context.Context, arg MarkSubmittedParams) er
 	return err
 }
 
+const nonceSeeded = `-- name: NonceSeeded :one
+select exists (select 1 from nonces where address = $1)
+`
+
+func (q *Queries) NonceSeeded(ctx context.Context, address string) (bool, error) {
+	row := q.db.QueryRow(ctx, nonceSeeded, address)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const recordMined = `-- name: RecordMined :exec
 update transfers set confirmations = $1, block_number = $2, tx_hash = $3, updated_at = $4
 where intent_key = $5 and status in ('intent', 'submitted')
@@ -339,6 +363,28 @@ type SetNextNonceParams struct {
 
 func (q *Queries) SetNextNonce(ctx context.Context, arg SetNextNonceParams) error {
 	_, err := q.db.Exec(ctx, setNextNonce, arg.NextNonce, arg.Now, arg.Address)
+	return err
+}
+
+const setSigned = `-- name: SetSigned :exec
+update transfer_attempts set raw_tx = $1, tx_hash = $2
+where intent_key = $3 and attempt = $4 and raw_tx is null
+`
+
+type SetSignedParams struct {
+	RawTx     []byte
+	TxHash    *string
+	IntentKey string
+	Attempt   int32
+}
+
+func (q *Queries) SetSigned(ctx context.Context, arg SetSignedParams) error {
+	_, err := q.db.Exec(ctx, setSigned,
+		arg.RawTx,
+		arg.TxHash,
+		arg.IntentKey,
+		arg.Attempt,
+	)
 	return err
 }
 

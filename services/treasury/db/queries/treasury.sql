@@ -30,13 +30,18 @@ on conflict (intent_key) do nothing;
 select * from transfer_attempts where intent_key = @intent_key and attempt = @attempt;
 
 -- name: ListAttempts :many
-select * from transfer_attempts where intent_key = @intent_key order by attempt;
+-- Only signed attempts: one without raw_tx was never sent.
+select * from transfer_attempts where intent_key = @intent_key and raw_tx is not null order by attempt;
 
 -- name: InsertAttempt :exec
-insert into transfer_attempts (intent_key, attempt, raw_tx, tx_hash, max_fee_per_gas, max_priority_fee_per_gas,
-                               created_at)
-values (@intent_key, @attempt, @raw_tx, @tx_hash, @max_fee_per_gas, @max_priority_fee_per_gas, @now)
+-- The fees are fixed before the signer is asked; a retry keeps the first row's.
+insert into transfer_attempts (intent_key, attempt, max_fee_per_gas, max_priority_fee_per_gas, created_at)
+values (@intent_key, @attempt, @max_fee_per_gas, @max_priority_fee_per_gas, @now)
 on conflict (intent_key, attempt) do nothing;
+
+-- name: SetSigned :exec
+update transfer_attempts set raw_tx = @raw_tx, tx_hash = @tx_hash
+where intent_key = @intent_key and attempt = @attempt and raw_tx is null;
 
 -- name: SetTxHash :exec
 update transfers set tx_hash = @tx_hash, updated_at = @now
@@ -53,6 +58,14 @@ update transfers set status = 'submitted', updated_at = @now where intent_key = 
 -- name: RecordMined :exec
 update transfers set confirmations = @confirmations, block_number = @block_number, tx_hash = @tx_hash, updated_at = @now
 where intent_key = @intent_key and status in ('intent', 'submitted');
+
+-- name: ClearMined :exec
+-- A reorg took the receipt away: the transfer has no confirmations until it is mined again.
+update transfers set confirmations = 0, block_number = null, updated_at = @now
+where intent_key = @intent_key and status in ('intent', 'submitted') and (confirmations <> 0 or block_number is not null);
+
+-- name: NonceSeeded :one
+select exists (select 1 from nonces where address = @address);
 
 -- name: Finish :one
 -- Every final status leaves only from intent or submitted, so a retried activity changes nothing, returns no row and

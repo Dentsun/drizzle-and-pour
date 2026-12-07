@@ -26,6 +26,9 @@ const (
 	ErrTypeForeign = "foreign"
 	// ErrTypeReverted is the workflow's own error after a mined transfer reverted.
 	ErrTypeReverted = "reverted"
+	// ErrTypeMismatch is a signer answer that does not fit the request: another transaction than asked for, or the
+	// signer's KEY_REUSED. It fails the run without a cancel.
+	ErrTypeMismatch = "mismatch"
 )
 
 const cancelPrefix = "cancel:"

@@ -63,37 +63,38 @@ type Outcome struct {
 	Confirmations int
 }
 
-// Sign signs attempt of the intent once and stores it. A stored attempt is returned without asking the signer again,
-// and the signer itself is idempotent by the request key "<intent_key>:<attempt>". Attempt 1 pays the node's suggested
-// fees; a later one bumps the previous attempt's (nextFees). A refusal is a non-retryable ErrTypeRefused.
+// Sign signs attempt of the intent once and stores it. The attempt's fees are stored before the signer is asked, so a
+// retry (say, after a lost reply) sends the signer the same request, and the signer, idempotent by the request key
+// "<intent_key>:<attempt>", returns the signature it already made. A signed attempt is returned without asking the
+// signer again. Attempt 1 pays the node's suggested fees; a later one bumps the previous attempt's (nextFees). A
+// refusal is a non-retryable ErrTypeRefused; the signer's KEY_REUSED is a non-retryable ErrTypeMismatch, never a
+// refusal, since it says nothing about the transfer itself.
 func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (Attempt, error) {
 	q := db.New(a.Pool)
-	if at, err := q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: int32(attempt)}); err == nil { //nolint:gosec // G115: attempts stay tiny
-		return Attempt{Attempt: attempt, TxHash: at.TxHash}, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	n := int32(attempt) //nolint:gosec // G115: attempts stay tiny
+	at, err := q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: n})
+	if errors.Is(err, pgx.ErrNoRows) {
+		at, err = a.storeAttempt(ctx, q, intentKey, n)
+	}
+	if err != nil {
 		return Attempt{}, err
+	}
+	if at.TxHash != nil {
+		return Attempt{Attempt: attempt, TxHash: *at.TxHash}, nil
 	}
 	t, err := q.GetTransfer(ctx, intentKey)
 	if err != nil {
 		return Attempt{}, err
 	}
-	maxFee, tip, err := a.Chain.SuggestFees(ctx)
-	if err != nil {
-		return Attempt{}, err
-	}
-	if attempt > 1 {
-		prev, err := q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: int32(attempt - 1)}) //nolint:gosec // G115: attempts stay tiny
-		if err != nil {
-			return Attempt{}, err
-		}
-		maxFee, tip = nextFees(fees{MaxFee: prev.MaxFeePerGas, Tip: prev.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
-	}
 	resp, err := a.Signer.SignTransaction(ctx, &signerv1.SignTransactionRequest{
 		IdempotencyKey: fmt.Sprintf("%s:%d", intentKey, attempt), KeyLabel: KeyLabel, ChainId: a.ChainID,
 		Nonce: uint64(t.Nonce), To: t.CallTo, Data: t.CallData, GasLimit: uint64(t.GasLimit), //nolint:gosec // G115: checked non-negative by the schema
-		MaxFeePerGas: maxFee, MaxPriorityFeePerGas: tip,
+		MaxFeePerGas: at.MaxFeePerGas, MaxPriorityFeePerGas: at.MaxPriorityFeePerGas,
 	})
 	if status.Code(err) == codes.PermissionDenied {
+		if signerReason(err) == signerv1.SignerReason_SIGNER_REASON_KEY_REUSED {
+			return Attempt{}, temporal.NewNonRetryableApplicationError("signer key reused for "+intentKey, ErrTypeMismatch, err)
+		}
 		return Attempt{}, temporal.NewNonRetryableApplicationError("signer refused "+intentKey, ErrTypeRefused, err)
 	}
 	if err != nil {
@@ -104,27 +105,52 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 		return Attempt{}, fmt.Errorf("transfer: signer returned an undecodable transaction: %w", err)
 	}
 	if tx.Nonce() != uint64(t.Nonce) || tx.To() == nil || tx.To().Hex() != t.CallTo || !bytes.Equal(tx.Data(), t.CallData) { //nolint:gosec // G115: as above
-		return Attempt{}, temporal.NewNonRetryableApplicationError("signer returned another transaction than asked for "+intentKey, "mismatch", nil)
+		return Attempt{}, temporal.NewNonRetryableApplicationError("signer returned another transaction than asked for "+intentKey, ErrTypeMismatch, nil)
 	}
+	hash := tx.Hash().Hex()
 	now := a.Clock.Now()
 	err = pgx.BeginFunc(ctx, a.Pool, func(dbtx pgx.Tx) error {
 		q := db.New(dbtx)
-		if err := q.InsertAttempt(ctx, db.InsertAttemptParams{
-			IntentKey: intentKey, Attempt: int32(attempt), RawTx: resp.GetRawTx(), TxHash: tx.Hash().Hex(), //nolint:gosec // G115: as above
-			MaxFeePerGas: maxFee, MaxPriorityFeePerGas: tip, Now: now,
-		}); err != nil {
+		if err := q.SetSigned(ctx, db.SetSignedParams{RawTx: resp.GetRawTx(), TxHash: &hash, IntentKey: intentKey, Attempt: n}); err != nil {
 			return err
 		}
-		return q.SetTxHash(ctx, db.SetTxHashParams{TxHash: tx.Hash().Hex(), Now: now, IntentKey: intentKey})
+		return q.SetTxHash(ctx, db.SetTxHashParams{TxHash: hash, Now: now, IntentKey: intentKey})
 	})
 	if err != nil {
 		return Attempt{}, err
 	}
-	at, err := q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: int32(attempt)}) //nolint:gosec // G115: as above
+	return Attempt{Attempt: attempt, TxHash: hash}, nil
+}
+
+// storeAttempt stores attempt n with its fees, not yet signed, and returns the stored row (the first one, if a
+// concurrent retry stored it already).
+func (a *Activities) storeAttempt(ctx context.Context, q *db.Queries, intentKey string, n int32) (db.TransferAttempt, error) {
+	maxFee, tip, err := a.Chain.SuggestFees(ctx)
 	if err != nil {
-		return Attempt{}, err
+		return db.TransferAttempt{}, err
 	}
-	return Attempt{Attempt: attempt, TxHash: at.TxHash}, nil
+	if n > 1 {
+		prev, err := q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: n - 1})
+		if err != nil {
+			return db.TransferAttempt{}, err
+		}
+		maxFee, tip = nextFees(fees{MaxFee: prev.MaxFeePerGas, Tip: prev.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
+	}
+	if err := q.InsertAttempt(ctx, db.InsertAttemptParams{
+		IntentKey: intentKey, Attempt: n, MaxFeePerGas: maxFee, MaxPriorityFeePerGas: tip, Now: a.Clock.Now(),
+	}); err != nil {
+		return db.TransferAttempt{}, err
+	}
+	return q.GetAttempt(ctx, db.GetAttemptParams{IntentKey: intentKey, Attempt: n})
+}
+
+func signerReason(err error) signerv1.SignerReason {
+	for _, d := range status.Convert(err).Details() {
+		if se, ok := d.(*signerv1.SignerError); ok {
+			return se.GetReason()
+		}
+	}
+	return signerv1.SignerReason_SIGNER_REASON_UNSPECIFIED
 }
 
 // Submit sends the stored bytes of attempt and marks the transfer submitted. A node that already has the transaction,
@@ -177,11 +203,11 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	var receipt *types.Receipt
 	var hash string
 	for _, at := range attempts {
-		if receipt, err = a.Chain.Receipt(ctx, common.HexToHash(at.TxHash)); err != nil {
+		if receipt, err = a.Chain.Receipt(ctx, common.HexToHash(*at.TxHash)); err != nil {
 			return Outcome{}, err
 		}
 		if receipt != nil {
-			hash = at.TxHash
+			hash = *at.TxHash
 			break
 		}
 	}
@@ -199,6 +225,8 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 		}); err != nil {
 			return Outcome{}, err
 		}
+	} else if err := q.ClearMined(ctx, db.ClearMinedParams{Now: now, IntentKey: intentKey}); err != nil {
+		return Outcome{}, err
 	}
 	switch classify(o, a.Confirmations, a.StuckAfter) {
 	case verdictPending:

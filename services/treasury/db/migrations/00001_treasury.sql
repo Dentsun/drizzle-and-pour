@@ -31,14 +31,16 @@ create table transfers (
 -- A cancel reuses the nonce of the intent the signer refused; any other reuse of a nonce is a bug (INV-7).
 create unique index transfers_one_per_nonce_idx on transfers (from_address, nonce) where kind <> 'cancel';
 
--- Every signed attempt of a transfer. A stuck transfer gets a new attempt on the same nonce with higher fees; the
--- receipt is looked up for every stored hash, so whichever attempt is mined is found. raw_tx is resubmitted as it is
--- after a reorg or a crash, never signed again. submitted_at is the first time this attempt was sent.
+-- Every attempt of a transfer. A stuck transfer gets a new attempt on the same nonce with higher fees; the receipt is
+-- looked up for every stored hash, so whichever attempt is mined is found. The row and its fees are stored before the
+-- signer is asked, so a retried signing sends the signer the same request; raw_tx and tx_hash are filled once it
+-- answers, and an attempt without them was never sent. raw_tx is resubmitted as it is after a reorg or a crash, never
+-- signed again. submitted_at is the first time this attempt was sent.
 create table transfer_attempts (
   intent_key               text not null references transfers (intent_key),
   attempt                  int not null check (attempt >= 1),
-  raw_tx                   bytea not null,
-  tx_hash                  text not null unique,
+  raw_tx                   bytea,
+  tx_hash                  text unique,
   max_fee_per_gas          bigint not null check (max_fee_per_gas >= 0),
   max_priority_fee_per_gas bigint not null check (max_priority_fee_per_gas >= 0),
   submitted_at             timestamptz,
@@ -59,7 +61,7 @@ create table outbox (
 grant select, insert on nonces, transfers, transfer_attempts to treasury_app;
 grant update (next_nonce, updated_at) on nonces to treasury_app;
 grant update (status, tx_hash, confirmations, block_number, updated_at) on transfers to treasury_app;
-grant update (submitted_at) on transfer_attempts to treasury_app;
+grant update (raw_tx, tx_hash, submitted_at) on transfer_attempts to treasury_app;
 grant select, insert, delete on outbox to treasury_app;
 
 -- +goose Down
