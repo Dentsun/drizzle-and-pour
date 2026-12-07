@@ -19,6 +19,8 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/internal/cli"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
@@ -53,6 +55,27 @@ func run() int {
 			}
 			return pourv1.NewPourServiceClient(conn), conn.Close, nil
 		},
+		DialPourOps: func(target string) (cli.PourOps, func() error, error) {
+			conn, err := dialPlain(target)
+			if err != nil {
+				return nil, nil, err
+			}
+			return pourv1.NewPourServiceClient(conn), conn.Close, nil
+		},
+		DialTreasury: func(target string) (cli.Treasury, func() error, error) {
+			conn, err := dialPlain(target)
+			if err != nil {
+				return nil, nil, err
+			}
+			return treasuryv1.NewTreasuryServiceClient(conn), conn.Close, nil
+		},
+		DialRecon: func(target string) (cli.Recon, func() error, error) {
+			conn, err := dialPlain(target)
+			if err != nil {
+				return nil, nil, err
+			}
+			return reconv1.NewReconServiceClient(conn), conn.Close, nil
+		},
 		Poll:   250 * time.Millisecond,
 		Stdout: os.Stdout,
 		Stderr: os.Stderr,
@@ -61,4 +84,9 @@ func run() int {
 		d.Operator = u.Username
 	}
 	return cli.Run(ctx, os.Args[1:], d)
+}
+
+// dialPlain opens a plaintext gRPC connection: the ops ports are local or on the demo network, like the ledger's.
+func dialPlain(target string) (*grpc.ClientConn, error) {
+	return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
 }

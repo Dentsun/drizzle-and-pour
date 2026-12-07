@@ -1,7 +1,8 @@
 services:
   anvil:
     image: ghcr.io/foundry-rs/foundry:v1.10.1
-    entrypoint: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337"]
+    # One block a second, so confirmations arrive without traffic (ADR 0069).
+    entrypoint: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337", "--block-time", "1"]
     ports:
       - "127.0.0.1:${DRIZZLE_ANVIL_PORT:-8545}:8545"
     mem_limit: 256m
@@ -10,3 +11,24 @@ services:
       interval: 2s
       timeout: 3s
       retries: 15
+
+  # Deploys MockUSDC from Anvil account 0, or skips when it is already there; the first deployment lands at the default
+  # DRIZZLE_USDC_ADDRESS. It then idles, healthy, so `up --wait` passes again on a stack that is already up: a container
+  # that has exited fails the wait when its deploy is too quick to be seen running.
+  token-deploy:
+    build:
+      context: ../../contracts
+      target: deploy
+    entrypoint: ["/bin/sh", "-c", "/bin/sh /home/foundry/deploy-token.sh && touch /tmp/deployed && exec sleep infinity"]
+    init: true
+    environment:
+      ETH_RPC_URL: http://anvil:8545
+    depends_on:
+      anvil:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/deployed"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    mem_limit: 128m
