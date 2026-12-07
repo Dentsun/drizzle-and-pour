@@ -212,6 +212,21 @@ func TestWatcher_DayClosedAfterPayment_MatchedOnNextPoll(t *testing.T) {
 	}
 }
 
+func TestWatcher_OversizedAmount_SkippedNotHalting(t *testing.T) {
+	e := newEnv(t)
+	e.closeDay(t, "2026-12-05", 450)
+	huge := e.chain.transfer(1, 0, 5, wallet, 0)
+	e.chain.mu.Lock()
+	e.chain.logs[0].Data = common.LeftPadBytes(new(big.Int).Lsh(big.NewInt(1), 64).Bytes(), 32) // 2^64 does not fit int64
+	e.chain.mu.Unlock()
+	good := e.chain.transfer(2, 0, 6, wallet, 4_500_000)
+	e.chain.setHead(15)
+	e.poll(t)
+	if _, hash := e.status(t, "2026-12-05"); hash != good.TxHash.Hex() {
+		t.Fatalf("tx %q, want %s: the unreadable transfer %s stopped the watcher", hash, good.TxHash.Hex(), huge.TxHash.Hex())
+	}
+}
+
 func TestWatcher_ZeroNetIsNeverMatched(t *testing.T) {
 	e := newEnv(t)
 	e.closeDay(t, "2026-12-05", 0)

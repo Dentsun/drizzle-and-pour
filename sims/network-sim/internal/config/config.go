@@ -83,8 +83,8 @@ func Load() (Config, error) {
 		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS must be 0x and 40 hex digits")
 	}
 	cfg.RPCURL = env("DRIZZLE_NETWORK_SIM_RPC_URL", "http://127.0.0.1:8545")
-	if u, err := url.Parse(cfg.RPCURL); err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, u.Scheme) {
-		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_RPC_URL must be an http, https, ws or wss URL")
+	if u, err := url.Parse(cfg.RPCURL); err != nil || u.Host == "" || !slices.Contains([]string{"http", "https"}, u.Scheme) {
+		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_RPC_URL must be an http or https URL")
 	}
 	cfg.ReplyTimeout, err = time.ParseDuration(env("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT", "2s"))
 	if err != nil || cfg.ReplyTimeout <= 0 {

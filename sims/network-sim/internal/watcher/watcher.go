@@ -5,9 +5,11 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
+	"net/url"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
@@ -22,6 +24,9 @@ import (
 
 // Confirmations is how many blocks deep, the log's own included, a transfer must be before the network counts it.
 const Confirmations = 10
+
+// pollTimeout bounds one poll, so a hung RPC cannot hold a pool connection and the cursor lock for good.
+const pollTimeout = 30 * time.Second
 
 // Chain is the part of an Ethereum client the watcher uses. *ethclient.Client satisfies it.
 type Chain interface {
@@ -50,7 +55,15 @@ func (w *Watcher) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if err := w.Poll(ctx); err != nil && ctx.Err() == nil {
+		pctx, cancel := context.WithTimeout(ctx, pollTimeout)
+		err := w.Poll(pctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			// A transport error's text holds the request URL, and a keyed RPC URL carries the key in its path.
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				err = fmt.Errorf("chain unreachable: %s: %w", urlErr.Op, urlErr.Err)
+			}
 			slog.Warn("network-sim: settlement watcher", "err", err)
 		}
 		select {
@@ -119,7 +132,9 @@ func (w *Watcher) scan(ctx context.Context, q *db.Queries, from, to uint64) erro
 		}
 		_, _, base, err := usdc.UnpackTransferLog(l)
 		if err != nil {
-			return fmt.Errorf("log %s/%d: %w", l.TxHash, l.Index, err)
+			// An amount beyond int64 (anyone can mint) can never equal a day's net, so skip it rather than halt the cursor.
+			slog.Warn("network-sim: settlement watcher skipped an unreadable transfer", "tx", l.TxHash, "log_index", l.Index, "err", err)
+			continue
 		}
 		if err := q.InsertSettlement(ctx, db.InsertSettlementParams{
 			TxHash: l.TxHash.Hex(), LogIndex: int32(l.Index), BlockNumber: int64(l.BlockNumber), //nolint:gosec // bounded by the chain

@@ -48,7 +48,7 @@ func TestLoad_BadValuesRefused(t *testing.T) {
 		"DRIZZLE_NETWORK_SIM_CHAIN_ID":           {"0", "-1", "base", "1.5"},
 		"DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS": {"0x123", "15d34AAf54267DB7D7c367839AAf71A00a2C6A65", "0xZZd34AAf54267DB7D7c367839AAf71A00a2C6A65"},
 		"DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS":      {"0x123", "5FbDB2315678afecb367f032d93F642f64180aa3"},
-		"DRIZZLE_NETWORK_SIM_RPC_URL":            {"127.0.0.1:8545", "ftp://127.0.0.1:8545", "http://"},
+		"DRIZZLE_NETWORK_SIM_RPC_URL":            {"127.0.0.1:8545", "ftp://127.0.0.1:8545", "http://", "ws://127.0.0.1:8545", "wss://rpc.example"},
 	} {
 		for _, v := range bad {
 			t.Setenv(name, v)
