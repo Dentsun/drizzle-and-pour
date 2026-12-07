@@ -2,7 +2,9 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -27,6 +29,18 @@ type Config struct {
 	// PolicyTarget is policy's gRPC address, for resolving each record's card (DRIZZLE_POLICY_TARGET, default
 	// localhost:9111).
 	PolicyTarget string
+	// TreasuryTarget is treasury's gRPC address, for the liquidity check and the settlement transfer
+	// (DRIZZLE_POUR_TREASURY_TARGET, default localhost:9131).
+	TreasuryTarget string
+	// ReconTarget is recon's gRPC address, for the day's reconciliation (DRIZZLE_POUR_RECON_TARGET, default
+	// localhost:9151).
+	ReconTarget string
+	// NetworkConfirmTimeout is how long the close waits for network-sim to confirm the settlement before it raises
+	// network_unconfirmed and goes on (DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT, a Go duration, default 10m).
+	NetworkConfirmTimeout time.Duration
+	// CloseSchedule is the cron spec of the daily-close Temporal schedule (DRIZZLE_POUR_CLOSE_SCHEDULE); empty means no
+	// schedule.
+	CloseSchedule string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -43,13 +57,21 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	confirmTimeout, err := time.ParseDuration(env("DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT", "10m"))
+	if err != nil {
+		return Config{}, fmt.Errorf("DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT: %w", err)
+	}
 	return Config{
 		PG: pgCfg, PANKey: key,
-		Addr:           env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
-		TemporalTarget: env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
-		NetworkSimURL:  env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),
-		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
-		PolicyTarget:   env("DRIZZLE_POLICY_TARGET", "localhost:9111"),
+		Addr:                  env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
+		TemporalTarget:        env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
+		NetworkSimURL:         env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),
+		LedgerTarget:          env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+		PolicyTarget:          env("DRIZZLE_POLICY_TARGET", "localhost:9111"),
+		TreasuryTarget:        env("DRIZZLE_POUR_TREASURY_TARGET", "localhost:9131"),
+		ReconTarget:           env("DRIZZLE_POUR_RECON_TARGET", "localhost:9151"),
+		NetworkConfirmTimeout: confirmTimeout,
+		CloseSchedule:         os.Getenv("DRIZZLE_POUR_CLOSE_SCHEDULE"),
 	}, nil
 }
 
