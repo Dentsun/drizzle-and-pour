@@ -252,7 +252,7 @@ func TestAcquirerContract_AuthorizationDocumentsTokenRejectedWithoutCardMessage(
 func TestAcquirerContract_PaymentTokenCallDocumentsRateLimit(t *testing.T) {
 	doc := loadAcquirerContract(t)
 	if postOperations(t, doc)["/v1/acquirer/payment_tokens"].Responses.Value("429") == nil {
-		t.Error("payment_tokens must document 429 (rate-limited when hosted)")
+		t.Error("payment_tokens must document 429 (rate-limited per client and merchant)")
 	}
 }
 
