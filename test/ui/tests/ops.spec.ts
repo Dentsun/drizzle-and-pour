@@ -27,6 +27,17 @@ for (const { path, heading } of pages) {
   });
 }
 
+// A fresh stack has no blocked day, so the two specs below skip there. A run that seeded one first (for example a close-day
+// that blocks on a liquidity shortfall) sets DRIZZLE_UI_EXPECT_BLOCKED_DAY=1, and then a missing blocked day fails them.
+const expectBlockedDay = process.env.DRIZZLE_UI_EXPECT_BLOCKED_DAY === '1';
+
+function skipWithoutABlockedDay(date: string | undefined) {
+  if (expectBlockedDay) {
+    expect(date, 'DRIZZLE_UI_EXPECT_BLOCKED_DAY=1 but /ops/days shows no blocked day').toBeDefined();
+  }
+  test.skip(date === undefined, 'no blocked day in this stack');
+}
+
 // firstResumableDay is the date of a blocked day that offers Resume, or undefined when the stack has none.
 async function firstResumableDay(page: Page): Promise<string | undefined> {
   await page.goto('/ops/days');
@@ -36,7 +47,7 @@ async function firstResumableDay(page: Page): Promise<string | undefined> {
 
 test('a blocked day shows its ways out', async ({ page }) => {
   const date = await firstResumableDay(page);
-  test.skip(date === undefined, 'no blocked day in this stack');
+  skipWithoutABlockedDay(date);
   const row = page.locator(`#day-${date}`);
   await expect(row.getByRole('button', { name: 'Resume' })).toBeVisible();
   const reason = (await row.locator('.status-warn').textContent()) ?? '';
@@ -50,7 +61,7 @@ test('a blocked day shows its ways out', async ({ page }) => {
 
 test('the confirm step comes before the call, and Cancel goes back', async ({ page }) => {
   const date = await firstResumableDay(page);
-  test.skip(date === undefined, 'no blocked day in this stack');
+  skipWithoutABlockedDay(date);
   const dialogs: string[] = [];
   page.on('dialog', async (d) => {
     dialogs.push(d.message());

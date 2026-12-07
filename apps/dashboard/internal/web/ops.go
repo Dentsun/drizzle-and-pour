@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/a-h/templ"
 	"google.golang.org/grpc/codes"
@@ -37,6 +37,8 @@ const (
 	holdPages     = 5
 	holdPageSize  = 200
 	timelineShown = 50
+	// noteMax matches the note inputs' maxlength; the server holds it too, since the note is logged and forwarded.
+	noteMax = 500
 )
 
 var txHash = regexp.MustCompile(`^0x[0-9a-fA-F]{64}$`)
@@ -62,7 +64,7 @@ func addOps(mux *http.ServeMux, page func(string, http.HandlerFunc), c ops.Clien
 			return fmt.Errorf("web: the explorer URL %q is not an http(s) URL", explorer)
 		}
 	}
-	o := &opsServer{Clients: c, explorer: strings.TrimRight(explorer, "/"), now: now}
+	o := &opsServer{Clients: c, explorer: strings.TrimRight(explorer, "/"), now: now, once: ops.Once{Now: now}}
 	route := func(pattern string, h http.HandlerFunc) { page(pattern, gate(h)) }
 	route("GET /ops", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, opsDaysPath, http.StatusSeeOther) })
 	route("GET "+opsDaysPath, o.view("Days", opsDaysPath, o.days))
@@ -207,7 +209,7 @@ var dayActions = map[string]dayAction{
 			}
 			// The key is the next retry after the intent the page showed, so pour applies it once.
 			res, err := p.RetrySettlement(ctx, &pourv1.RetrySettlementRequest{
-				BusinessDate: b.GetBusinessDate(), Note: note, IdempotencyKey: fmt.Sprintf("retry:%s:%d", b.GetBusinessDate(), n+1),
+				BusinessDate: b.GetBusinessDate(), Note: note, IdempotencyKey: settlementkey.RetryKey(b.GetBusinessDate(), n+1),
 			})
 			if err != nil {
 				return "", err
@@ -217,9 +219,8 @@ var dayActions = map[string]dayAction{
 	"resolve-unverified": {Label: "Resolve unverified", NeedsNote: true,
 		Explain: "Treasury re-checks the transfer. If it never confirmed, treasury cancels it by its nonce, and the day can then be retried.",
 		run: func(ctx context.Context, p ops.Pour, b *pourv1.Batch, note string) (string, error) {
-			sum := sha256.Sum256([]byte(note))
 			res, err := p.ResolveUnverified(ctx, &pourv1.ResolveUnverifiedRequest{
-				BusinessDate: b.GetBusinessDate(), Note: note, IdempotencyKey: "resolve-unverified:" + b.GetBusinessDate() + ":" + hex.EncodeToString(sum[:]),
+				BusinessDate: b.GetBusinessDate(), Note: note, IdempotencyKey: settlementkey.ResolveUnverifiedKey(b.GetBusinessDate(), note),
 			})
 			if err != nil {
 				return "", err
@@ -258,12 +259,19 @@ func (o *opsServer) dayAction(w http.ResponseWriter, r *http.Request) {
 		render(w, r, opsShell("Confirm", opsDaysPath, confirmStep(f)))
 		return
 	}
-	if a.NeedsNote && f.Note == "" {
+	switch {
+	case a.NeedsNote && f.Note == "":
 		f.Error = "Say why in the note. It is logged with the action."
+	case utf8.RuneCountInString(f.Note) > noteMax:
+		f.Error = "Keep the note to " + strconv.Itoa(noteMax) + " characters."
+	}
+	if f.Error != "" {
 		render(w, r, opsShell("Confirm", opsDaysPath, confirmStep(f)))
 		return
 	}
 	key := ops.Key(f.Action, date, time.UnixMicro(micros))
+	// Logged before Do: a click that gets an earlier click's outcome from memory still has its note on record.
+	slog.Info("dashboard: ops click", "key", key, "note", f.Note)
 	msg, err := o.once.Do(key, func() (string, error) {
 		// Not the request's context: once sent, a click finishes even if the browser leaves, and others may wait on it.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), callBudget)
@@ -276,7 +284,7 @@ func (o *opsServer) dayAction(w http.ResponseWriter, r *http.Request) {
 			return "", errStale
 		}
 		out, err := a.run(ctx, o.Pour, res.GetBatch(), f.Note)
-		slog.Info("dashboard: ops action", "key", key, "note", f.Note, "err", err)
+		slog.Info("dashboard: ops action", "key", key, "err", err)
 		return out, from("pour", err)
 	})
 	if err != nil {
@@ -316,6 +324,9 @@ type moneyPage struct {
 
 // money reads the trial balance and ages the active holds. Customer accounts are summed into one line: there is one
 // per customer and agent.
+//
+// shortcut: the trial-balance totals, the customer sum and the hold-aging sums are shown as USD, the only currency in v1;
+// split them by currency when a second one arrives.
 func (o *opsServer) money(ctx context.Context, _ url.Values) (templ.Component, error) {
 	tb, err := o.Ledger.TrialBalance(ctx, &ledgerv1.TrialBalanceRequest{})
 	if err != nil {
@@ -335,7 +346,6 @@ func (o *opsServer) money(ctx context.Context, _ url.Values) (templ.Component, e
 	}
 	slices.SortFunc(p.Accounts, func(a, b accountRow) int { return cmp.Compare(a.Code, b.Code) })
 	if customers > 0 {
-		// shortcut: customer accounts are summed as USD, the only currency in v1.
 		p.Accounts = append(p.Accounts, accountRow{Code: fmt.Sprintf("customer:* (%d accounts)", customers),
 			Posted: FormatMoney(cPosted, "USD"), Held: FormatMoney(cHeld, "USD"), Available: FormatMoney(cAvailable, "USD")})
 	}
@@ -434,15 +444,14 @@ func (o *opsServer) exceptions(ctx context.Context, q url.Values) (templ.Compone
 // drizzlectl uses too: the same note again replays recon's stored resolution.
 func (o *opsServer) resolveException(w http.ResponseWriter, r *http.Request) {
 	id, note := r.PostFormValue("id"), strings.TrimSpace(r.PostFormValue("note"))
-	if id == "" || note == "" {
+	if id == "" || note == "" || utf8.RuneCountInString(note) > noteMax {
 		w.WriteHeader(http.StatusBadRequest)
-		render(w, r, opsShell("Exceptions", "/ops/exceptions", outcomePanel("", "Say what was done in the note. Nothing was resolved.", "/ops/exceptions")))
+		render(w, r, opsShell("Exceptions", "/ops/exceptions", outcomePanel("", "Say what was done in the note, in at most "+strconv.Itoa(noteMax)+" characters. Nothing was resolved.", "/ops/exceptions")))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), callBudget)
 	defer cancel()
-	sum := sha256.Sum256([]byte(note))
-	res, err := o.Recon.ResolveException(ctx, &reconv1.ResolveExceptionRequest{Id: id, Note: note, IdempotencyKey: "resolve:" + id + ":" + hex.EncodeToString(sum[:])})
+	res, err := o.Recon.ResolveException(ctx, &reconv1.ResolveExceptionRequest{Id: id, Note: note, IdempotencyKey: settlementkey.ResolveExceptionKey(id, note)})
 	if err != nil {
 		slog.Warn("dashboard: resolve exception failed", "id", id, "err", err)
 		render(w, r, opsShell("Exceptions", "/ops/exceptions", outcomePanel("", serviceTrouble(from("recon", err)), "/ops/exceptions")))

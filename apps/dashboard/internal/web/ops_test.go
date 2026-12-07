@@ -130,6 +130,8 @@ type fakeLedger struct {
 	trial *ledgerv1.TrialBalanceResponse
 	holds []*ledgerv1.Hold
 	asked []*ledgerv1.ListHoldsRequest
+	// endless answers every page with a next page token.
+	endless bool
 }
 
 func (l *fakeLedger) TrialBalance(context.Context, *ledgerv1.TrialBalanceRequest, ...grpc.CallOption) (*ledgerv1.TrialBalanceResponse, error) {
@@ -144,7 +146,11 @@ func (l *fakeLedger) ListHolds(_ context.Context, in *ledgerv1.ListHoldsRequest,
 			out = append(out, h)
 		}
 	}
-	return &ledgerv1.ListHoldsResponse{Holds: out}, nil
+	res := &ledgerv1.ListHoldsResponse{Holds: out}
+	if l.endless {
+		res.NextPageToken = "more"
+	}
+	return res, nil
 }
 
 // fakeRecon resolves an exception once per idempotency key, as recon does.
@@ -179,18 +185,19 @@ type opsRig struct {
 	ledger *fakeLedger
 	recon  *fakeRecon
 	auth   string
+	now    time.Time
 	web    http.Handler
 }
 
 func newOpsRig(t *testing.T, auth, explorer string) *opsRig {
 	t.Helper()
-	g := &opsRig{t: t, auth: auth,
+	g := &opsRig{t: t, auth: auth, now: testNow,
 		pour:   &fakePour{batches: map[string]*pourv1.Batch{}},
 		ledger: &fakeLedger{trial: &ledgerv1.TrialBalanceResponse{}},
 		recon:  &fakeRecon{resolved: map[string]string{}},
 	}
 	h, err := web.New(web.Deps{
-		AccountsURL: "http://127.0.0.1:8090", BankSimURL: "http://127.0.0.1:9161", Now: func() time.Time { return testNow },
+		AccountsURL: "http://127.0.0.1:8090", BankSimURL: "http://127.0.0.1:9161", Now: func() time.Time { return g.now },
 		Ops: &ops.Clients{Ledger: g.ledger, Pour: g.pour, Recon: g.recon}, OpsAuth: auth, ExplorerURL: explorer,
 	})
 	if err != nil {
@@ -334,6 +341,37 @@ func TestOps_ResumeDay_Concurrent_OneEffect(t *testing.T) {
 	idempotencytest.Concurrent(t, 8, g.click("resume", ""))
 	if r, _, _ := g.pour.counts(); r != 1 {
 		t.Fatalf("%d ResumeDay calls for 8 clicks at once, want 1", r)
+	}
+}
+
+// Pour writes a re-blocked batch only when its state changes, so a resumed day that blocks again for the same reason
+// keeps its updated_at and the next Resume carries the same key. Once the double-click window has passed, it must
+// still reach pour rather than replay the old "Resume sent".
+func TestOps_ResumeDay_AgainAfterTheWindow_ReachesPour(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	g.pour.set(blocked("liquidity_shortfall"))
+	if _, err := g.click("resume", "")(); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(ops.OnceKeep)
+	if _, err := g.click("resume", "")(); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := g.pour.counts(); r != 2 {
+		t.Fatalf("%d ResumeDay calls for two deliberate Resumes %s apart, want 2", r, ops.OnceKeep)
+	}
+}
+
+func TestOps_RetrySettlement_NoteTooLong_SendsNothing(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	g.pour.set(blocked("transfer_failed"))
+	rec := g.do("POST", "/ops/days/retry", dayForm(opsAt, true, strings.Repeat("é", 501)))
+	mustContain(t, rec.Body.String(), `name="confirm" value="yes"`, `role="alert"`, "500 characters")
+	if _, n, _ := g.pour.counts(); n != 0 {
+		t.Fatalf("%d RetrySettlement calls with a 501-character note, want 0", n)
+	}
+	if _, err := g.click("retry", strings.Repeat("é", 500))(); err != nil {
+		t.Fatalf("a 500-character note: %v", err)
 	}
 }
 
@@ -490,6 +528,20 @@ func TestOps_Money_ShowsTheTrialBalanceAndHoldAging(t *testing.T) {
 	}
 }
 
+func TestOps_Money_SaysWhenTheHoldAgingWasCut(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	g.ledger.endless = true
+	body := g.do("GET", "/ops/money", nil).Body.String()
+	mustContain(t, body, "Counted the oldest 1000 active holds only.")
+	if len(g.ledger.asked) != 5 {
+		t.Fatalf("%d ListHolds pages read, want the 5-page bound", len(g.ledger.asked))
+	}
+	g = newOpsRig(t, "", "")
+	if strings.Contains(g.do("GET", "/ops/money", nil).Body.String(), "Counted the oldest") {
+		t.Error("the cut footer shows when every hold was read")
+	}
+}
+
 func TestOps_Timeline_ListsTheNewestPaymentsWithTheirStage(t *testing.T) {
 	g := newOpsRig(t, "", "")
 	g.ledger.holds = []*ledgerv1.Hold{
@@ -528,6 +580,14 @@ func TestOps_ResolveException_NoteRequired(t *testing.T) {
 	}
 	if len(g.recon.resolved) != 0 {
 		t.Fatalf("recon resolved %v without a note", g.recon.resolved)
+	}
+}
+
+func TestOps_ResolveException_NoteTooLong(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	rec := g.do("POST", "/ops/exceptions/resolve", url.Values{"id": {"ex-1"}, "note": {strings.Repeat("x", 501)}})
+	if rec.Code != http.StatusBadRequest || len(g.recon.resolved) != 0 {
+		t.Fatalf("resolve with a 501-character note: %d, recon keys %v; want 400 and nothing resolved", rec.Code, g.recon.resolved)
 	}
 }
 

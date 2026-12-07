@@ -79,17 +79,25 @@ func Key(action, date string, updatedAt time.Time) string {
 	return "ops:" + action + ":" + date + ":" + strconv.FormatInt(updatedAt.UnixMicro(), 10)
 }
 
-// onceLimit is how many keys Once remembers.
-const onceLimit = 1024
+const (
+	// onceLimit is how many keys Once remembers.
+	onceLimit = 1024
+	// OnceKeep is how long Once remembers a successful call: long enough to absorb a double click, short enough that a
+	// deliberate later click goes through. A resumed day that blocks again for the same reason keeps its updated_at
+	// (pour writes the batch only on a change), so its next Resume carries the same key and must reach pour.
+	OnceKeep = 30 * time.Second
+)
 
 // Once runs each key's call at most once and gives every caller with that key the first call's result: callers that
-// arrive while it runs wait for it, later ones get it from memory. A call that fails is forgotten, so the click can be
-// sent again.
+// arrive while it runs wait for it, and callers within OnceKeep of its success get it from memory. A call that fails is
+// forgotten, so the click can be sent again.
 //
 // shortcut: memory of one process, the newest 1024 keys; a restart forgets them. Safe because each action is idempotent
 // at its service as well (pour's retry and resolve-unverified keys, ResumeDay's repeat rule) and a click on a changed
 // day is refused as stale. Move it to a table if the dashboard ever runs as more than one replica.
 type Once struct {
+	// Now is the clock; nil means time.Now.
+	Now   func() time.Time
 	mu    sync.Mutex
 	calls map[string]*onceCall
 	order []string
@@ -97,20 +105,31 @@ type Once struct {
 
 type onceCall struct {
 	done   chan struct{}
+	ended  time.Time // set under the lock when the call succeeds
 	result string
 	err    error
 }
 
-// Do runs call under key unless it has run (or is running) already, and returns its result.
+func (o *Once) now() time.Time {
+	if o.Now == nil {
+		return time.Now()
+	}
+	return o.Now()
+}
+
+// Do runs call under key unless it is running or succeeded within OnceKeep, and returns its result.
 func (o *Once) Do(key string, call func() (string, error)) (string, error) {
 	o.mu.Lock()
 	if o.calls == nil {
 		o.calls = map[string]*onceCall{}
 	}
 	if c, ok := o.calls[key]; ok {
-		o.mu.Unlock()
-		<-c.done
-		return c.result, c.err
+		if c.ended.IsZero() || o.now().Sub(c.ended) < OnceKeep {
+			o.mu.Unlock()
+			<-c.done
+			return c.result, c.err
+		}
+		o.forget(key)
 	}
 	c := &onceCall{done: make(chan struct{})}
 	o.calls[key] = c
@@ -122,14 +141,20 @@ func (o *Once) Do(key string, call func() (string, error)) (string, error) {
 	o.mu.Unlock()
 
 	c.result, c.err = call()
-	if c.err != nil {
-		o.mu.Lock()
-		if o.calls[key] == c {
-			delete(o.calls, key)
-			o.order = slices.DeleteFunc(o.order, func(k string) bool { return k == key })
-		}
-		o.mu.Unlock()
+	o.mu.Lock()
+	switch {
+	case c.err == nil:
+		c.ended = o.now()
+	case o.calls[key] == c:
+		o.forget(key)
 	}
+	o.mu.Unlock()
 	close(c.done)
 	return c.result, c.err
+}
+
+// forget drops key; o.mu is held.
+func (o *Once) forget(key string) {
+	delete(o.calls, key)
+	o.order = slices.DeleteFunc(o.order, func(k string) bool { return k == key })
 }

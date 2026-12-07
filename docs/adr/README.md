@@ -128,6 +128,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0095 Ops view and dashboard basic auth (builds on 0076)
 - 0096 Read-side follow-ups from card events (builds on 0044 and 0077)
 - 0097 arm64 signer image under emulation (extends 0012)
+- 0098 Ops timeline from ledger holds (amends 0095)
 
 ## Adding one
 

@@ -48,6 +48,24 @@ func TestOnce_FailedCall_IsForgotten(t *testing.T) {
 	}
 }
 
+func TestOnce_Success_IsRememberedForOnceKeepOnly(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	o := ops.Once{Now: func() time.Time { return now }}
+	runs := 0
+	call := func() { _, _ = o.Do("k", func() (string, error) { runs++; return "sent", nil }) }
+	call()
+	now = now.Add(ops.OnceKeep - time.Second)
+	call()
+	if runs != 1 {
+		t.Fatalf("%d runs within OnceKeep, want 1", runs)
+	}
+	now = now.Add(time.Second)
+	call()
+	if runs != 2 {
+		t.Fatalf("%d runs after OnceKeep, want 2: a later deliberate click must run", runs)
+	}
+}
+
 func TestOnce_ForgetsTheOldestKeyPastTheLimit(t *testing.T) {
 	var o ops.Once
 	runs := 0
