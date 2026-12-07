@@ -104,12 +104,12 @@ func resolveAll(t *testing.T, date, note string) {
 	}
 }
 
-// settlementLogs lists the token's Transfer logs from treasury to the settlement address since block from.
-func settlementLogs(t *testing.T, chain *anviltest.Anvil, from uint64, treasury, to common.Address) []types.Log {
+// transferLogs lists the token's Transfer logs from one address to another since block from.
+func transferLogs(t *testing.T, chain *anviltest.Anvil, from uint64, sender, to common.Address) []types.Log {
 	t.Helper()
 	logs, err := chain.Client.FilterLogs(context.Background(), ethereum.FilterQuery{
 		FromBlock: new(big.Int).SetUint64(from), Addresses: []common.Address{chain.Token},
-		Topics: [][]common.Hash{{usdc.TransferTopic()}, {common.BytesToHash(treasury.Bytes())}, {common.BytesToHash(to.Bytes())}},
+		Topics: [][]common.Hash{{usdc.TransferTopic()}, {common.BytesToHash(sender.Bytes())}, {common.BytesToHash(to.Bytes())}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 		!strings.EqualFold(tr.GetTxHash(), d.Batch.GetTxHash()) {
 		t.Fatalf("transfer %+v (batch tx %s), want a confirmed %d base units to %s with the batch's hash", tr, d.Batch.GetTxHash(), usdc.BaseFromCents(wantNet), settlement)
 	}
-	logs := settlementLogs(t, chain, from, treasury, settlement)
+	logs := transferLogs(t, chain, from, treasury, settlement)
 	if len(logs) != 1 || !strings.EqualFold(logs[0].TxHash.Hex(), tr.GetTxHash()) {
 		t.Fatalf("%d Transfer logs from treasury to the settlement address since block %d, want exactly the one of %s (INV-7)", len(logs), from, tr.GetTxHash())
 	}
@@ -213,14 +213,16 @@ func TestScenario_ReconCleanDay(t *testing.T) {
 	wantBalancedLedger(t)
 }
 
-// Shortfall, then a top-up: a day whose net is more than treasury holds above its buffer blocks as liquidity_shortfall,
-// requests no transfer and opens the exception; once drizzlectl's top-up is confirmed, the close goes on by itself and
-// pays. The top-up leaves treasury at its float again, so reruns on a stack that is still up do not drift.
+// Shortfall the bank cannot cover, then a top-up: a day whose net is more than treasury holds above its buffer starts a
+// Ramp order for the difference, and the bank holds less than that, so its debit is refused three times and the order
+// fails. The day blocks as liquidity_shortfall with ramp_failed open and no transfer requested; once drizzlectl's top-up
+// is confirmed and the operator resumes the day, it pays without a second order. The top-up leaves treasury at its float
+// again, so reruns on a stack that is still up do not drift.
 func TestScenario_ShortfallThenTopUp(t *testing.T) {
 	_, c := funded(t, 100)
 	have := treasuryCents(t)
 	buffer := envCents(t, "DRIZZLE_TREASURY_BUFFER_MINOR", 5000)
-	net := have - buffer + 777
+	net := have - buffer + stack.Statement(t).ClosingMinor + 777
 	if limit := envCents(t, "DRIZZLE_SIGNER_CAP_MINOR", 10_000_000); net <= 0 || net > limit {
 		t.Fatalf("treasury holds %d cents, so the shortfall net would be %d, outside 1 to the signer cap %d: restart the stack (make down)", have, net, limit)
 	}
@@ -233,19 +235,27 @@ func TestScenario_ShortfallThenTopUp(t *testing.T) {
 	if tr, ok := transfer(t, "settlement:"+d.BusinessDate); ok {
 		t.Fatalf("transfer %+v requested while short, want none", tr)
 	}
-	awaitException(t, d.BusinessDate, "liquidity_shortfall")
+	awaitException(t, d.BusinessDate, "ramp_failed")
 
 	stack.DrizzleCtl(t, "treasury", "topup", "--amount", dollars(net+buffer+treasuryFloatCents-have))
-	harness.Eventually(t, d.BusinessDate+" settles after the top-up", chainWait, func() bool {
+	// A resume while treasury is still short would re-arm the failed order instead.
+	harness.Eventually(t, "the top-up is confirmed", chainWait, func() bool { return treasuryCents(t) >= net+buffer })
+	stack.DrizzleCtl(t, "resume-day", "--date", d.BusinessDate)
+	harness.Eventually(t, d.BusinessDate+" settles after the top-up and resume-day", chainWait, func() bool {
 		return stack.Batch(t, d.BusinessDate).GetStatus() == "settled"
 	})
 	if tr, ok := transfer(t, "settlement:"+d.BusinessDate); !ok || tr.GetStatus() != "confirmed" || tr.GetAmountBase() != usdc.BaseFromCents(net) {
 		t.Errorf("transfer %+v, want a confirmed %d base units", tr, usdc.BaseFromCents(net))
 	}
 	awaitNetworkSettled(t, d.BusinessDate)
-	// The shortfall stays open until someone closes it, like the force post that made the day.
+	for _, e := range stack.Statement(t).Entries {
+		if e.Kind == "debit" && e.Ref == "ramp:liq:"+d.BusinessDate {
+			t.Errorf("bank debit %+v for the failed order, want none: the bank refused it", e)
+		}
+	}
+	// The failed ramp stays open until someone closes it, like the force post that made the day.
 	for _, e := range stack.Exceptions(t, d.BusinessDate) {
-		if e.GetType() != "liquidity_shortfall" && e.GetType() != "force_post" {
+		if e.GetType() != "ramp_failed" && e.GetType() != "force_post" {
 			t.Errorf("unexpected exception %v on %s", describe([]*reconv1.Exception{e}), d.BusinessDate)
 		}
 	}
