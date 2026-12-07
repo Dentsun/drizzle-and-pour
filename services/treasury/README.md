@@ -6,19 +6,25 @@ Core service, Pour path. Milestones M4 and M6.
 
 The only service that touches the chain. Watches deposits, sweeps them, checks liquidity, runs the ramp, sends settlement.
 
-Built so far: settlement transfers (`SendSettlement`, `GetTransfer`, the `Transfer` workflow) and the liquidity check (`EnsureLiquidity`). Deposits, the block scanner, sweeps, `GetDepositAddress` and `GetOnChainBalances` come next (they answer `Unimplemented` until then); the ramp and `bank-sim` come in M6.
+Built so far: settlement transfers (`SendSettlement`, `GetTransfer`, the `Transfer` workflow), the liquidity check (`EnsureLiquidity`), deposits (`GetDepositAddress`, the block scanner, the `Sweep` workflow) and the balances recon reads (`GetOnChainBalances`). All five RPCs are served. The ramp and `bank-sim` come in M6.
+
+One address per customer tells us whose money it is; the sweep is signed by the deposit key but paid for by treasury, so a deposit key never needs gas.
 
 ## Interfaces
 
 - **Serves:** gRPC on `127.0.0.1:9131`: `GetDepositAddress`, `EnsureLiquidity`, `SendSettlement`, `GetTransfer`, `GetOnChainBalances`.
-- **Calls:** `signer` (the treasury key's label is `treasury`; `cmd/treasury` creates it at startup, idempotent by label, and sends from its address), the chain RPC (behind `chain.Adapter`, the "ChainAdapter"), Temporal (the `Transfer` worker on task queue `treasury-transfer`), and later the ramp provider (behind `RampProvider`), `bank-sim` and `ledger`.
-- **Events:** Publishes `deposit.detected`, `deposit.confirmed`, `sweep.confirmed` (topic `drizzle.deposit.v1`, keyed by `<tx_hash>:<log_index>`), `transfer.confirmed`, `transfer.failed` (topic `drizzle.transfer.v1`, keyed by the intent key) and `ramp.completed`. Each event is written to the outbox in the same transaction as the status change it reports, and Debezium's `outbox-treasury` connector publishes it. The shapes of the calls and events are frozen in `proto/drizzle/treasury/v1` and `proto/drizzle/events/v1/treasury.proto`.
+- **Calls:** `signer` (the treasury key's label is `treasury`; `cmd/treasury` creates it at startup, idempotent by label, and sends from its address; each customer's deposit key is `dep:<account_id>`, purpose DEPOSIT), `ledger` (`PostTransaction` for deposits, capital, suspense and sweeps, by account code), the chain RPC (behind `chain.Adapter`, the "ChainAdapter"), Temporal (the `Transfer` and `Sweep` worker on task queue `treasury-transfer`), and later the ramp provider (behind `RampProvider`) and `bank-sim`.
+- **Events:** Publishes `deposit.detected`, `deposit.confirmed`, `sweep.confirmed` (topic `drizzle.deposit.v1`, keyed by `<tx_hash>:<log_index>`), `transfer.confirmed`, `transfer.failed` (topic `drizzle.transfer.v1`, keyed by the intent key) and `ramp.completed`. Each event is written to the outbox in the same transaction as the status change it reports, and Debezium's `outbox-treasury` connector publishes it. The shapes of the calls and events are frozen in `proto/drizzle/treasury/v1` and `proto/drizzle/events/v1/treasury.proto`. Deposit events are written only for customer deposits (they carry `account_id`), not for capital or suspense inflows. Sweeps are counted from `sweep.confirmed`; `transfer.confirmed` with kind `sweep` is the sending side.
 
 ## Data
 
-Now: `transfers` (one row per intent, with the nonce and the call to sign), `transfer_attempts` (every attempt: fees fixed before signing, then raw transaction and hash, first send time), `nonces` (the next nonce per sending address) and `outbox`. Later: `deposit_addresses`, `deposits` and `chain_cursor` with deposits, `ramp_orders` in M6.
+- `transfers` (one row per intent, with the nonce and the call to sign), `transfer_attempts` (every attempt: fees fixed before signing, then raw transaction and hash, first send time), `nonces` (the next nonce per sending address) and `outbox`.
+- `deposit_addresses`: one per customer account, with its signer key label and the ledger account code (`customer:<account_id>`) deposits are credited to.
+- `deposits`: one row per token `Transfer` log to a deposit address or to treasury, keyed by `(tx_hash, log_index)`. `kind` is `deposit`, `capital`, `suspense_in` or `sweep` (the sweep's own leg, recorded only). `credited_minor` is the whole cents posted and `dust_base` the sub-cent remainder. `block_time` is the block's timestamp, set at confirmation; its UTC date is every posting's business date. Status: `detected`, then `confirmed`, `credited`, `swept`; or `orphaned` (its block left the chain); or `dust` (under one cent: never posted, never swept).
+- `chain_cursor`: the scanner's last block and its hash, per chain.
+- Later: `ramp_orders` in M6.
 
-The service connects as `treasury_app`, which may update only status, hash, signature and confirmation columns, and never deletes a transfer or an attempt.
+The service connects as `treasury_app`, which may update only status, hash, signature, confirmation and block columns, and never deletes a transfer, an attempt or a deposit.
 
 ## Transfer flow
 
@@ -31,6 +37,21 @@ Write the intent, then look before you act: a crash anywhere replays the same no
    - No receipt (a reorg, a dropped transaction): clear the recorded confirmations and send the latest stored raw transaction again.
    - No receipt after `DRIZZLE_TREASURY_STUCK_AFTER`: sign a new attempt on the same nonce with fees set to the larger of ×1.25 rounded up, previous + 1, and the node's suggestion.
 5. **Signer refusal or mismatch** of the first attempt: the intent becomes `cancelled`, and a zero-value self-transfer `cancel:<intent_key>` from the intent's sender on the same nonce goes through steps 2-4, so later nonces are not blocked. A refusal or mismatch of a later attempt, or of a cancel, fails the workflow and leaves the row as it is.
+
+## Deposit and sweep flow
+
+Every deposit is keyed by its log, `<tx_hash>:<log_index>`, so a rescan, a duplicate log or a crash credits it once (INV-5).
+
+1. **Address** (`GetDepositAddress`): the signer creates the key `dep:<account_id>` (idempotent by label); the address is stored with the code `customer:<account_id>`. A stored address is returned without asking the signer.
+2. **Scan** (every second): read the token's `Transfer` logs to treasury and every deposit address from the cursor, at most 500 blocks per tick. A cursor hash that is no longer canonical steps back by the confirmation count. Each log is stored once as `detected`; a new customer deposit also writes `deposit.detected`. Classification is by recipient, then sender: to a deposit address is `deposit`; to treasury from a deposit address is `sweep`, from a capital source `capital`, from anyone else `suspense_in`. The first tick seeds the cursor at the head and scans nothing, so tokens sent to treasury before its first start are never posted.
+3. **Confirm**: a row whose block hash changed is `orphaned`; at 10 confirmations it becomes `confirmed` (or `dust` under one cent) with `deposit.confirmed`, in one transaction.
+4. **Post**: `deposit_usdc` (`dep:`), `capital` (`cap:`) or `suspense_in` (`sus:`) for `credited_minor`, then `credited`. A refused posting (say, a customer without a ledger account yet) is retried next tick; the other rows go on.
+5. **Sweep** (workflow `sweep:<ref>`, `REJECT_DUPLICATE`, started only for a `credited` deposit, so after its posting):
+   - `PrepareSweep` checks the authorization's nonce (`keccak256("sweep:<ref>")`) on chain. It has the deposit key sign a fixed EIP-3009 authorization of the full amount, dust included, to treasury (request key `sweep:<ref>:1`), checks that it recovers to the deposit address, and plans a treasury transaction calling `transferWithAuthorization`.
+   - `Transfer` runs inline under the same key; its log check expects the deposit address as the sender.
+   - `FinishSweep` posts `sweep` (`treasury_usdc` D, `deposit_usdc` C) once the authorization is used at the confirmed height, whoever submitted it, then marks the row `swept` and writes `sweep.confirmed`.
+
+`GetOnChainBalances` reads treasury and every deposit address at one block (default: the newest with 10 confirmations). It also returns the dust (the sub-cent parts of credited deposits, plus whole deposits under a cent) and the pending items (deposits not yet credited, and settlements and sweeps mined but not yet confirmed). With these, recon's comparison of `(treasury_usdc + deposit_usdc)*10_000 + dust` with the chain is exact (INV-9). The sweep's own leg is left out: it moves funds already counted.
 
 ## Configuration
 
@@ -46,6 +67,9 @@ Write the intent, then look before you act: a crash anywhere replays the same no
 | `DRIZZLE_TREASURY_CONFIRMATIONS` | `10` | blocks that make a transfer final (at least 1) |
 | `DRIZZLE_TREASURY_STUCK_AFTER` | `2m` | time without a receipt before a new attempt |
 | `DRIZZLE_TREASURY_BUFFER_MINOR` | `5000` | cents `EnsureLiquidity` wants on top of the net |
+| `DRIZZLE_LEDGER_TARGET` | `localhost:9101` | ledger gRPC, for deposit, capital, suspense and sweep postings |
+| `DRIZZLE_TREASURY_CAPITAL_SOURCES` | `0x0000000000000000000000000000000000000000` | comma-separated senders whose transfers to treasury are capital; setting it replaces the default, so a testnet run can leave out the zero address |
+| `DRIZZLE_TREASURY_EIP712_NAME`, `_VERSION` | `USDC`, `2` | the token's EIP-712 domain; treasury refuses to start when the token reports another |
 
 A malformed value stops the service at startup.
 
@@ -53,22 +77,29 @@ A malformed value stops the service at startup.
 
 - Crash after submit: on restart it reads the stored hash and the on-chain nonce; intent before effect means one transfer (INV-7).
 - Stuck transaction: re-signed on the same nonce with higher fees; only one can be mined.
-- Reorg before 10 confirmations: the stored raw transaction is resubmitted; orphaned deposits are never credited.
+- Reorg before 10 confirmations: the stored raw transaction is resubmitted. An orphaned deposit is never credited; a deposit mined again in a new block goes back to `detected` and is credited once. A reorg deeper than the confirmation count is out of scope (finality assumption).
+- Crash after a deposit's posting and before `credited`: the next tick posts again and the ledger replays the key.
+- Ledger account missing for a customer: the posting is retried every tick, never a crash.
+- Signer refuses a sweep's authorization: the sweep ends, the row stays `credited` (still in `deposit_usdc`, which is consistent for recon), and no nonce is used. A refusal of the treasury transaction cancels its nonce as for any transfer, and the sweep ends without posting. Re-sweeping is an operator task.
+- Someone else submits our authorization first: our transaction reverts (`transfer.failed{reverted, kind sweep}`), but the authorization is used, so `FinishSweep` still posts the sweep once.
+- A deposit under one cent stays on its deposit address for good; `dust_base` counts it, so recon balances.
 - Ramp provider failure: retried with the same key; the bank debit is never repeated.
 - Transfer refused by `signer`: the allocated nonce is burned by a zero-value self-transfer, so later transfers aren't blocked.
 - Someone else uses the treasury key's nonce: the workflow fails as `foreign` and the row stays as it was, for an operator.
 
 ## Tests
 
-- `go test ./services/treasury/...`: the workflow's branches against Temporal's test suite, the fee, classification and config rules, and the RPCs' validation. No Docker.
-- `go test -tags integration -run '<Name>' ./services/treasury/...`: the activities and RPCs against Postgres (pgtest) and a private Anvil per test with mining off, driven by a fake signer (`internal/treasurytest`).
+- `go test ./services/treasury/...`: the Transfer and Sweep workflows' branches against Temporal's test suite, the fee, classification and config rules, and the RPCs' validation. No Docker.
+- `go test -tags integration -run '<Name>' ./services/treasury/...`: the activities, the scanner and the RPCs against Postgres (pgtest) and a private Anvil per test with mining off, driven by a fake signer and a fake ledger (`internal/treasurytest`).
 
 ## Layout
 
 - `cmd/treasury/`: the binary: gRPC server and Temporal worker.
-- `internal/chain/`: the chain adapter over `ethclient`.
+- `internal/chain/`: the chain adapter over `ethclient`, and the token domain check.
 - `internal/transfer/`: `Plan`, the `Transfer` workflow and its activities.
+- `internal/scanner/`: the block scanner and the classification of inflows.
+- `internal/sweep/`: the `Sweep` workflow and its activities.
 - `internal/service/`: the gRPC handlers.
-- `internal/treasurytest/`: test harness and fake signer.
+- `internal/treasurytest/`: test harness, fake signer, fake ledger and fake workflow starter.
 - `internal/config/`, `internal/db/` (sqlc output).
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.

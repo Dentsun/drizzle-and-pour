@@ -61,6 +61,7 @@ flowchart TB
   pr --> rec
   tre --> sig
   tre -->|USDC| chain
+  tre -->|"deposits, sweeps"| led
   tre -->|ramp| bank
 
   apps --> api
