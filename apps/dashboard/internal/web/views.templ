@@ -1,37 +1,5 @@
 package web
 
-templ moreNote(more bool) {
-	if more {
-		<p class="hint">Only the newest sub-accounts are shown.</p>
-	}
-}
-
-templ subaccountsBody(currency string, subaccounts []subaccount, more bool) {
-	if len(subaccounts) == 0 {
-		<p class="hint">No sub-accounts yet.</p>
-	} else {
-		<table>
-			<tr><th>Name</th><th>Status</th><th>Posted</th><th>Held</th><th>Available</th></tr>
-			for _, a := range subaccounts {
-				<tr>
-					<td>{ a.Name }</td>
-					<td>{ a.Status }</td>
-					if a.Balance != nil {
-						<td>{ FormatMoney(a.Balance.Posted, currency) }</td>
-						<td>{ FormatMoney(a.Balance.Held, currency) }</td>
-						<td>{ FormatMoney(a.Balance.Available, currency) }</td>
-					} else {
-						<td>-</td>
-						<td>-</td>
-						<td>-</td>
-					}
-				</tr>
-			}
-		</table>
-	}
-	@moreNote(more)
-}
-
 templ transactionsBody(currency string, a activity) {
 	<h2>Holds</h2>
 	if len(a.Holds) == 0 {

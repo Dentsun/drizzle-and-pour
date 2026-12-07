@@ -327,7 +327,7 @@ func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
 	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
 	g.fake.subaccounts["page2"] = `{"subaccounts":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
 	body := g.get("/sub-accounts").Body.String()
-	mustContain(t, body, "Shopper", "active", "$50.00", "$47.00", "Booker &lt;b&gt;", "closing", "−$0.05")
+	mustContain(t, body, "Shopper", "$47.00", "$3.00 on hold", "Booker &lt;b&gt;", `<span class="status">Closing</span>`, minus+"$0.05", "Showing 2 of 2")
 	if strings.Contains(body, "<b>") {
 		t.Error("a sub-account name must be escaped")
 	}

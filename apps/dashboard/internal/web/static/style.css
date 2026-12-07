@@ -98,6 +98,11 @@ a, button, input { transition: background-color 150ms ease-out, color 150ms ease
 .foot.banded { background: var(--veil-band); }
 .empty { padding: 24px; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
 
+/* The sub-accounts tab's set-aside figure. */
+.setaside { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 48px; }
+.setaside > div { display: flex; flex-direction: column; gap: 2px; }
+.setaside .band-meta { padding-bottom: 6px; }
+
 /* Lists that can grow: chips with counts, search, sort, a column-header row. */
 .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 24px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }

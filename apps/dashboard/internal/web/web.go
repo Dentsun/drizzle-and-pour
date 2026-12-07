@@ -178,22 +178,6 @@ func failureNotice(err error) string {
 	return "The page could not be loaded. It tries again in 2 seconds."
 }
 
-func (s *server) subaccountsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
-	id, err := who.accountID()
-	if err != nil {
-		return nil, subaccountsPath, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, subaccountsPath, err
-	}
-	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
-	if err != nil {
-		return nil, subaccountsPath, err
-	}
-	return subaccountsBody(acct.Currency, subaccounts, more), subaccountsPath, nil
-}
-
 func (s *server) transactionsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
 	id, err := who.accountID()
 	if err != nil {
