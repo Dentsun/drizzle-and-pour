@@ -1,5 +1,5 @@
 #!/bin/sh
-# Deploys MockUSDC to Anvil once. ETH_RPC_URL comes from the environment and is read by cast and forge.
+# Deploys MockUSDC to Anvil once. ETH_RPC_URL comes from the environment.
 set -eu
 
 DEPLOYER=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
@@ -16,7 +16,7 @@ if [ "$(cast code "$MOCK_USDC")" != "0x" ]; then
   exit 0
 fi
 
-forge script script/DeployMockUSDC.s.sol:DeployMockUSDC --unlocked --sender "$DEPLOYER" --broadcast
+forge script script/DeployMockUSDC.s.sol:DeployMockUSDC --rpc-url "$ETH_RPC_URL" --unlocked --sender "$DEPLOYER" --broadcast
 
 if [ "$(cast code "$MOCK_USDC")" = "0x" ]; then
   echo "no contract at $MOCK_USDC after deploying: the deployer had already sent a transaction, so the address differs. Run make down, then make up" >&2
