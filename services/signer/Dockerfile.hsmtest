@@ -1,6 +1,8 @@
 # Runs the softhsm-tagged tests against a real SoftHSM2 token. Build context: repository root. Lint and vet cover the
 # whole signer; the tests run only in internal/hsm, because the other integration tests start Postgres with
-# testcontainers, which this container cannot reach (run them on the host).
+# testcontainers, which this container cannot reach (run them on the host). Nothing here names an architecture: the base
+# image, the SoftHSM2 package and the golangci-lint archive follow the platform the image is built for, so
+# `docker buildx build --platform linux/arm64` gives a native arm64 toolchain (make test-int-signer-arm64).
 FROM golang:1.25.4-bookworm
 
 RUN apt-get update \
@@ -20,4 +22,4 @@ COPY . .
 ENV DRIZZLE_HSM_TOKEN=test \
     DRIZZLE_HSM_PIN=1234
 
-CMD ["sh", "-c", "softhsm2-util --init-token --free --label \"$DRIZZLE_HSM_TOKEN\" --so-pin 5678 --pin \"$DRIZZLE_HSM_PIN\" && export DRIZZLE_HSM_LIB=\"$(find /usr/lib -name libsofthsm2.so | head -n 1)\" && golangci-lint run --build-tags softhsm,integration ./services/signer/... && go vet -tags softhsm,integration ./services/signer/... && go test -v -count=1 -tags softhsm,integration ./services/signer/internal/hsm/..."]
+CMD ["sh", "-c", "softhsm2-util --init-token --free --label \"$DRIZZLE_HSM_TOKEN\" --so-pin 5678 --pin \"$DRIZZLE_HSM_PIN\" && export DRIZZLE_HSM_LIB=\"$(find /usr/lib -name libsofthsm2.so | head -n 1)\" && golangci-lint run --build-tags softhsm,integration ./services/signer/... && go vet -tags softhsm,integration ./services/signer/... && go test -v -count=1 -timeout \"${GO_TEST_TIMEOUT:-10m}\" -tags softhsm,integration ./services/signer/internal/hsm/..."]

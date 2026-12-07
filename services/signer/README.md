@@ -53,6 +53,7 @@ Each mutating call takes an advisory lock (on the label, or on the idempotency k
 - Unit tests (`make test`): `internal/policy` (every shape and refusal), `internal/keys`, `internal/config`. The mTLS rules are tested in `platform/mtls` (`TestMTLS_*`), and `TestStack_SignerRejectsPlaintext` (`test/e2e`) checks the running container.
 - Integration tests on the host (Postgres by testcontainers, in-memory keys from `internal/signertest`): `go test -tags integration -run <Name> ./services/signer/internal/service`.
 - HSM tests: `make test-int-signer` runs `internal/hsm` in the `hsmtest` container against the Compose Anvil and its token: a transfer, a sweep's authorization and its submission, and a nonce cancel, each signed by SoftHSM2 and mined.
+- arm64: `make signer-image-arm64` builds the image for `linux/arm64` under QEMU (compiled natively inside it), and `make test-int-signer-arm64` runs the same HSM tests in an arm64 container, plus `TestSignerImage_ArchIsArm64`. Details in `deploy/docker/README.md`.
 
 ## Failure modes
 
