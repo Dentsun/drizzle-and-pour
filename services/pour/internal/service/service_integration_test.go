@@ -388,6 +388,22 @@ func TestResumeDay_Concurrent(t *testing.T) {
 	e.requireStillBlockedOnce(t)
 }
 
+// Stands in for a run that completed with its batch blocked, before runs waited: nothing is left to signal.
+func TestDailyClose_CompletedRun_ResumeDayIsFailedPrecondition(t *testing.T) {
+	e := newEnv(t)
+	e.sim.Serve(e.date, pourtest.File(t, e.date, e.records(t), nil))
+	e.close(t)
+	if err := e.wait(t); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Owner.Exec(t.Context(), `update settlement_batches set status = 'blocked', block_reason = 'unknown_card' where business_date = $1`, e.date); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.resume(t); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("ResumeDay with no run waiting: %v, want FailedPrecondition, never Unavailable", err)
+	}
+}
+
 // insertBatch writes a batch row directly, for the ResumeDay checks made before any signal.
 func insertBatch(t *testing.T, db *pourtest.DB, date, status string, reason any) {
 	t.Helper()

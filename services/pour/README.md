@@ -86,7 +86,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 - Temporal down: `CloseDay` writes nothing and returns Unavailable.
 - A crash mid-file, or a ledger reply lost after the ledger committed: the record is still `pending` with no event, so the retry calls the ledger again under the same key, gets the stored transaction back and commits the record once. Posted records are skipped.
 - Two attempts at once (a timed-out attempt and its retry): both may call the ledger for one record, which the key makes one transaction; only the attempt whose update changes the `pending` row publishes.
-- Unknown card: the record is `unknown_card`, one exception, the batch `blocked`; the run waits. After the card is added, `ResumeDay` posts it and the day goes on.
+- Unknown card: the record is `unknown_card`, one exception, the batch `blocked`; the run waits. After the card is added, `ResumeDay` posts it and the day goes on. A resume while the card is still unknown publishes that record's `clearing.exception` again (recon keeps one per date, type and ref) but no second `settlement.blocked`.
 - Advice mismatch or failed transfer: the batch is `blocked` and the run waits for `ResumeDay`, which only checks again. Nothing is paid before the advice matches, and a failed transfer is never sent a second time (INV-7).
 - Treasury short: the batch is `blocked` (`liquidity_shortfall`) and the step retries until a top-up covers the net and the buffer.
 - Treasury or recon unreachable: the step retries. Until treasury runs in the stack, a day with a positive net waits at `computed`.
