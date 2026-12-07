@@ -174,8 +174,8 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	cust, c := funded(t, 10000)
 	tap := tapped(t, c, 450)
 	stack.Capture(t, tap.LifecycleID, 450, true)
-	stack.SetFaults(t, map[string]bool{"bad_control_total": true})
-	t.Cleanup(func() { stack.SetFaults(t, map[string]bool{}) })
+	stack.SetFaults(t, map[string]any{"bad_control_total": true})
+	t.Cleanup(func() { stack.SetFaults(t, map[string]any{}) })
 
 	d := stack.CloseDay(t)
 	if d.Batch.GetStatus() != "blocked" {
@@ -186,7 +186,7 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	}
 	wantBalance(t, cust, 10000, 450)
 
-	stack.SetFaults(t, map[string]bool{})
+	stack.SetFaults(t, map[string]any{})
 	if b := stack.ReSettle(t, d.BusinessDate); !harness.Closed(b) {
 		t.Fatalf("the corrected file for %s is %s with net %d, want closed", d.BusinessDate, b.GetStatus(), b.GetNetMinor())
 	}

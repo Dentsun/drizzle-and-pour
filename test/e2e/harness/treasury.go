@@ -15,6 +15,7 @@ import (
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 )
 
 // defaultUSDC is the first deployment from Anvil's first account, where the chain stack's token-deploy puts MockUSDC.
@@ -69,22 +70,80 @@ func postedByCode(tb *ledgerv1.TrialBalanceResponse) map[string]int64 {
 	return posted
 }
 
-// DrizzleCtl runs the operator CLI, built from source once per run, against this stack's treasury and chain, and returns
+// DrizzleCtl runs the operator CLI, built from source once per run, against this stack's services and chain, and returns
 // what it printed. A failure fails the test with the CLI's output.
 func (s *Stack) DrizzleCtl(t testing.TB, args ...string) string {
 	t.Helper()
+	out, err := s.drizzlectl(args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func (s *Stack) drizzlectl(args ...string) (string, error) {
 	s.ctl.once.Do(func() { s.ctl.bin, s.ctl.err = s.buildDrizzlectl() })
 	if s.ctl.err != nil {
-		t.Fatal(s.ctl.err)
+		return "", s.ctl.err
 	}
 	var out bytes.Buffer
 	cmd := exec.Command(s.ctl.bin, args...) //nolint:gosec // the binary this harness just built
-	cmd.Env = append(os.Environ(), "DRIZZLE_TREASURY_TARGET="+treasuryAddr, "DRIZZLE_CHAIN_RPC_URL="+s.ChainURL, "DRIZZLE_USDC_ADDRESS="+TokenAddress().Hex())
+	cmd.Env = append(os.Environ(), "DRIZZLE_TREASURY_TARGET="+treasuryAddr, "DRIZZLE_POUR_TARGET="+pourAddr, "DRIZZLE_RECON_TARGET="+reconAddr,
+		"DRIZZLE_NETWORK_SIM_URL="+s.NetworkSimURL, "DRIZZLE_CHAIN_RPC_URL="+s.ChainURL, "DRIZZLE_USDC_ADDRESS="+TokenAddress().Hex())
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("drizzlectl %v: %v\n%s", args, err, out.String())
+		return out.String(), fmt.Errorf("drizzlectl %v: %w\n%s", args, err, out.String())
 	}
-	return out.String()
+	return out.String(), nil
+}
+
+// FundTreasury brings treasury's USDC up to at least targetCents, as an operator does (drizzlectl treasury topup, which
+// also gives it gas), and waits until the chain has the mint at 10 confirmations and the scanner has posted it as
+// capital, so nothing is left in flight for recon. A balance already at the target mints nothing, so reruns on a stack
+// that is still up do not pile USDC up towards the signer's cap.
+func (s *Stack) FundTreasury(ctx context.Context, targetCents int64) error {
+	b, err := s.settledBalances(ctx)
+	if err != nil {
+		return err
+	}
+	have, _ := usdc.SplitBase(b.GetTreasuryBase())
+	if have < targetCents {
+		short := targetCents - have
+		if _, err := s.drizzlectl("treasury", "topup", "--amount", fmt.Sprintf("%d.%02d", short/100, short%100)); err != nil {
+			return err
+		}
+	}
+	for {
+		b, err := s.settledBalances(ctx)
+		if err != nil {
+			return err
+		}
+		if cents, _ := usdc.SplitBase(b.GetTreasuryBase()); cents >= targetCents && len(b.GetPending()) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("harness: treasury did not reach %d cents with nothing pending: %w", targetCents, ctx.Err())
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// settledBalances is GetOnChainBalances at the newest block with 10 confirmations, asked again while a young chain has none.
+func (s *Stack) settledBalances(ctx context.Context) (*treasuryv1.GetOnChainBalancesResponse, error) {
+	for {
+		call, cancel := context.WithTimeout(ctx, 30*time.Second)
+		b, err := s.Treasury.GetOnChainBalances(call, &treasuryv1.GetOnChainBalancesRequest{})
+		cancel()
+		if err == nil {
+			return b, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("harness: treasury GetOnChainBalances: %w", err)
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func (s *Stack) buildDrizzlectl() (string, error) {

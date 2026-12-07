@@ -114,6 +114,32 @@ func TestAnviltest_DeployToken_AtComposeAddress(t *testing.T) {
 	}
 }
 
+// An off-ledger outflow without a transaction: the balance moves, no Transfer log is written and no nonce is used.
+func TestSetBalanceOf_WritesTheBalanceSlotOnly(t *testing.T) {
+	a := anviltest.Start(t)
+	a.DeployToken()
+	holder := crypto.PubkeyToAddress(mustKey(t).PublicKey)
+	a.Mint(holder, 5_000_000)
+	head, err := a.Client.BlockNumber(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.SetBalanceOf(holder, 4_000_000)
+	if got := a.BalanceOf(holder); got != 4_000_000 {
+		t.Fatalf("balance = %d, want 4000000", got)
+	}
+	a.Mine(1)
+	logs, err := a.Client.FilterLogs(context.Background(), ethereum.FilterQuery{FromBlock: new(big.Int).SetUint64(head + 1), Addresses: []common.Address{a.Token}})
+	if err != nil || len(logs) != 0 {
+		t.Fatalf("logs %v err %v, want no token event", logs, err)
+	}
+	a.SetBalanceOf(holder, 5_000_000)
+	if got := a.BalanceOf(holder); got != 5_000_000 {
+		t.Fatalf("balance after the restore = %d, want 5000000", got)
+	}
+}
+
 func TestAttach_SharesTheChainAndTokenOfAnotherClient(t *testing.T) {
 	owner := anviltest.Start(t)
 	token := owner.DeployToken()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math/big"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -102,6 +104,26 @@ func (a *Anvil) Mint(to common.Address, base int64) {
 		a.t.Fatal(err)
 	}
 	a.WaitReceipt(a.Send(ethereum.CallMsg{From: a.Deployer, To: &a.Token, Data: data}))
+}
+
+// balanceOfSlot is the storage slot of MockUSDC's balanceOf mapping (totalSupply is slot 0).
+const balanceOfSlot = 1
+
+// SetBalanceOf sets owner's token balance by writing the balanceOf mapping's storage: no transaction, no Transfer log,
+// no nonce used. It is how a test makes the chain differ from the books, and puts it back. The slot is checked against
+// BalanceOf first, so a token with another layout fails the test instead of writing elsewhere.
+func (a *Anvil) SetBalanceOf(owner common.Address, base int64) {
+	a.t.Helper()
+	a.requireToken()
+	key := crypto.Keccak256Hash(common.LeftPadBytes(owner.Bytes(), 32), common.LeftPadBytes(big.NewInt(balanceOfSlot).Bytes(), 32))
+	stored, err := a.Client.StorageAt(context.Background(), a.Token, key, nil)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if got, want := new(big.Int).SetBytes(stored), big.NewInt(a.BalanceOf(owner)); got.Cmp(want) != 0 {
+		a.t.Fatalf("anviltest: storage slot %d of %s holds %s, not the balance %s: the token's layout changed", balanceOfSlot, owner, got, want)
+	}
+	a.call(nil, "anvil_setStorageAt", a.Token, key, common.BigToHash(big.NewInt(base)))
 }
 
 // BalanceOf reads a token balance in base units.
