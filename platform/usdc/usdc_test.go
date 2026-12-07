@@ -89,8 +89,17 @@ func TestTransferAuthorizationDigest_MatchesEIP712Reference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := TransferAuthorizationDigest(domain, auth); got != common.BytesToHash(want) {
-		t.Errorf("digest = %s, want %x", got, want)
+	if got, err := TransferAuthorizationDigest(domain, auth); err != nil || got != common.BytesToHash(want) {
+		t.Errorf("digest = %s, %v, want %x", got, err, want)
+	}
+}
+
+func TestTransferAuthorizationDigest_RejectsNegatives(t *testing.T) {
+	domain := NewDomain(31337, common.Address{})
+	for _, auth := range []Authorization{{Value: -5}, {ValidAfter: -5}, {ValidBefore: -5}} {
+		if _, err := TransferAuthorizationDigest(domain, auth); err == nil {
+			t.Errorf("digest of %+v: want an error", auth)
+		}
 	}
 }
 

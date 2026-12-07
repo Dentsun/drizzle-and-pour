@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -34,8 +35,9 @@ func contractsDir() string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "contracts")
 }
 
-// compileToken builds the deploy stage of contracts/Dockerfile (the one Compose runs) and reads the creation
-// bytecode out of it. Docker caches the layer that downloads solc and compiles, so only the first run is slow.
+// compileToken builds the same deploy stage of contracts/Dockerfile that Compose builds (it needs no forge-std
+// submodule) and reads the creation bytecode out of it. Docker caches the layer that downloads solc and compiles,
+// so only the first run is slow.
 func compileToken() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -45,6 +47,8 @@ func compileToken() ([]byte, error) {
 			Repo:      "drizzle-anviltest-contracts",
 			Tag:       "latest",
 			KeepImage: true,
+			// Without a target Docker builds the last stage, `test`, which needs the forge-std submodule.
+			BuildOptionsModifier: func(o *client.ImageBuildOptions) { o.Target = "deploy" },
 		}),
 		testcontainers.WithEntrypoint("forge"),
 		testcontainers.WithCmd("inspect", "src/MockUSDC.sol:MockUSDC", "bytecode"),
@@ -82,9 +86,17 @@ func (a *Anvil) DeployToken() common.Address {
 	return a.Token
 }
 
+func (a *Anvil) requireToken() {
+	a.t.Helper()
+	if a.Token == (common.Address{}) {
+		a.t.Fatal("anviltest: DeployToken first")
+	}
+}
+
 // Mint creates base units of the token for to.
 func (a *Anvil) Mint(to common.Address, base int64) {
 	a.t.Helper()
+	a.requireToken()
 	data, err := usdc.PackMint(to, base)
 	if err != nil {
 		a.t.Fatal(err)
@@ -95,6 +107,7 @@ func (a *Anvil) Mint(to common.Address, base int64) {
 // BalanceOf reads a token balance in base units.
 func (a *Anvil) BalanceOf(owner common.Address) int64 {
 	a.t.Helper()
+	a.requireToken()
 	out, err := a.Client.CallContract(context.Background(), ethereum.CallMsg{To: &a.Token, Data: usdc.PackBalanceOf(owner)}, nil)
 	if err != nil {
 		a.t.Fatal(err)

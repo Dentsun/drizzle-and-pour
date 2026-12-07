@@ -47,11 +47,15 @@ func (d Domain) Separator() common.Hash {
 }
 
 // TransferAuthorizationDigest is the hash From signs for a.
-func TransferAuthorizationDigest(d Domain, a Authorization) common.Hash {
+// It rejects negatives, which `word` would otherwise encode as their absolute value.
+func TransferAuthorizationDigest(d Domain, a Authorization) (common.Hash, error) {
+	if a.Value < 0 || a.ValidAfter < 0 || a.ValidBefore < 0 {
+		return common.Hash{}, errNegative
+	}
 	structHash := crypto.Keccak256(transferAuthorizationTypeHash[:], common.LeftPadBytes(a.From[:], 32), common.LeftPadBytes(a.To[:], 32),
 		word(a.Value), word(a.ValidAfter), word(a.ValidBefore), a.Nonce[:])
 	separator := d.Separator()
-	return crypto.Keccak256Hash([]byte{0x19, 0x01}, separator[:], structHash)
+	return crypto.Keccak256Hash([]byte{0x19, 0x01}, separator[:], structHash), nil
 }
 
 // PackTransferWithAuthorization is the call data of transferWithAuthorization.

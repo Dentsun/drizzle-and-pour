@@ -27,7 +27,10 @@ func TestTransferAuthorizationDigest_AcceptedByToken(t *testing.T) {
 
 	auth := usdc.Authorization{From: from, To: to, Value: 10_004_999, ValidAfter: 0, ValidBefore: 4_000_000_000, Nonce: crypto.Keccak256Hash([]byte("sweep:1"))}
 	domain := usdc.NewDomain(anviltest.ChainID, token)
-	digest := usdc.TransferAuthorizationDigest(domain, auth)
+	digest, err := usdc.TransferAuthorizationDigest(domain, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var separator common.Hash
 	out, err := a.Client.CallContract(t.Context(), ethereum.CallMsg{To: &token, Data: usdc.ABI().Methods["DOMAIN_SEPARATOR"].ID}, nil)
@@ -56,7 +59,7 @@ func TestTransferAuthorizationDigest_AcceptedByToken(t *testing.T) {
 	}
 	var transfers int
 	for _, log := range receipt.Logs {
-		if log.Topics[0] == usdc.TransferTopic() {
+		if len(log.Topics) > 0 && log.Topics[0] == usdc.TransferTopic() {
 			transfers++
 			if gotFrom, gotTo, value, err := usdc.UnpackTransferLog(*log); err != nil || gotFrom != from || gotTo != to || value != 10_004_999 {
 				t.Errorf("transfer log = %s, %s, %d, %v", gotFrom, gotTo, value, err)
