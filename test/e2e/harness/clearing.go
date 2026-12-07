@@ -49,14 +49,28 @@ func (s *Stack) CloseDay(t testing.TB) Day {
 	return Day{Cut: cut, Batch: batch}
 }
 
-// CloseDays closes n days and fails unless each batch is computed.
+// CloseDays closes n days and fails unless each batch is Closed.
 func (s *Stack) CloseDays(t testing.TB, n int) {
 	t.Helper()
 	for i := 1; i <= n; i++ {
-		if d := s.CloseDay(t); d.Batch.GetStatus() != "computed" {
-			t.Fatalf("day %d of %d (%s) is %s, want computed", i, n, d.BusinessDate, d.Batch.GetStatus())
+		if d := s.CloseDay(t); !Closed(d.Batch) {
+			t.Fatalf("day %d of %d (%s) is %s with net %d, want closed", i, n, d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetNetMinor())
 		}
 	}
+}
+
+// Closed reports whether pour closed the day's clearing: computed, or the end state a net that pays nothing reaches on
+// its own (settled at zero, receivable when negative). A positive net waits at computed for treasury.
+func Closed(b *pourv1.Batch) bool {
+	switch b.GetStatus() {
+	case "computed":
+		return true
+	case "settled":
+		return b.GetNetMinor() == 0
+	case "receivable":
+		return b.GetNetMinor() < 0
+	}
+	return false
 }
 
 // ReSettle has pour close a date again, as after a rejected file was corrected, and waits for the outcome.

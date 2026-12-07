@@ -35,8 +35,8 @@ func tapped(t *testing.T, c harness.Card, amountMinor int64) harness.Outcome {
 func closedDay(t *testing.T) harness.Day {
 	t.Helper()
 	d := stack.CloseDay(t)
-	if d.Batch.GetStatus() != "computed" {
-		t.Fatalf("%s is %s, want computed", d.BusinessDate, d.Batch.GetStatus())
+	if !harness.Closed(d.Batch) {
+		t.Fatalf("%s is %s with net %d, want closed", d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetNetMinor())
 	}
 	return d
 }
@@ -187,8 +187,8 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	wantBalance(t, cust, 10000, 450)
 
 	stack.SetFaults(t, map[string]bool{})
-	if b := stack.ReSettle(t, d.BusinessDate); b.GetStatus() != "computed" {
-		t.Fatalf("the corrected file for %s is %s, want computed", d.BusinessDate, b.GetStatus())
+	if b := stack.ReSettle(t, d.BusinessDate); !harness.Closed(b) {
+		t.Fatalf("the corrected file for %s is %s with net %d, want closed", d.BusinessDate, b.GetStatus(), b.GetNetMinor())
 	}
 	wantRecord(t, d, tap.LifecycleID, "purchase", 450, "matched")
 	wantBalance(t, cust, 9550, 0)
