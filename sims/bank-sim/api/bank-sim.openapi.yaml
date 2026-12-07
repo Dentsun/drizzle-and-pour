@@ -17,14 +17,17 @@ info:
     - The statement is the bank's own record, kept in Postgres, so a restart repeats nothing. Its
       closing balance for a date is every inbound transfer, minus every return, minus every debit,
       recorded on or before that date. It starts at zero.
-    - The bank never overdraws: a debit that would take the balance below zero is refused.
+    - The bank never overdraws on a debit: a debit that would take the balance below zero is refused. A
+      return is never refused for balance and can take the closing balance below zero.
     - `Idempotency-Key` makes a repeat of the same request return the stored reply (200) with no
       second effect, concurrent repeats included. The same key with a different body is
       `409 idempotency_conflict`. A 4xx or 5xx reply is not stored, so a repeat is evaluated again.
     - Delivery of a webhook. `bank-sim` posts each transfer and each return to `accounts-api`
       (`POST /v1/webhooks/bank`, contract in `services/accounts-api/api/openapi.yaml`) with the body
       signed as HMAC-SHA256 hex over the raw bytes in `X-Drizzle-Signature: sha256=<hex>`. It
-      repeats the delivery until it gets a 2xx, and every delivery of one bank transfer carries the
+      repeats the delivery on a 5xx, a network error or a `422 unknown_transfer` (a return that
+      arrives before its deposit) until it gets a 2xx; any other 4xx is permanent, ends the delivery
+      and leaves the transfer `pending`. Every delivery of one bank transfer carries the
       same bank transfer ID, so `accounts-api` applies it once.
     - The server listens on 127.0.0.1 only, like every other local service.
   license:
@@ -85,7 +88,7 @@ paths:
       summary: Return an earlier transfer and send its webhook
       description: |
         Returns the whole amount of the transfer `transfer_id`: the bank balance falls by that
-        amount and a return webhook is sent. `return_id` is chosen by the caller and is the
+        amount, even below zero, and a return webhook is sent. `return_id` is chosen by the caller and is the
         return's own ID. A transfer is returned at most once.
 
         The first request answers 201. A repeat with the same `return_id` and `transfer_id`
@@ -438,7 +441,7 @@ components:
         closing_balance_minor:
           type: integer
           format: int64
-          description: Cents, zero or more, because the bank never overdraws.
+          description: Cents. Debits never take it below zero, but a return can, so it can be negative.
         entries:
           type: array
           items:

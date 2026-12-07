@@ -148,9 +148,10 @@ func (x *SettlementBlocked) GetReason() string {
 // SettlementException (settlement.exception): a settlement step found a difference. type is advice_mismatch (the
 // network's advice differs from the day's net), liquidity_shortfall (treasury holds less than needed),
 // ramp_failed (the Ramp order for the shortfall failed three times; published once when the order is marked failed,
-// and again only if the order ResumeDay re-armed fails again) or network_unconfirmed (the network did not confirm the payment in time; the close goes on and does not
-// block). expected_minor is what Drizzle needs or computed and actual_minor what it found; both are 0 for
-// network_unconfirmed. For ramp_failed, expected_minor is the order's amount and actual_minor is 0.
+// and again only if the order fails again after ResumeDay re-arms it) or network_unconfirmed (the network did not
+// confirm the payment in time; the close goes on and does not block). expected_minor is what Drizzle needs or
+// computed and actual_minor what it found; both are 0 for network_unconfirmed. For ramp_failed, expected_minor is the
+// order's amount and actual_minor is 0.
 type SettlementException struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`

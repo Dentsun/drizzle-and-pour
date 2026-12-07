@@ -6,7 +6,7 @@ info:
     The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the sub-accounts scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
     email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error,
-    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_exceeds_deposit. The token decides the customer: an account
+    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -742,10 +742,14 @@ paths:
         missing signature is 401 invalid_signature and touches nothing, before any database write. A deposit credits the
         account once per bank_transfer_id: the first delivery answers 200 applied and every repeat, concurrent ones
         included, answers 200 duplicate with no second posting. A return names an existing deposit in return_of and
-        reverses it once per return_id; it may leave the available balance negative, which the account read then flags as
-        overdrawn. A return of a deposit that was never applied is 422 unknown_transfer, a return larger than its deposit
-        is 422 amount_exceeds_deposit, and a deposit for an account that does not exist is 422 unknown_account. bank-sim
-        retries until it gets a 2xx. A ledger that cannot be reached is 503 ledger_unavailable, which bank-sim retries.
+        reverses the whole of it: a deposit is returned at most once, and amount_minor must equal the deposit's amount.
+        A repeat of the same return_id answers 200 duplicate; it may leave the available balance negative, which the
+        account read then flags as overdrawn. A return of a deposit that was never applied is 422 unknown_transfer, a
+        return whose amount differs from its deposit's is 422 amount_mismatch, a return of a deposit that already has an
+        applied return under another return_id is 422 already_returned, and a deposit for an account that does not
+        exist is 422 unknown_account. bank-sim retries only on 5xx, network errors and 422 unknown_transfer (a return
+        that arrives before its deposit); any other 4xx is permanent, ends the delivery and is not retried. A ledger that
+        cannot be reached is 503 ledger_unavailable, which bank-sim retries.
       security:
         - bankSignature: []
       requestBody:
@@ -796,8 +800,8 @@ paths:
                 message: signature does not match
         '422':
           description: >-
-            The message is well formed but cannot be applied: unknown_transfer, amount_exceeds_deposit or
-            unknown_account.
+            The message is well formed but cannot be applied: unknown_transfer, amount_mismatch,
+            already_returned or unknown_account.
           content:
             application/json:
               schema:
