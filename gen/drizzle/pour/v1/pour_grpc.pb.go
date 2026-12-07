@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	PourService_CloseDay_FullMethodName            = "/drizzle.pour.v1.PourService/CloseDay"
 	PourService_GetBatch_FullMethodName            = "/drizzle.pour.v1.PourService/GetBatch"
+	PourService_ResumeDay_FullMethodName           = "/drizzle.pour.v1.PourService/ResumeDay"
 	PourService_ListClearingRecords_FullMethodName = "/drizzle.pour.v1.PourService/ListClearingRecords"
 )
 
@@ -39,8 +40,14 @@ type PourServiceClient interface {
 	// starts nothing. Only after a failed run (a rejected file) does a close start a new run, which sets the batch back
 	// to running.
 	CloseDay(ctx context.Context, in *CloseDayRequest, opts ...grpc.CallOption) (*CloseDayResponse, error)
-	// GetBatch returns the date's settlement batch, which shows how its run is going: running, blocked or computed.
+	// GetBatch returns the date's settlement batch, which shows how its run is going (see Batch.status).
 	GetBatch(ctx context.Context, in *GetBatchRequest, opts ...grpc.CallOption) (*GetBatchResponse, error)
+	// ResumeDay wakes a blocked run: it signals the date's DailyClose, which re-runs the blocked step's checks and goes on
+	// when they pass, or stays blocked. It never forces a payment. The reply is the batch as it stands, without waiting
+	// for the run. InvalidArgument for a malformed date; NotFound when the date was never closed; FailedPrecondition when
+	// the batch is not blocked; Unavailable when Temporal cannot find the run, so the caller retries. A repeat while the
+	// run is still blocked sends another signal and changes nothing more.
+	ResumeDay(ctx context.Context, in *ResumeDayRequest, opts ...grpc.CallOption) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(ctx context.Context, in *ListClearingRecordsRequest, opts ...grpc.CallOption) (*ListClearingRecordsResponse, error)
 }
@@ -73,6 +80,16 @@ func (c *pourServiceClient) GetBatch(ctx context.Context, in *GetBatchRequest, o
 	return out, nil
 }
 
+func (c *pourServiceClient) ResumeDay(ctx context.Context, in *ResumeDayRequest, opts ...grpc.CallOption) (*ResumeDayResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResumeDayResponse)
+	err := c.cc.Invoke(ctx, PourService_ResumeDay_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *pourServiceClient) ListClearingRecords(ctx context.Context, in *ListClearingRecordsRequest, opts ...grpc.CallOption) (*ListClearingRecordsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListClearingRecordsResponse)
@@ -98,8 +115,14 @@ type PourServiceServer interface {
 	// starts nothing. Only after a failed run (a rejected file) does a close start a new run, which sets the batch back
 	// to running.
 	CloseDay(context.Context, *CloseDayRequest) (*CloseDayResponse, error)
-	// GetBatch returns the date's settlement batch, which shows how its run is going: running, blocked or computed.
+	// GetBatch returns the date's settlement batch, which shows how its run is going (see Batch.status).
 	GetBatch(context.Context, *GetBatchRequest) (*GetBatchResponse, error)
+	// ResumeDay wakes a blocked run: it signals the date's DailyClose, which re-runs the blocked step's checks and goes on
+	// when they pass, or stays blocked. It never forces a payment. The reply is the batch as it stands, without waiting
+	// for the run. InvalidArgument for a malformed date; NotFound when the date was never closed; FailedPrecondition when
+	// the batch is not blocked; Unavailable when Temporal cannot find the run, so the caller retries. A repeat while the
+	// run is still blocked sends another signal and changes nothing more.
+	ResumeDay(context.Context, *ResumeDayRequest) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error)
 	mustEmbedUnimplementedPourServiceServer()
@@ -117,6 +140,9 @@ func (UnimplementedPourServiceServer) CloseDay(context.Context, *CloseDayRequest
 }
 func (UnimplementedPourServiceServer) GetBatch(context.Context, *GetBatchRequest) (*GetBatchResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetBatch not implemented")
+}
+func (UnimplementedPourServiceServer) ResumeDay(context.Context, *ResumeDayRequest) (*ResumeDayResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResumeDay not implemented")
 }
 func (UnimplementedPourServiceServer) ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListClearingRecords not implemented")
@@ -178,6 +204,24 @@ func _PourService_GetBatch_Handler(srv interface{}, ctx context.Context, dec fun
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PourService_ResumeDay_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResumeDayRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).ResumeDay(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_ResumeDay_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).ResumeDay(ctx, req.(*ResumeDayRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PourService_ListClearingRecords_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListClearingRecordsRequest)
 	if err := dec(in); err != nil {
@@ -210,6 +254,10 @@ var PourService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetBatch",
 			Handler:    _PourService_GetBatch_Handler,
+		},
+		{
+			MethodName: "ResumeDay",
+			Handler:    _PourService_ResumeDay_Handler,
 		},
 		{
 			MethodName: "ListClearingRecords",

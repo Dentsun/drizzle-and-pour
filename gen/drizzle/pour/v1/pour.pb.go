@@ -197,6 +197,94 @@ func (x *GetBatchResponse) GetBatch() *Batch {
 	return nil
 }
 
+type ResumeDayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResumeDayRequest) Reset() {
+	*x = ResumeDayRequest{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeDayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeDayRequest) ProtoMessage() {}
+
+func (x *ResumeDayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeDayRequest.ProtoReflect.Descriptor instead.
+func (*ResumeDayRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ResumeDayRequest) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
+type ResumeDayResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Batch         *Batch                 `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResumeDayResponse) Reset() {
+	*x = ResumeDayResponse{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResumeDayResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResumeDayResponse) ProtoMessage() {}
+
+func (x *ResumeDayResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResumeDayResponse.ProtoReflect.Descriptor instead.
+func (*ResumeDayResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ResumeDayResponse) GetBatch() *Batch {
+	if x != nil {
+		return x.Batch
+	}
+	return nil
+}
+
 type ListClearingRecordsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -206,7 +294,7 @@ type ListClearingRecordsRequest struct {
 
 func (x *ListClearingRecordsRequest) Reset() {
 	*x = ListClearingRecordsRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -218,7 +306,7 @@ func (x *ListClearingRecordsRequest) String() string {
 func (*ListClearingRecordsRequest) ProtoMessage() {}
 
 func (x *ListClearingRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -231,7 +319,7 @@ func (x *ListClearingRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClearingRecordsRequest.ProtoReflect.Descriptor instead.
 func (*ListClearingRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{4}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ListClearingRecordsRequest) GetBusinessDate() string {
@@ -250,7 +338,7 @@ type ListClearingRecordsResponse struct {
 
 func (x *ListClearingRecordsResponse) Reset() {
 	*x = ListClearingRecordsResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -262,7 +350,7 @@ func (x *ListClearingRecordsResponse) String() string {
 func (*ListClearingRecordsResponse) ProtoMessage() {}
 
 func (x *ListClearingRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -275,7 +363,7 @@ func (x *ListClearingRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClearingRecordsResponse.ProtoReflect.Descriptor instead.
 func (*ListClearingRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{5}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ListClearingRecordsResponse) GetRecords() []*ClearingRecord {
@@ -289,21 +377,32 @@ func (x *ListClearingRecordsResponse) GetRecords() []*ClearingRecord {
 type Batch struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
-	// running while the run works, blocked when it found a problem an operator must see (a rejected file, or a record
-	// whose card is unknown), computed once the day's net is known.
+	// running while the run works; blocked when it found a problem an operator must see (see block_reason), until
+	// ResumeDay; computed once the day's net is known; settling while the settlement transfer is sent and awaited;
+	// settled once the transfer is posted and the network confirmed it; receivable when the net is negative (the
+	// network owes Drizzle: recorded, not collected).
 	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	// The accepted clearing file; empty until one is validated.
 	FileId      string `protobuf:"bytes,3,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
 	RecordCount int32  `protobuf:"varint,4,opt,name=record_count,json=recordCount,proto3" json:"record_count,omitempty"`
 	// purchases - refunds - interchange, in minor units; 0 until computed.
-	NetMinor      int64 `protobuf:"varint,5,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
+	NetMinor int64 `protobuf:"varint,5,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
+	// The net the network's settlement advice states, in minor units; 0 until the advice is checked.
+	AdviceNetMinor int64 `protobuf:"varint,6,opt,name=advice_net_minor,json=adviceNetMinor,proto3" json:"advice_net_minor,omitempty"`
+	// Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed (the
+	// transfer failed or was cancelled). Empty when not blocked.
+	BlockReason string `protobuf:"bytes,7,opt,name=block_reason,json=blockReason,proto3" json:"block_reason,omitempty"`
+	// The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
+	TransferIntentKey string `protobuf:"bytes,8,opt,name=transfer_intent_key,json=transferIntentKey,proto3" json:"transfer_intent_key,omitempty"`
+	// The settlement transfer's transaction hash; empty until it is signed.
+	TxHash        string `protobuf:"bytes,9,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Batch) Reset() {
 	*x = Batch{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -315,7 +414,7 @@ func (x *Batch) String() string {
 func (*Batch) ProtoMessage() {}
 
 func (x *Batch) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -328,7 +427,7 @@ func (x *Batch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Batch.ProtoReflect.Descriptor instead.
 func (*Batch) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{6}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Batch) GetBusinessDate() string {
@@ -366,6 +465,34 @@ func (x *Batch) GetNetMinor() int64 {
 	return 0
 }
 
+func (x *Batch) GetAdviceNetMinor() int64 {
+	if x != nil {
+		return x.AdviceNetMinor
+	}
+	return 0
+}
+
+func (x *Batch) GetBlockReason() string {
+	if x != nil {
+		return x.BlockReason
+	}
+	return ""
+}
+
+func (x *Batch) GetTransferIntentKey() string {
+	if x != nil {
+		return x.TransferIntentKey
+	}
+	return ""
+}
+
+func (x *Batch) GetTxHash() string {
+	if x != nil {
+		return x.TxHash
+	}
+	return ""
+}
+
 // ClearingRecord is one line of a clearing file. The card is never part of it.
 type ClearingRecord struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
@@ -390,7 +517,7 @@ type ClearingRecord struct {
 
 func (x *ClearingRecord) Reset() {
 	*x = ClearingRecord{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -402,7 +529,7 @@ func (x *ClearingRecord) String() string {
 func (*ClearingRecord) ProtoMessage() {}
 
 func (x *ClearingRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -415,7 +542,7 @@ func (x *ClearingRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearingRecord.ProtoReflect.Descriptor instead.
 func (*ClearingRecord) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{7}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ClearingRecord) GetFileId() string {
@@ -507,17 +634,25 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\x0fGetBatchRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"@\n" +
 	"\x10GetBatchResponse\x12,\n" +
+	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"7\n" +
+	"\x10ResumeDayRequest\x12#\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"A\n" +
+	"\x11ResumeDayResponse\x12,\n" +
 	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"A\n" +
 	"\x1aListClearingRecordsRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"X\n" +
 	"\x1bListClearingRecordsResponse\x129\n" +
-	"\arecords\x18\x01 \x03(\v2\x1f.drizzle.pour.v1.ClearingRecordR\arecords\"\x9d\x01\n" +
+	"\arecords\x18\x01 \x03(\v2\x1f.drizzle.pour.v1.ClearingRecordR\arecords\"\xb3\x02\n" +
 	"\x05Batch\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x17\n" +
 	"\afile_id\x18\x03 \x01(\tR\x06fileId\x12!\n" +
 	"\frecord_count\x18\x04 \x01(\x05R\vrecordCount\x12\x1b\n" +
-	"\tnet_minor\x18\x05 \x01(\x03R\bnetMinor\"\xdf\x02\n" +
+	"\tnet_minor\x18\x05 \x01(\x03R\bnetMinor\x12(\n" +
+	"\x10advice_net_minor\x18\x06 \x01(\x03R\x0eadviceNetMinor\x12!\n" +
+	"\fblock_reason\x18\a \x01(\tR\vblockReason\x12.\n" +
+	"\x13transfer_intent_key\x18\b \x01(\tR\x11transferIntentKey\x12\x17\n" +
+	"\atx_hash\x18\t \x01(\tR\x06txHash\"\xdf\x02\n" +
 	"\x0eClearingRecord\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\tR\x06fileId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x05R\x03seq\x12!\n" +
@@ -531,10 +666,11 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\n" +
 	"match_kind\x18\n" +
 	" \x01(\tR\tmatchKind\x122\n" +
-	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId2\xa1\x02\n" +
+	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId2\xf5\x02\n" +
 	"\vPourService\x12O\n" +
 	"\bCloseDay\x12 .drizzle.pour.v1.CloseDayRequest\x1a!.drizzle.pour.v1.CloseDayResponse\x12O\n" +
-	"\bGetBatch\x12 .drizzle.pour.v1.GetBatchRequest\x1a!.drizzle.pour.v1.GetBatchResponse\x12p\n" +
+	"\bGetBatch\x12 .drizzle.pour.v1.GetBatchRequest\x1a!.drizzle.pour.v1.GetBatchResponse\x12R\n" +
+	"\tResumeDay\x12!.drizzle.pour.v1.ResumeDayRequest\x1a\".drizzle.pour.v1.ResumeDayResponse\x12p\n" +
 	"\x13ListClearingRecords\x12+.drizzle.pour.v1.ListClearingRecordsRequest\x1a,.drizzle.pour.v1.ListClearingRecordsResponseB@Z>github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pourv1b\x06proto3"
 
 var (
@@ -549,32 +685,37 @@ func file_drizzle_pour_v1_pour_proto_rawDescGZIP() []byte {
 	return file_drizzle_pour_v1_pour_proto_rawDescData
 }
 
-var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_drizzle_pour_v1_pour_proto_goTypes = []any{
 	(*CloseDayRequest)(nil),             // 0: drizzle.pour.v1.CloseDayRequest
 	(*CloseDayResponse)(nil),            // 1: drizzle.pour.v1.CloseDayResponse
 	(*GetBatchRequest)(nil),             // 2: drizzle.pour.v1.GetBatchRequest
 	(*GetBatchResponse)(nil),            // 3: drizzle.pour.v1.GetBatchResponse
-	(*ListClearingRecordsRequest)(nil),  // 4: drizzle.pour.v1.ListClearingRecordsRequest
-	(*ListClearingRecordsResponse)(nil), // 5: drizzle.pour.v1.ListClearingRecordsResponse
-	(*Batch)(nil),                       // 6: drizzle.pour.v1.Batch
-	(*ClearingRecord)(nil),              // 7: drizzle.pour.v1.ClearingRecord
+	(*ResumeDayRequest)(nil),            // 4: drizzle.pour.v1.ResumeDayRequest
+	(*ResumeDayResponse)(nil),           // 5: drizzle.pour.v1.ResumeDayResponse
+	(*ListClearingRecordsRequest)(nil),  // 6: drizzle.pour.v1.ListClearingRecordsRequest
+	(*ListClearingRecordsResponse)(nil), // 7: drizzle.pour.v1.ListClearingRecordsResponse
+	(*Batch)(nil),                       // 8: drizzle.pour.v1.Batch
+	(*ClearingRecord)(nil),              // 9: drizzle.pour.v1.ClearingRecord
 }
 var file_drizzle_pour_v1_pour_proto_depIdxs = []int32{
-	6, // 0: drizzle.pour.v1.CloseDayResponse.batch:type_name -> drizzle.pour.v1.Batch
-	6, // 1: drizzle.pour.v1.GetBatchResponse.batch:type_name -> drizzle.pour.v1.Batch
-	7, // 2: drizzle.pour.v1.ListClearingRecordsResponse.records:type_name -> drizzle.pour.v1.ClearingRecord
-	0, // 3: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
-	2, // 4: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
-	4, // 5: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
-	1, // 6: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
-	3, // 7: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
-	5, // 8: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
-	6, // [6:9] is the sub-list for method output_type
-	3, // [3:6] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	8, // 0: drizzle.pour.v1.CloseDayResponse.batch:type_name -> drizzle.pour.v1.Batch
+	8, // 1: drizzle.pour.v1.GetBatchResponse.batch:type_name -> drizzle.pour.v1.Batch
+	8, // 2: drizzle.pour.v1.ResumeDayResponse.batch:type_name -> drizzle.pour.v1.Batch
+	9, // 3: drizzle.pour.v1.ListClearingRecordsResponse.records:type_name -> drizzle.pour.v1.ClearingRecord
+	0, // 4: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
+	2, // 5: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
+	4, // 6: drizzle.pour.v1.PourService.ResumeDay:input_type -> drizzle.pour.v1.ResumeDayRequest
+	6, // 7: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
+	1, // 8: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
+	3, // 9: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
+	5, // 10: drizzle.pour.v1.PourService.ResumeDay:output_type -> drizzle.pour.v1.ResumeDayResponse
+	7, // 11: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
+	8, // [8:12] is the sub-list for method output_type
+	4, // [4:8] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_pour_v1_pour_proto_init() }
@@ -588,7 +729,7 @@ func file_drizzle_pour_v1_pour_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_pour_v1_pour_proto_rawDesc), len(file_drizzle_pour_v1_pour_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

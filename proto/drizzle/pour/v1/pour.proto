@@ -15,8 +15,14 @@ service PourService {
   // starts nothing. Only after a failed run (a rejected file) does a close start a new run, which sets the batch back
   // to running.
   rpc CloseDay(CloseDayRequest) returns (CloseDayResponse);
-  // GetBatch returns the date's settlement batch, which shows how its run is going: running, blocked or computed.
+  // GetBatch returns the date's settlement batch, which shows how its run is going (see Batch.status).
   rpc GetBatch(GetBatchRequest) returns (GetBatchResponse);
+  // ResumeDay wakes a blocked run: it signals the date's DailyClose, which re-runs the blocked step's checks and goes on
+  // when they pass, or stays blocked. It never forces a payment. The reply is the batch as it stands, without waiting
+  // for the run. InvalidArgument for a malformed date; NotFound when the date was never closed; FailedPrecondition when
+  // the batch is not blocked; Unavailable when Temporal cannot find the run, so the caller retries. A repeat while the
+  // run is still blocked sends another signal and changes nothing more.
+  rpc ResumeDay(ResumeDayRequest) returns (ResumeDayResponse);
   // ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
   rpc ListClearingRecords(ListClearingRecordsRequest) returns (ListClearingRecordsResponse);
 }
@@ -37,6 +43,14 @@ message GetBatchResponse {
   Batch batch = 1;
 }
 
+message ResumeDayRequest {
+  string business_date = 1;
+}
+
+message ResumeDayResponse {
+  Batch batch = 1;
+}
+
 message ListClearingRecordsRequest {
   string business_date = 1;
 }
@@ -48,14 +62,25 @@ message ListClearingRecordsResponse {
 // Batch is one business date's day close.
 message Batch {
   string business_date = 1;
-  // running while the run works, blocked when it found a problem an operator must see (a rejected file, or a record
-  // whose card is unknown), computed once the day's net is known.
+  // running while the run works; blocked when it found a problem an operator must see (see block_reason), until
+  // ResumeDay; computed once the day's net is known; settling while the settlement transfer is sent and awaited;
+  // settled once the transfer is posted and the network confirmed it; receivable when the net is negative (the
+  // network owes Drizzle: recorded, not collected).
   string status = 2;
   // The accepted clearing file; empty until one is validated.
   string file_id = 3;
   int32 record_count = 4;
   // purchases - refunds - interchange, in minor units; 0 until computed.
   int64 net_minor = 5;
+  // The net the network's settlement advice states, in minor units; 0 until the advice is checked.
+  int64 advice_net_minor = 6;
+  // Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed (the
+  // transfer failed or was cancelled). Empty when not blocked.
+  string block_reason = 7;
+  // The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
+  string transfer_intent_key = 8;
+  // The settlement transfer's transaction hash; empty until it is signed.
+  string tx_hash = 9;
 }
 
 // ClearingRecord is one line of a clearing file. The card is never part of it.
