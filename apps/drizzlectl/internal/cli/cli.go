@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 	defaultTreasuryTarget = "127.0.0.1:9131"
 	defaultReconTarget    = "127.0.0.1:9151"
 	defaultSimURL         = "http://127.0.0.1:8091"
+	defaultBankSimURL     = "http://127.0.0.1:9161"
 	defaultMerchant       = "SIMCOFFEE000001" // MCC 5814
 )
 
@@ -32,12 +34,16 @@ const usage = `usage: drizzlectl <command> [flags]
   signup   --email E --password P
   login    --email E --password P        stores a 15-minute session under the user's config directory
   card issue   --account ID
+  card update  --card ID [--block-mcc 7995,5813] [--daily-limit 50.00]
+                                         set the card's blocked categories and daily limit
   sub-account create --account ID --name N --ref R [--allocate 20.00]
   fund     --account ID --amount 100.00 --key K [--reason R] [--authorized-by A]
-  tap      --card NUMBER --expiry YYMM --amount 4.50 [--merchant ID]
-  status   --account ID
+                                         an operator posting on the ledger; --via ach sends a bank transfer from bank-sim
+                                         instead and waits until it is posted (no --reason or --authorized-by)
+  tap      --card NUMBER --expiry YYMM --amount 4.50 [--merchant ID] [--key K]
+  status   --account ID                  posted, held and available in cents, the holds, and overdrawn when it is
   scenario NAME                          approved-tap, decline-matrix, duplicate-request, race-last-funds, reversal
-  capture  --lifecycle ID --amount 5.40 [--final=false]
+  capture  --lifecycle ID --amount 5.40 [--final=false] [--key K]
                                          queue a clearing record on network-sim's open business date
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
   deposit-address --account ID           the account's USDC deposit address, from treasury
@@ -48,8 +54,10 @@ const usage = `usage: drizzlectl <command> [flags]
   resolve-unverified --date D --note N   settle a day's unverified transfer by its nonce (confirm it or cancel it)
   exceptions [--date D] [--open]         list recon's exceptions
   resolve  --id ID --note N              close an exception with a note
+  version                                this build's version, Go version and commit
+  help                                   this text (also --help and -h)
 
-environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
+environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_BANK_SIM_URL (` + defaultBankSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
              DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
@@ -64,15 +72,16 @@ type Deps struct {
 	DialPourOps  func(target string) (PourOps, func() error, error)
 	DialTreasury func(target string) (Treasury, func() error, error)
 	DialRecon    func(target string) (Recon, func() error, error)
-	Operator     string        // who funding is attributed to; empty means "drizzlectl"
-	Poll         time.Duration // the wait between taps while a scenario waits for policy
+	Operator     string                          // who funding is attributed to; empty means "drizzlectl"
+	BuildInfo    func() (*debug.BuildInfo, bool) // the binary's build information; nil reads this binary's own
+	Poll         time.Duration                   // the wait between taps while a scenario waits for policy
 	Stdout       io.Writer
 	Stderr       io.Writer
 }
 
 type app struct {
 	Deps
-	accountsURL, ledgerTarget, simURL, pourTarget, treasuryTarget, reconTarget string
+	accountsURL, ledgerTarget, simURL, bankSimURL, pourTarget, treasuryTarget, reconTarget string
 }
 
 // usageError is a mistake in how the command was called: it exits 2 and prints the usage.
@@ -86,6 +95,7 @@ func Run(ctx context.Context, args []string, d Deps) int {
 	a.accountsURL = a.env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL)
 	a.ledgerTarget = a.env("DRIZZLE_LEDGER_TARGET", defaultLedgerTarget)
 	a.simURL = a.env("DRIZZLE_NETWORK_SIM_URL", defaultSimURL)
+	a.bankSimURL = a.env("DRIZZLE_BANK_SIM_URL", defaultBankSimURL)
 	a.pourTarget = a.env("DRIZZLE_POUR_TARGET", defaultPourTarget)
 	a.treasuryTarget = a.env("DRIZZLE_TREASURY_TARGET", defaultTreasuryTarget)
 	a.reconTarget = a.env("DRIZZLE_RECON_TARGET", defaultReconTarget)
@@ -119,12 +129,17 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	}
 	name, rest := args[0], args[1:]
 	switch name {
+	case "help", "--help", "-h":
+		a.printf("%s\n", usage)
+		return nil
+	case "version":
+		return a.version()
 	case "signup":
 		return a.signup(ctx, rest)
 	case "login":
 		return a.login(ctx, rest)
 	case "card":
-		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"issue": a.cardIssue})
+		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"issue": a.cardIssue, "update": a.cardUpdate})
 	case "sub-account":
 		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"create": a.subaccountCreate})
 	case "fund":
