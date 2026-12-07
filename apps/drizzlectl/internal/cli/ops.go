@@ -12,11 +12,15 @@ import (
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/settlementkey"
 )
 
-// PourOps is the part of pour's gRPC client that the operator's resume-day uses.
+// PourOps is the part of pour's gRPC client that the operator's day commands use.
 type PourOps interface {
 	ResumeDay(ctx context.Context, in *pourv1.ResumeDayRequest, opts ...grpc.CallOption) (*pourv1.ResumeDayResponse, error)
+	GetBatch(ctx context.Context, in *pourv1.GetBatchRequest, opts ...grpc.CallOption) (*pourv1.GetBatchResponse, error)
+	RetrySettlement(ctx context.Context, in *pourv1.RetrySettlementRequest, opts ...grpc.CallOption) (*pourv1.RetrySettlementResponse, error)
+	ResolveUnverified(ctx context.Context, in *pourv1.ResolveUnverifiedRequest, opts ...grpc.CallOption) (*pourv1.ResolveUnverifiedResponse, error)
 }
 
 // Treasury is the part of treasury's gRPC client that the operator commands use.
@@ -114,6 +118,80 @@ func (a *app) resumeDay(ctx context.Context, args []string) error {
 	}
 	b := res.GetBatch()
 	a.printf("business_date %s status %s block_reason %s\n", b.GetBusinessDate(), b.GetStatus(), b.GetBlockReason())
+	return nil
+}
+
+// dayNote parses the --date and --note flags the settlement recovery commands share.
+func dayNote(cmd string, args []string) (date, note string, err error) {
+	if _, err := flags(cmd, args, []string{"date", "note"}, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "")
+		fs.StringVar(&note, "note", "", "")
+	}); err != nil {
+		return "", "", err
+	}
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return "", "", usageError{cmd + ": --date must be YYYY-MM-DD"}
+	}
+	if strings.TrimSpace(note) == "" {
+		return "", "", usageError{cmd + ": --note must say why"}
+	}
+	return date, note, nil
+}
+
+func (a *app) retrySettlement(ctx context.Context, args []string) error {
+	date, note, err := dayNote("retry-settlement", args)
+	if err != nil {
+		return err
+	}
+	pour, closePour, err := a.DialPourOps(a.pourTarget)
+	if err != nil {
+		return fmt.Errorf("pour %s: %w", a.pourTarget, err)
+	}
+	defer func() { _ = closePour() }()
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	b, err := pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
+	if err != nil {
+		return err
+	}
+	_, n, ok := settlementkey.Parse(b.GetBatch().GetTransferIntentKey())
+	if !ok {
+		return fmt.Errorf("business date %s has no settlement transfer to retry", date)
+	}
+	// The key is the next retry after the batch's current intent, so running the command again after a success asks
+	// for one more and pour refuses it, rather than paying the day twice.
+	res, err := pour.RetrySettlement(ctx, &pourv1.RetrySettlementRequest{
+		BusinessDate: date, Note: note, IdempotencyKey: fmt.Sprintf("retry:%s:%d", date, n+1),
+	})
+	if err != nil {
+		return err
+	}
+	batch := res.GetBatch()
+	a.printf("business_date %s status %s transfer_intent_key %s\n", batch.GetBusinessDate(), batch.GetStatus(), batch.GetTransferIntentKey())
+	return nil
+}
+
+func (a *app) resolveUnverified(ctx context.Context, args []string) error {
+	date, note, err := dayNote("resolve-unverified", args)
+	if err != nil {
+		return err
+	}
+	pour, closePour, err := a.DialPourOps(a.pourTarget)
+	if err != nil {
+		return fmt.Errorf("pour %s: %w", a.pourTarget, err)
+	}
+	defer func() { _ = closePour() }()
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	res, err := pour.ResolveUnverified(ctx, &pourv1.ResolveUnverifiedRequest{
+		BusinessDate: date, Note: note, IdempotencyKey: "resolve-unverified:" + date + ":" + sha256sum(note),
+	})
+	if err != nil {
+		return err
+	}
+	b := res.GetBatch()
+	a.printf("business_date %s status %s block_reason %s transfer_status %s cancel_intent_key %s\n",
+		b.GetBusinessDate(), b.GetStatus(), b.GetBlockReason(), res.GetTransferStatus(), res.GetCancelIntentKey())
 	return nil
 }
 
