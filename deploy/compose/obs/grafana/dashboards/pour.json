@@ -114,7 +114,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(drizzle_recon_exceptions_open) or vector(0)",
+          "expr": "sum(drizzle_recon_exceptions_open) or (max(drizzle_recon_exception_max_age_seconds) * 0)",
           "legendFormat": "__auto"
         }
       ],

@@ -50,7 +50,7 @@ func TestStore_ReadsBatchesAsTheServiceRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(nets) != 2 || nets[0] != (metrics.Net{Date: "2026-12-02", Minor: 900}) || nets[1] != (metrics.Net{Date: "2026-12-01", Minor: 0}) {
-		t.Fatalf("recent nets = %+v, want the two newest dates, newest first", nets)
+	if len(nets) != 2 || nets[0] != (metrics.Net{Date: "2026-12-02", Minor: 900}) || nets[1] != (metrics.Net{Date: "2026-11-30", Minor: -200}) {
+		t.Fatalf("recent nets = %+v, want the two newest dates with a computed net, newest first", nets)
 	}
 }

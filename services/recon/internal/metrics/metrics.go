@@ -16,10 +16,11 @@ import (
 
 const readTimeout = 2 * time.Second
 
-// Open is one exception that is still open.
+// Open is the open exceptions of one type: how many, and when the oldest was opened.
 type Open struct {
-	Type     string
-	OpenedAt time.Time
+	Type   string
+	Count  int64
+	Oldest time.Time
 }
 
 // Source lists the open exceptions.
@@ -49,14 +50,10 @@ func Register(meter metric.Meter, src Source, clk clock.Clock) error {
 			slog.Warn("recon exception metrics", "err", err)
 			return nil
 		}
-		byType := map[string]int64{}
 		var oldest int64
 		for _, e := range list {
-			byType[e.Type]++
-			oldest = max(oldest, int64(clk.Now().Sub(e.OpenedAt).Seconds()))
-		}
-		for ty, n := range byType {
-			o.ObserveInt64(open, n, metric.WithAttributes(attribute.String("type", ty)))
+			o.ObserveInt64(open, e.Count, metric.WithAttributes(attribute.String("type", e.Type)))
+			oldest = max(oldest, int64(clk.Now().Sub(e.Oldest).Seconds()))
 		}
 		o.ObserveInt64(maxAge, oldest)
 		return nil
@@ -72,7 +69,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // OpenExceptions implements Source.
 func (s *Store) OpenExceptions(ctx context.Context) ([]Open, error) {
-	rows, err := s.pool.Query(ctx, `select type, opened_at from exceptions where status = 'open'`)
+	rows, err := s.pool.Query(ctx, `select type, count(*), min(opened_at) from exceptions where status = 'open' group by type`)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +77,7 @@ func (s *Store) OpenExceptions(ctx context.Context) ([]Open, error) {
 	var out []Open
 	for rows.Next() {
 		var e Open
-		if err := rows.Scan(&e.Type, &e.OpenedAt); err != nil {
+		if err := rows.Scan(&e.Type, &e.Count, &e.Oldest); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

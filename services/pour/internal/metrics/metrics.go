@@ -82,7 +82,7 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 // RecentNets implements Source.
 func (s *Store) RecentNets(ctx context.Context, limit int) ([]Net, error) {
-	rows, err := s.pool.Query(ctx, `select to_char(business_date, 'YYYY-MM-DD'), net_minor from settlement_batches order by business_date desc limit $1`, limit)
+	rows, err := s.pool.Query(ctx, `select to_char(business_date, 'YYYY-MM-DD'), net_minor from settlement_batches where status in ('computed', 'settling', 'settled', 'receivable') order by business_date desc limit $1`, limit)
 	if err != nil {
 		return nil, err
 	}

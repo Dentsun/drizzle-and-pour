@@ -182,7 +182,7 @@ var notExportedYet = map[string]bool{"outbox_lag_seconds": true, "replication_sl
 // exported is every metric name the services and platform code register, found by scanning for the string literal.
 func exported(t *testing.T) map[string]bool {
 	t.Helper()
-	re := regexp.MustCompile(`"((?:drizzle|ledger)_[a-z0-9_]+)"`)
+	re := regexp.MustCompile(`"((?:drizzle|ledger|outbox|replication)_[a-z0-9_]+)"`)
 	out := map[string]bool{}
 	for _, dir := range []string{"../../services", "../../platform"} {
 		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {

@@ -34,7 +34,7 @@ firing rule shows in Grafana under Alerting. Hosted notifications are for the ho
 | Outbox stuck | `outbox_lag_seconds` above 60 | now |
 | Replication slot lag | `replication_slot_lag_bytes` above 1 GiB | 10m |
 | Settlement late | `drizzle_settlement_pending_seconds` above 1800 | now |
-| Low liquidity | treasury USDC below 50,000,000 base units ($50.00, the default buffer) | 1m |
+| Low liquidity | treasury USDC below 50,000,000 base units ($50.00, the default buffer); ETH is covered by Low gas alone | 1m |
 | Low gas | treasury ETH below 5,000,000,000,000,000 wei (0.005 ETH) | 1m |
 | Recon exception open over 1 hour | `drizzle_recon_exception_max_age_seconds` above 3600 | now |
 | Invariant INV-8 broken | `drizzle_invariant_ok{invariant="INV-8"}` is 0 | 1m |

@@ -33,7 +33,10 @@ func TestStore_ListsOnlyOpenExceptionsAsTheServiceRole(t *testing.T) {
 	}
 	types := map[string]time.Time{}
 	for _, e := range got {
-		types[e.Type] = e.OpenedAt
+		if e.Count != 1 {
+			t.Fatalf("open exceptions = %+v, want one of each type", got)
+		}
+		types[e.Type] = e.Oldest
 	}
 	if !types["bank_mismatch"].Equal(opened) || !types["backing_shortfall"].Equal(opened.Add(2*time.Minute)) {
 		t.Fatalf("open exceptions = %v, want bank_mismatch and backing_shortfall with their open times", types)

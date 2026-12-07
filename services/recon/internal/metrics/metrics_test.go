@@ -50,9 +50,8 @@ func points(ms map[string]metricdata.Metrics, name string) []metricdata.DataPoin
 
 func TestMetrics_ReconExceptionsOpen_CountByType(t *testing.T) {
 	src := fakeSource{open: []Open{
-		{Type: "bank_mismatch", OpenedAt: now.Add(-time.Minute)},
-		{Type: "recon_break", OpenedAt: now.Add(-time.Hour)},
-		{Type: "recon_break", OpenedAt: now.Add(-2 * time.Hour)},
+		{Type: "bank_mismatch", Count: 1, Oldest: now.Add(-time.Minute)},
+		{Type: "recon_break", Count: 2, Oldest: now.Add(-2 * time.Hour)},
 	}}
 	got := map[string]int64{}
 	for _, dp := range points(collect(t, src), "drizzle_recon_exceptions_open") {
@@ -65,7 +64,7 @@ func TestMetrics_ReconExceptionsOpen_CountByType(t *testing.T) {
 }
 
 func TestMetrics_ReconExceptionMaxAge_OldestOpenInSeconds(t *testing.T) {
-	src := fakeSource{open: []Open{{Type: "a", OpenedAt: now.Add(-90 * time.Minute)}, {Type: "b", OpenedAt: now.Add(-time.Minute)}}}
+	src := fakeSource{open: []Open{{Type: "a", Count: 1, Oldest: now.Add(-90 * time.Minute)}, {Type: "b", Count: 1, Oldest: now.Add(-time.Minute)}}}
 	ps := points(collect(t, src), "drizzle_recon_exception_max_age_seconds")
 	if len(ps) != 1 || ps[0].Value != 5400 {
 		t.Fatalf("max age = %+v, want 5400 for the oldest, 90 minutes", ps)
