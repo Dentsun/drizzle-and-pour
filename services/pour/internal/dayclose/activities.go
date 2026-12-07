@@ -19,6 +19,8 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/outbox"
@@ -42,6 +44,10 @@ type Activities struct {
 	Clock         clock.Clock
 	Ledger        ledgerv1.LedgerServiceClient
 	Policy        policyv1.PolicyServiceClient
+	Treasury      treasuryv1.TreasuryServiceClient
+	Recon         reconv1.ReconServiceClient
+	// NetworkConfirmTimeout bounds how long ConfirmSettled waits for network-sim to confirm the day's payment.
+	NetworkConfirmTimeout time.Duration
 }
 
 // FileRef names a stored clearing file: pour's own file ID, its business date and the hex sha256 of the body as served.
@@ -130,10 +136,12 @@ func (a *Activities) ValidateFile(ctx context.Context, ref FileRef) error {
 		return nil
 	}
 	records, detail := validate(f.Bytes, f.BodySha256, ref.BusinessDate)
-	block := db.BlockBatchParams{BusinessDate: date, RunID: runID, Now: now}
+	// No settlement.blocked: the run fails instead of waiting, and a corrected file starts a new one.
+	reason := BadFileType
+	block := db.BlockBatchParams{BusinessDate: date, BlockReason: &reason, RunID: runID, Now: now}
 	switch {
 	case f.Status == "rejected":
-		if err := q.BlockBatch(ctx, block); err != nil {
+		if _, err := q.BlockBatch(ctx, block); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -144,7 +152,7 @@ func (a *Activities) ValidateFile(ctx context.Context, ref FileRef) error {
 		if err := q.SetFileStatus(ctx, db.SetFileStatusParams{ID: fileID, Status: "rejected", Now: now}); err != nil {
 			return err
 		}
-		if err := q.BlockBatch(ctx, block); err != nil {
+		if _, err := q.BlockBatch(ctx, block); err != nil {
 			return err
 		}
 		ev, err := outbox.Enveloped("clearing", ref.BusinessDate, "clearing.exception", now, otel.Traceparent(ctx), &eventsv1.ClearingException{

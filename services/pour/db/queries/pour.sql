@@ -31,21 +31,24 @@ values (@file_id, @seq, @lifecycle_id, @kind, @pan_hmac, @amount_minor, @currenc
 insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
 values (@business_date, 'running', @run_id, @now, @now)
 on conflict (business_date) do update
-set status = 'running', file_id = null, record_count = 0, run_id = excluded.run_id, updated_at = excluded.updated_at
+set status = 'running', file_id = null, record_count = 0, block_reason = null, advice_net_minor = 0, run_id = excluded.run_id,
+    updated_at = excluded.updated_at
 where settlement_batches.run_id is distinct from excluded.run_id;
 
--- name: BlockBatch :exec
-insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
-values (@business_date, 'blocked', @run_id, @now, @now)
+-- name: BlockBatch :execrows
+-- One row back means the batch has just become blocked for this reason: only that call publishes settlement.blocked.
+insert into settlement_batches (business_date, status, block_reason, run_id, created_at, updated_at)
+values (@business_date, 'blocked', @block_reason, @run_id, @now, @now)
 on conflict (business_date) do update
-set status = 'blocked', run_id = excluded.run_id, updated_at = excluded.updated_at;
+set status = 'blocked', block_reason = excluded.block_reason, run_id = excluded.run_id, updated_at = excluded.updated_at
+where settlement_batches.status <> 'blocked' or settlement_batches.block_reason is distinct from excluded.block_reason;
 
 -- name: AcceptFileIntoBatch :exec
 insert into settlement_batches (business_date, status, file_id, record_count, run_id, created_at, updated_at)
 values (@business_date, 'running', @file_id, @record_count, @run_id, @now, @now)
 on conflict (business_date) do update
-set status = 'running', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
-    updated_at = excluded.updated_at;
+set status = 'running', file_id = excluded.file_id, record_count = excluded.record_count, block_reason = null,
+    run_id = excluded.run_id, updated_at = excluded.updated_at;
 
 -- name: GetBatch :one
 select * from settlement_batches where business_date = @business_date;
@@ -80,13 +83,58 @@ select
 from clearing_records where file_id = @file_id;
 
 -- name: ComputeBatch :execrows
--- No row means the batch is already computed. Writing the file and the count again makes a new run's reset batch whole,
--- as the file was accepted by an earlier run. It says nothing about whether the event went out: MarkFileProcessed does.
+-- No row means the batch is already computed or past it. Only a running batch, or one blocked by an unknown card, is
+-- computed, so a late attempt never moves a later state, or another block, back to computed. Writing the file and the
+-- count again makes a new run's reset batch whole, as the file was accepted by an earlier run. It says nothing about
+-- whether the event went out: MarkFileProcessed does.
 insert into settlement_batches (business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at)
 values (@business_date, 'computed', @file_id, @record_count, @run_id, @purchases_minor, @refunds_minor, @interchange_minor,
         @net_minor, @now, @now)
 on conflict (business_date) do update
-set status = 'computed', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
-    purchases_minor = excluded.purchases_minor, refunds_minor = excluded.refunds_minor,
+set status = 'computed', file_id = excluded.file_id, record_count = excluded.record_count, block_reason = null,
+    run_id = excluded.run_id, purchases_minor = excluded.purchases_minor, refunds_minor = excluded.refunds_minor,
     interchange_minor = excluded.interchange_minor, net_minor = excluded.net_minor, updated_at = excluded.updated_at
-where settlement_batches.status <> 'computed';
+where settlement_batches.status = 'running'
+   or (settlement_batches.status = 'blocked' and settlement_batches.block_reason = 'unknown_card');
+
+-- name: ReopenUnknownCards :execrows
+-- After a resume the unknown cards are tried again; the batch stays blocked until ComputeNet computes it.
+update clearing_records set status = 'pending', updated_at = @now where file_id = @file_id and status = 'unknown_card';
+
+-- name: SetAdvice :one
+-- Stores the network's advised net and says whether it matches the computed one. A batch blocked by a mismatch goes
+-- back to computed once the advice matches; any other state is kept.
+update settlement_batches
+set advice_net_minor = @advice_net_minor,
+    status = case when status = 'blocked' and block_reason = 'advice_mismatch' and net_minor = @advice_net_minor
+                  then 'computed' else status end,
+    block_reason = case when status = 'blocked' and block_reason = 'advice_mismatch' and net_minor = @advice_net_minor
+                        then null else block_reason end,
+    updated_at = @now
+where business_date = @business_date
+returning net_minor;
+
+-- name: MarkSettling :execrows
+-- The settlement transfer is requested. A batch blocked by a liquidity shortfall leaves the block here, once treasury
+-- holds enough.
+update settlement_batches
+set status = 'settling', transfer_intent_key = @transfer_intent_key, tx_hash = coalesce(sqlc.narg('tx_hash'), tx_hash),
+    block_reason = null, updated_at = @now
+where business_date = @business_date and status in ('computed', 'blocked');
+
+-- name: SetTxHash :exec
+update settlement_batches set tx_hash = @tx_hash, updated_at = @now
+where business_date = @business_date and tx_hash is distinct from @tx_hash;
+
+-- name: MarkSettled :execrows
+-- One row back means this call settled the day: the only one that publishes settlement.confirmed.
+update settlement_batches set status = 'settled', tx_hash = @tx_hash, block_reason = null, updated_at = @now
+where business_date = @business_date and status in ('settling', 'blocked');
+
+-- name: MarkSettledNoTransfer :execrows
+update settlement_batches set status = 'settled', updated_at = @now
+where business_date = @business_date and status = 'computed';
+
+-- name: MarkReceivable :execrows
+update settlement_batches set status = 'receivable', updated_at = @now
+where business_date = @business_date and status = 'computed';

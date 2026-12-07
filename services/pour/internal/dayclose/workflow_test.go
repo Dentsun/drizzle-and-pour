@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
@@ -13,11 +14,23 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
 )
 
-const date = "2026-12-05"
+const (
+	date    = "2026-12-05"
+	netPaid = int64(1250)
+	address = "0x00000000000000000000000000000000000000a4"
+	txHash  = "0xfeed"
+)
 
-// stand-ins replace the real activities under their registered names and record each call in order.
+// The steps after the net of a day that pays: advice, liquidity, payment, posting, network confirmation, recon.
+var settleSteps = []string{"CheckAdvice", "EnsureLiquidity", "SendSettlement", "WaitTransfer", "PostSettlement", "ConfirmSettled", "RunRecon"}
+
+var closeSteps = append([]string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet"}, settleSteps...)
+
+// stand-ins replace the real activities under their registered names and record each call in order. keys records
+// every idempotency key the workflow passed, in order. The zero value fails nothing; newStandIns pays netPaid.
 type standIns struct {
 	calls       []string
+	keys        []string
 	fetchFails  int
 	validate    error
 	validated   dayclose.FileRef
@@ -27,23 +40,38 @@ type standIns struct {
 	expireFails int
 	netFor      dayclose.FileRef
 	netFails    int
+
+	net             dayclose.Net
+	unknownCard     bool // ComputeNet answers blocked while set
+	adviceMismatch  bool // CheckAdvice answers a mismatch while set
+	liquidityShort  int  // EnsureLiquidity fails retryably this many times
+	sendFails       int  // SendSettlement fails this many times after treasury stored the intent
+	sends           []dayclose.SendInput
+	transferPending int  // WaitTransfer fails retryably this many times
+	transferFailed  bool // WaitTransfer answers failed while set
+	posts           []dayclose.PostInput
+	unconfirmed     bool
+	confirmSince    time.Time
 }
 
+func newStandIns() *standIns { return &standIns{net: dayclose.Net{NetMinor: netPaid}} }
+
 func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
-	env.RegisterActivityWithOptions(func(_ context.Context, d string) (dayclose.FileRef, error) {
+	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
+	reg("FetchFile", func(_ context.Context, d string) (dayclose.FileRef, error) {
 		s.calls = append(s.calls, "FetchFile")
 		if s.fetchFails > 0 {
 			s.fetchFails--
 			return dayclose.FileRef{}, errors.New("network-sim answered 404")
 		}
 		return dayclose.FileRef{FileID: "file-1", BusinessDate: d, SHA256: "abc"}, nil
-	}, activity.RegisterOptions{Name: "FetchFile"})
-	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+	})
+	reg("ValidateFile", func(_ context.Context, ref dayclose.FileRef) error {
 		s.calls = append(s.calls, "ValidateFile")
 		s.validated = ref
 		return s.validate
-	}, activity.RegisterOptions{Name: "ValidateFile"})
-	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+	})
+	reg("PostRecords", func(_ context.Context, ref dayclose.FileRef) error {
 		s.calls = append(s.calls, "PostRecords")
 		s.posted = ref
 		if s.postFails > 0 {
@@ -51,8 +79,8 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 			return errors.New("ledger unavailable")
 		}
 		return nil
-	}, activity.RegisterOptions{Name: "PostRecords"})
-	env.RegisterActivityWithOptions(func(_ context.Context, d string) error {
+	})
+	reg("ExpireHolds", func(_ context.Context, d string) error {
 		s.calls = append(s.calls, "ExpireHolds")
 		s.expiredFor = d
 		if s.expireFails > 0 {
@@ -60,29 +88,142 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 			return errors.New("ledger unavailable")
 		}
 		return nil
-	}, activity.RegisterOptions{Name: "ExpireHolds"})
-	env.RegisterActivityWithOptions(func(_ context.Context, ref dayclose.FileRef) error {
+	})
+	reg("ComputeNet", func(_ context.Context, ref dayclose.FileRef) (dayclose.Net, error) {
 		s.calls = append(s.calls, "ComputeNet")
 		s.netFor = ref
 		if s.netFails > 0 {
 			s.netFails--
-			return errors.New("database unavailable")
+			return dayclose.Net{}, errors.New("database unavailable")
+		}
+		if s.unknownCard {
+			return dayclose.Net{Blocked: true}, nil
+		}
+		return s.net, nil
+	})
+	reg("ReopenUnknownCards", func(_ context.Context, _ dayclose.FileRef) error {
+		s.calls = append(s.calls, "ReopenUnknownCards")
+		return nil
+	})
+	reg("CheckAdvice", func(_ context.Context, _ string) (dayclose.Advice, error) {
+		s.calls = append(s.calls, "CheckAdvice")
+		if s.adviceMismatch {
+			return dayclose.Advice{NetMinor: s.net.NetMinor + 1, SettlementAddress: address}, nil
+		}
+		return dayclose.Advice{NetMinor: s.net.NetMinor, SettlementAddress: address, Matches: true}, nil
+	})
+	reg("FinishWithoutTransfer", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "FinishWithoutTransfer")
+		return nil
+	})
+	reg("MarkReceivable", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "MarkReceivable")
+		return nil
+	})
+	reg("EnsureLiquidity", func(_ context.Context, in dayclose.LiquidityInput) error {
+		s.calls, s.keys = append(s.calls, "EnsureLiquidity"), append(s.keys, in.Key)
+		if s.liquidityShort > 0 {
+			s.liquidityShort--
+			return errors.New("treasury is short")
 		}
 		return nil
-	}, activity.RegisterOptions{Name: "ComputeNet"})
+	})
+	reg("SendSettlement", func(_ context.Context, in dayclose.SendInput) error {
+		s.calls, s.keys = append(s.calls, "SendSettlement"), append(s.keys, in.Key)
+		s.sends = append(s.sends, in)
+		if s.sendFails > 0 {
+			s.sendFails--
+			return errors.New("reply lost after treasury stored the intent")
+		}
+		return nil
+	})
+	reg("WaitTransfer", func(_ context.Context, in dayclose.TransferInput) (dayclose.TransferResult, error) {
+		s.calls = append(s.calls, "WaitTransfer")
+		if s.transferPending > 0 {
+			s.transferPending--
+			return dayclose.TransferResult{}, errors.New("transfer submitted, not confirmed yet")
+		}
+		if s.transferFailed {
+			return dayclose.TransferResult{Failed: true}, nil
+		}
+		return dayclose.TransferResult{TxHash: txHash}, nil
+	})
+	reg("BlockTransferFailed", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "BlockTransferFailed")
+		return nil
+	})
+	reg("PostSettlement", func(_ context.Context, in dayclose.PostInput) error {
+		s.calls, s.keys = append(s.calls, "PostSettlement"), append(s.keys, in.Key)
+		s.posts = append(s.posts, in)
+		return nil
+	})
+	reg("ConfirmSettled", func(_ context.Context, in dayclose.ConfirmInput) (bool, error) {
+		s.calls = append(s.calls, "ConfirmSettled")
+		s.confirmSince = in.Since
+		return !s.unconfirmed, nil
+	})
+	reg("RunRecon", func(_ context.Context, in dayclose.ReconInput) error {
+		s.calls, s.keys = append(s.calls, "RunRecon"), append(s.keys, in.Key)
+		return nil
+	})
 }
 
-func run(t *testing.T, s *standIns) error {
+// start runs DailyClose to its end; setup may register delayed callbacks first.
+func start(t *testing.T, s *standIns, setup func(*testsuite.TestWorkflowEnvironment)) *testsuite.TestWorkflowEnvironment {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	s.register(env)
+	if setup != nil {
+		setup(env)
+	}
 	env.ExecuteWorkflow(dayclose.DailyClose, date)
 	if !env.IsWorkflowCompleted() {
 		t.Fatal("workflow did not complete")
 	}
-	return env.GetWorkflowError()
+	return env
 }
+
+func run(t *testing.T, s *standIns) error {
+	t.Helper()
+	return start(t, s, nil).GetWorkflowError()
+}
+
+// waitsForResume proves the run is still waiting an hour in: check sees the calls made so far, then the run is
+// cancelled, because a blocked run never ends on its own.
+func waitsForResume(t *testing.T, s *standIns, check func()) {
+	t.Helper()
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			check()
+			env.CancelWorkflow()
+		}, time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want cancelled while it waited", err)
+	}
+}
+
+// resumeAfter changes the stand-ins an hour in, then sends the resume signal.
+func resumeAfter(t *testing.T, s *standIns, change func()) error {
+	t.Helper()
+	return start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			change()
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+	}).GetWorkflowError()
+}
+
+func requireCalls(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("activities = %v, want %v", got, want)
+	}
+}
+
+func joined(parts ...[]string) []string { return slices.Concat(parts...) }
 
 func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
 	s := &standIns{validate: temporal.NewNonRetryableApplicationError("clearing file file-1 rejected: totals", "bad_file", nil)}
@@ -91,19 +232,15 @@ func TestDailyClose_BadTotal_RejectsAndPostsNothing(t *testing.T) {
 	if !errors.As(err, &appErr) || appErr.Type() != "bad_file" {
 		t.Fatalf("workflow error = %v, want an application error of type bad_file", err)
 	}
-	if want := []string{"FetchFile", "ValidateFile"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v and nothing after the rejection", s.calls, want)
-	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile")
 }
 
 func TestDailyClose_GoodFile_RunsEveryStepInOrder(t *testing.T) {
-	s := &standIns{}
+	s := newStandIns()
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v", s.calls, want)
-	}
+	requireCalls(t, s.calls, closeSteps...)
 	want := dayclose.FileRef{FileID: "file-1", BusinessDate: date, SHA256: "abc"}
 	if s.validated != want {
 		t.Fatalf("ValidateFile got %+v, want the FileRef FetchFile returned, %+v", s.validated, want)
@@ -114,7 +251,7 @@ func TestDailyClose_GoodFile_RunsEveryStepInOrder(t *testing.T) {
 }
 
 func TestDailyClose_GoodFile_ExpiresHoldsForTheDateThenComputesTheNet(t *testing.T) {
-	s := &standIns{}
+	s := newStandIns()
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
@@ -127,42 +264,224 @@ func TestDailyClose_GoodFile_ExpiresHoldsForTheDateThenComputesTheNet(t *testing
 }
 
 func TestDailyClose_ExpiryFails_RetriedBeforeTheNet(t *testing.T) {
-	s := &standIns{expireFails: 1}
+	s := newStandIns()
+	s.expireFails = 1
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v", s.calls, want)
-	}
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ExpireHolds", "ComputeNet"}, settleSteps)...)
 }
 
 func TestDailyClose_NetFails_RetriedUntilItSucceeds(t *testing.T) {
-	s := &standIns{netFails: 1}
+	s := newStandIns()
+	s.netFails = 1
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "ComputeNet"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v", s.calls, want)
-	}
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "ComputeNet"}, settleSteps)...)
 }
 
 func TestDailyClose_PostingFails_RetriedUntilItSucceeds(t *testing.T) {
-	s := &standIns{postFails: 1}
+	s := newStandIns()
+	s.postFails = 1
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "ValidateFile", "PostRecords", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v", s.calls, want)
-	}
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "ValidateFile", "PostRecords", "PostRecords", "ExpireHolds", "ComputeNet"}, settleSteps)...)
 }
 
 func TestDailyClose_FileNotCutYet_RetriesUntilItExists(t *testing.T) {
-	s := &standIns{fetchFails: 2}
+	s := newStandIns()
+	s.fetchFails = 2
 	if err := run(t, s); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"FetchFile", "FetchFile", "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet"}; !slices.Equal(s.calls, want) {
-		t.Fatalf("activities = %v, want %v", s.calls, want)
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "FetchFile"}, closeSteps)...)
+}
+
+func TestDailyClose_AdviceMatches_SettlesThenRecon(t *testing.T) {
+	s := newStandIns()
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, closeSteps...)
+	if want := []string{"liq:" + date, "settlement:" + date, "stl:" + date, "recon:" + date}; !slices.Equal(s.keys, want) {
+		t.Fatalf("keys = %v, want %v", s.keys, want)
+	}
+	if want := (dayclose.SendInput{Key: "settlement:" + date, BusinessDate: date, To: address, NetMinor: netPaid}); s.sends[0] != want {
+		t.Fatalf("SendSettlement got %+v, want %+v", s.sends[0], want)
+	}
+	want := dayclose.PostInput{Key: "stl:" + date, BusinessDate: date, NetMinor: netPaid, IntentKey: "settlement:" + date, TxHash: txHash}
+	if s.posts[0] != want {
+		t.Fatalf("PostSettlement got %+v, want %+v", s.posts[0], want)
+	}
+}
+
+func TestDailyClose_PostsOnlyAfterTransferConfirmed(t *testing.T) {
+	s := newStandIns()
+	s.transferPending = 2
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice", "EnsureLiquidity",
+		"SendSettlement", "WaitTransfer", "WaitTransfer", "WaitTransfer", "PostSettlement", "ConfirmSettled", "RunRecon")
+	if s.posts[0].TxHash != txHash {
+		t.Fatalf("posted with tx hash %q, want the confirmed transfer's %q", s.posts[0].TxHash, txHash)
+	}
+}
+
+func TestDailyClose_RetryAfterSendSettlement_OneTransfer(t *testing.T) {
+	s := newStandIns()
+	s.sendFails = 1
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sends) != 2 || s.sends[0] != s.sends[1] || s.sends[0].Key != "settlement:"+date {
+		t.Fatalf("SendSettlement calls = %+v, want the same settlement:%s request twice", s.sends, date)
+	}
+	if n := countIn(s.calls, "SendSettlement"); n != 2 {
+		t.Fatalf("%d SendSettlement calls, want 2 (one retry)", n)
+	}
+}
+
+func TestDailyClose_AdviceMismatch_BlocksAndPaysNothing(t *testing.T) {
+	s := newStandIns()
+	s.adviceMismatch = true
+	waitsForResume(t, s, func() {
+		requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice")
+	})
+}
+
+func TestDailyClose_ResumeAfterAdviceFixed_Settles(t *testing.T) {
+	s := newStandIns()
+	s.adviceMismatch = true
+	if err := resumeAfter(t, s, func() { s.adviceMismatch = false }); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice"}, settleSteps)...)
+}
+
+func TestDailyClose_ResumeWhileStillMismatched_BlocksAgain(t *testing.T) {
+	s := newStandIns()
+	s.adviceMismatch = true
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, nil) }, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice", "CheckAdvice")
+			env.CancelWorkflow()
+		}, 2*time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting after the second check", err)
+	}
+}
+
+func TestDailyClose_UnknownCard_WaitsForResume(t *testing.T) {
+	s := newStandIns()
+	s.unknownCard = true
+	if err := resumeAfter(t, s, func() {
+		requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet")
+		s.unknownCard = false
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, joined([]string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet",
+		"ReopenUnknownCards", "PostRecords", "ComputeNet"}, settleSteps)...)
+}
+
+func TestDailyClose_TransferFailed_Blocks(t *testing.T) {
+	s := newStandIns()
+	s.transferFailed = true
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+				"EnsureLiquidity", "SendSettlement", "WaitTransfer", "BlockTransferFailed")
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+				"EnsureLiquidity", "SendSettlement", "WaitTransfer", "BlockTransferFailed", "WaitTransfer", "BlockTransferFailed")
+			env.CancelWorkflow()
+		}, 2*time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting on the failed transfer", err)
+	}
+	if len(s.sends) != 1 {
+		t.Fatalf("%d SendSettlement calls, want 1: a failed transfer is never sent again", len(s.sends))
+	}
+}
+
+func TestDailyClose_Shortfall_OneExceptionThenSettles(t *testing.T) {
+	s := newStandIns()
+	s.liquidityShort = 3
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+		"EnsureLiquidity", "EnsureLiquidity", "EnsureLiquidity", "EnsureLiquidity", "SendSettlement", "WaitTransfer",
+		"PostSettlement", "ConfirmSettled", "RunRecon")
+}
+
+func TestDailyClose_NetZero_SkipsSettlement(t *testing.T) {
+	s := &standIns{}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+		"FinishWithoutTransfer", "RunRecon")
+	if want := []string{"recon:" + date}; !slices.Equal(s.keys, want) {
+		t.Fatalf("keys = %v, want only %v", s.keys, want)
+	}
+}
+
+func TestDailyClose_NegativeNet_Receivable(t *testing.T) {
+	s := &standIns{net: dayclose.Net{NetMinor: -300}}
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+		"MarkReceivable", "RunRecon")
+	if want := []string{"recon:" + date}; !slices.Equal(s.keys, want) {
+		t.Fatalf("keys = %v, want only %v", s.keys, want)
+	}
+}
+
+func TestDailyClose_NetworkUnconfirmed_ExceptionThenRecon(t *testing.T) {
+	s := newStandIns()
+	s.unconfirmed = true
+	if err := run(t, s); err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, closeSteps...)
+	if s.confirmSince.IsZero() {
+		t.Fatal("ConfirmSettled got no start time to count its timeout from")
+	}
+}
+
+func TestDailyClose_StaleResumeDoesNotPreapproveALaterBlock(t *testing.T) {
+	s := newStandIns()
+	s.liquidityShort = 3 // retried at about 1s, 3s and 7s
+	s.transferFailed = true
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			if countIn(s.calls, "SendSettlement") != 0 {
+				t.Error("the resume was not sent during the liquidity wait")
+			}
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, 2*time.Second)
+		env.RegisterDelayedCallback(func() {
+			if n := countIn(s.calls, "WaitTransfer"); n != 1 {
+				t.Errorf("%d WaitTransfer calls, want 1: the earlier resume re-checked the failed transfer", n)
+			}
+			env.CancelWorkflow()
+		}, time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting on the failed transfer", err)
 	}
 }
 
@@ -170,4 +489,14 @@ func TestWorkflowID_IsDailyCloseAndTheDate(t *testing.T) {
 	if got := dayclose.WorkflowID(date); got != "daily-close-2026-12-05" {
 		t.Fatalf("WorkflowID = %q", got)
 	}
+}
+
+func countIn(calls []string, name string) int {
+	n := 0
+	for _, c := range calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
 }

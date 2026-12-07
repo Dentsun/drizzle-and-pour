@@ -16,8 +16,8 @@ const acceptFileIntoBatch = `-- name: AcceptFileIntoBatch :exec
 insert into settlement_batches (business_date, status, file_id, record_count, run_id, created_at, updated_at)
 values ($1, 'running', $2, $3, $4, $5, $5)
 on conflict (business_date) do update
-set status = 'running', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
-    updated_at = excluded.updated_at
+set status = 'running', file_id = excluded.file_id, record_count = excluded.record_count, block_reason = null,
+    run_id = excluded.run_id, updated_at = excluded.updated_at
 `
 
 type AcceptFileIntoBatchParams struct {
@@ -39,22 +39,33 @@ func (q *Queries) AcceptFileIntoBatch(ctx context.Context, arg AcceptFileIntoBat
 	return err
 }
 
-const blockBatch = `-- name: BlockBatch :exec
-insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
-values ($1, 'blocked', $2, $3, $3)
+const blockBatch = `-- name: BlockBatch :execrows
+insert into settlement_batches (business_date, status, block_reason, run_id, created_at, updated_at)
+values ($1, 'blocked', $2, $3, $4, $4)
 on conflict (business_date) do update
-set status = 'blocked', run_id = excluded.run_id, updated_at = excluded.updated_at
+set status = 'blocked', block_reason = excluded.block_reason, run_id = excluded.run_id, updated_at = excluded.updated_at
+where settlement_batches.status <> 'blocked' or settlement_batches.block_reason is distinct from excluded.block_reason
 `
 
 type BlockBatchParams struct {
 	BusinessDate time.Time
+	BlockReason  *string
 	RunID        string
 	Now          time.Time
 }
 
-func (q *Queries) BlockBatch(ctx context.Context, arg BlockBatchParams) error {
-	_, err := q.db.Exec(ctx, blockBatch, arg.BusinessDate, arg.RunID, arg.Now)
-	return err
+// One row back means the batch has just become blocked for this reason: only that call publishes settlement.blocked.
+func (q *Queries) BlockBatch(ctx context.Context, arg BlockBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, blockBatch,
+		arg.BusinessDate,
+		arg.BlockReason,
+		arg.RunID,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const computeBatch = `-- name: ComputeBatch :execrows
@@ -62,10 +73,11 @@ insert into settlement_batches (business_date, status, file_id, record_count, ru
 values ($1, 'computed', $2, $3, $4, $5, $6, $7,
         $8, $9, $9)
 on conflict (business_date) do update
-set status = 'computed', file_id = excluded.file_id, record_count = excluded.record_count, run_id = excluded.run_id,
-    purchases_minor = excluded.purchases_minor, refunds_minor = excluded.refunds_minor,
+set status = 'computed', file_id = excluded.file_id, record_count = excluded.record_count, block_reason = null,
+    run_id = excluded.run_id, purchases_minor = excluded.purchases_minor, refunds_minor = excluded.refunds_minor,
     interchange_minor = excluded.interchange_minor, net_minor = excluded.net_minor, updated_at = excluded.updated_at
-where settlement_batches.status <> 'computed'
+where settlement_batches.status = 'running'
+   or (settlement_batches.status = 'blocked' and settlement_batches.block_reason = 'unknown_card')
 `
 
 type ComputeBatchParams struct {
@@ -80,8 +92,10 @@ type ComputeBatchParams struct {
 	Now              time.Time
 }
 
-// No row means the batch is already computed. Writing the file and the count again makes a new run's reset batch whole,
-// as the file was accepted by an earlier run. It says nothing about whether the event went out: MarkFileProcessed does.
+// No row means the batch is already computed or past it. Only a running batch, or one blocked by an unknown card, is
+// computed, so a late attempt never moves a later state, or another block, back to computed. Writing the file and the
+// count again makes a new run's reset batch whole, as the file was accepted by an earlier run. It says nothing about
+// whether the event went out: MarkFileProcessed does.
 func (q *Queries) ComputeBatch(ctx context.Context, arg ComputeBatchParams) (int64, error) {
 	result, err := q.db.Exec(ctx, computeBatch,
 		arg.BusinessDate,
@@ -101,7 +115,7 @@ func (q *Queries) ComputeBatch(ctx context.Context, arg ComputeBatchParams) (int
 }
 
 const getBatch = `-- name: GetBatch :one
-select business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at from settlement_batches where business_date = $1
+select business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at, advice_net_minor, block_reason, transfer_intent_key, tx_hash from settlement_batches where business_date = $1
 `
 
 func (q *Queries) GetBatch(ctx context.Context, businessDate time.Time) (SettlementBatch, error) {
@@ -119,6 +133,10 @@ func (q *Queries) GetBatch(ctx context.Context, businessDate time.Time) (Settlem
 		&i.NetMinor,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AdviceNetMinor,
+		&i.BlockReason,
+		&i.TransferIntentKey,
+		&i.TxHash,
 	)
 	return i, err
 }
@@ -319,6 +337,24 @@ func (q *Queries) MarkFileProcessed(ctx context.Context, arg MarkFileProcessedPa
 	return result.RowsAffected(), nil
 }
 
+const markReceivable = `-- name: MarkReceivable :execrows
+update settlement_batches set status = 'receivable', updated_at = $1
+where business_date = $2 and status = 'computed'
+`
+
+type MarkReceivableParams struct {
+	Now          time.Time
+	BusinessDate time.Time
+}
+
+func (q *Queries) MarkReceivable(ctx context.Context, arg MarkReceivableParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markReceivable, arg.Now, arg.BusinessDate)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markRecordPosted = `-- name: MarkRecordPosted :execrows
 update clearing_records set status = 'posted', match_kind = $1, ledger_tx_id = $2, updated_at = $3
 where id = $4 and status = 'pending'
@@ -363,6 +399,118 @@ func (q *Queries) MarkRecordUnknownCard(ctx context.Context, arg MarkRecordUnkno
 	return result.RowsAffected(), nil
 }
 
+const markSettled = `-- name: MarkSettled :execrows
+update settlement_batches set status = 'settled', tx_hash = $1, block_reason = null, updated_at = $2
+where business_date = $3 and status in ('settling', 'blocked')
+`
+
+type MarkSettledParams struct {
+	TxHash       *string
+	Now          time.Time
+	BusinessDate time.Time
+}
+
+// One row back means this call settled the day: the only one that publishes settlement.confirmed.
+func (q *Queries) MarkSettled(ctx context.Context, arg MarkSettledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSettled, arg.TxHash, arg.Now, arg.BusinessDate)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markSettledNoTransfer = `-- name: MarkSettledNoTransfer :execrows
+update settlement_batches set status = 'settled', updated_at = $1
+where business_date = $2 and status = 'computed'
+`
+
+type MarkSettledNoTransferParams struct {
+	Now          time.Time
+	BusinessDate time.Time
+}
+
+func (q *Queries) MarkSettledNoTransfer(ctx context.Context, arg MarkSettledNoTransferParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSettledNoTransfer, arg.Now, arg.BusinessDate)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markSettling = `-- name: MarkSettling :execrows
+update settlement_batches
+set status = 'settling', transfer_intent_key = $1, tx_hash = coalesce($2, tx_hash),
+    block_reason = null, updated_at = $3
+where business_date = $4 and status in ('computed', 'blocked')
+`
+
+type MarkSettlingParams struct {
+	TransferIntentKey *string
+	TxHash            *string
+	Now               time.Time
+	BusinessDate      time.Time
+}
+
+// The settlement transfer is requested. A batch blocked by a liquidity shortfall leaves the block here, once treasury
+// holds enough.
+func (q *Queries) MarkSettling(ctx context.Context, arg MarkSettlingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markSettling,
+		arg.TransferIntentKey,
+		arg.TxHash,
+		arg.Now,
+		arg.BusinessDate,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reopenUnknownCards = `-- name: ReopenUnknownCards :execrows
+update clearing_records set status = 'pending', updated_at = $1 where file_id = $2 and status = 'unknown_card'
+`
+
+type ReopenUnknownCardsParams struct {
+	Now    time.Time
+	FileID uuid.UUID
+}
+
+// After a resume the unknown cards are tried again; the batch stays blocked until ComputeNet computes it.
+func (q *Queries) ReopenUnknownCards(ctx context.Context, arg ReopenUnknownCardsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenUnknownCards, arg.Now, arg.FileID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setAdvice = `-- name: SetAdvice :one
+update settlement_batches
+set advice_net_minor = $1,
+    status = case when status = 'blocked' and block_reason = 'advice_mismatch' and net_minor = $1
+                  then 'computed' else status end,
+    block_reason = case when status = 'blocked' and block_reason = 'advice_mismatch' and net_minor = $1
+                        then null else block_reason end,
+    updated_at = $2
+where business_date = $3
+returning net_minor
+`
+
+type SetAdviceParams struct {
+	AdviceNetMinor int64
+	Now            time.Time
+	BusinessDate   time.Time
+}
+
+// Stores the network's advised net and says whether it matches the computed one. A batch blocked by a mismatch goes
+// back to computed once the advice matches; any other state is kept.
+func (q *Queries) SetAdvice(ctx context.Context, arg SetAdviceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, setAdvice, arg.AdviceNetMinor, arg.Now, arg.BusinessDate)
+	var net_minor int64
+	err := row.Scan(&net_minor)
+	return net_minor, err
+}
+
 const setFileStatus = `-- name: SetFileStatus :exec
 update clearing_files set status = $1, updated_at = $2 where id = $3
 `
@@ -378,11 +526,28 @@ func (q *Queries) SetFileStatus(ctx context.Context, arg SetFileStatusParams) er
 	return err
 }
 
+const setTxHash = `-- name: SetTxHash :exec
+update settlement_batches set tx_hash = $1, updated_at = $2
+where business_date = $3 and tx_hash is distinct from $1
+`
+
+type SetTxHashParams struct {
+	TxHash       *string
+	Now          time.Time
+	BusinessDate time.Time
+}
+
+func (q *Queries) SetTxHash(ctx context.Context, arg SetTxHashParams) error {
+	_, err := q.db.Exec(ctx, setTxHash, arg.TxHash, arg.Now, arg.BusinessDate)
+	return err
+}
+
 const startBatch = `-- name: StartBatch :exec
 insert into settlement_batches (business_date, status, run_id, created_at, updated_at)
 values ($1, 'running', $2, $3, $3)
 on conflict (business_date) do update
-set status = 'running', file_id = null, record_count = 0, run_id = excluded.run_id, updated_at = excluded.updated_at
+set status = 'running', file_id = null, record_count = 0, block_reason = null, advice_net_minor = 0, run_id = excluded.run_id,
+    updated_at = excluded.updated_at
 where settlement_batches.run_id is distinct from excluded.run_id
 `
 
