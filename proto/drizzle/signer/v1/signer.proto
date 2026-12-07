@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package drizzle.signer.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1;signerv1";
+
+// SignerService holds the keys, in an HSM, and signs only what it has decoded and allowed. Ops gRPC, never public;
+// treasury is its only caller. Addresses and tx_hash are 0x-prefixed hex; signatures and raw transactions are raw
+// bytes. Chain amounts are int64 base units (USDC has 6 decimals, 1 cent = 10_000 base units).
+//
+// A refusal is PermissionDenied with one SignerError detail (see status.WithDetails), so a caller branches on the
+// reason, not on message text. InvalidArgument is for a request that cannot be read at all (a missing field).
+// Unavailable when the HSM cannot be reached, so the caller retries. Internal for anything else.
+//
+// Every mutating call is idempotent: CreateKey by label, both signing calls by idempotency_key
+// ("<intent_key>:<attempt>"). A repeat returns the stored result and signs nothing (ECDSA from the HSM is randomized,
+// so signing again would give another hash). The same key with a different request is refused with KEY_REUSED.
+service SignerService {
+  // CreateKey makes a key in the HSM under the label and returns its address. A repeat for an existing label returns
+  // that key and creates nothing; the same label with another purpose is KEY_REUSED.
+  rpc CreateKey(CreateKeyRequest) returns (CreateKeyResponse);
+  // GetAddress returns an existing key's address. An unknown label is refused with UNKNOWN_KEY.
+  rpc GetAddress(GetAddressRequest) returns (GetAddressResponse);
+  // SignTransaction signs one EIP-1559 (type 2) transaction from the key's address, only when it is one of the three
+  // allowed shapes: a USDC transfer to an approved recipient under the cap; a USDC transferWithAuthorization whose
+  // authorization pays treasury; or a zero-value transfer from treasury to itself with no data (a nonce cancel).
+  rpc SignTransaction(SignTransactionRequest) returns (SignTransactionResponse);
+  // SignTransferAuthorization signs an EIP-3009 TransferWithAuthorization (EIP-712) with a deposit key, only when it
+  // pays treasury and the value is allowed.
+  rpc SignTransferAuthorization(SignTransferAuthorizationRequest) returns (SignTransferAuthorizationResponse);
+}
+
+// SignerError is the one detail attached to every refusal.
+message SignerError {
+  SignerReason reason = 1;
+}
+
+// SignerReason says why a request was refused. The numbers are wire values: never renumber or reuse one.
+enum SignerReason {
+  SIGNER_REASON_UNSPECIFIED = 0;
+  // The call target is not the configured USDC token, or its function is not an allowed one.
+  SIGNER_REASON_TOKEN_NOT_ALLOWED = 1;
+  // The recipient is not on the approved list (a transfer) or the authorization does not pay treasury.
+  SIGNER_REASON_RECIPIENT_NOT_ALLOWED = 2;
+  // The amount is over the signer's per-transfer cap.
+  SIGNER_REASON_OVER_CAP = 3;
+  // No key has this label, or the key's purpose does not allow the request.
+  SIGNER_REASON_UNKNOWN_KEY = 4;
+  // The data cannot be decoded, a number is out of range, or the chain ID is not the signer's.
+  SIGNER_REASON_MALFORMED = 5;
+  // The idempotency key (or label) was used before with a different request.
+  SIGNER_REASON_KEY_REUSED = 6;
+}
+
+enum KeyPurpose {
+  KEY_PURPOSE_UNSPECIFIED = 0;
+  KEY_PURPOSE_TREASURY = 1;
+  KEY_PURPOSE_DEPOSIT = 2;
+}
+
+message Key {
+  // Unique: "treasury" for the treasury key, "dep:<account_id>" for a customer's deposit key.
+  string label = 1;
+  string address = 2;
+  KeyPurpose purpose = 3;
+}
+
+message CreateKeyRequest {
+  string label = 1;
+  KeyPurpose purpose = 2;
+}
+
+message CreateKeyResponse {
+  Key key = 1;
+}
+
+message GetAddressRequest {
+  string label = 1;
+}
+
+message GetAddressResponse {
+  Key key = 1;
+}
+
+message SignTransactionRequest {
+  // "<intent_key>:<attempt>".
+  string idempotency_key = 1;
+  string key_label = 2;
+  uint64 chain_id = 3;
+  uint64 nonce = 4;
+  string to = 5;
+  // Wei sent with the call; every allowed shape carries zero.
+  int64 value_wei = 6;
+  bytes data = 7;
+  uint64 gas_limit = 8;
+  int64 max_fee_per_gas = 9;
+  int64 max_priority_fee_per_gas = 10;
+}
+
+message SignTransactionResponse {
+  // The signed, encoded transaction, ready to submit.
+  bytes raw_tx = 1;
+  string tx_hash = 2;
+}
+
+message SignTransferAuthorizationRequest {
+  // "<intent_key>:<attempt>".
+  string idempotency_key = 1;
+  string key_label = 2;
+  // The deposit address that holds the funds.
+  string from = 3;
+  string to = 4;
+  int64 value_base = 5;
+  // Unix seconds, like the token's authorization fields.
+  uint64 valid_after = 6;
+  uint64 valid_before = 7;
+  // 32 bytes: keccak256 of the intent key.
+  bytes nonce = 8;
+}
+
+message SignTransferAuthorizationResponse {
+  // 65 bytes: r, s, v.
+  bytes signature = 1;
+}
