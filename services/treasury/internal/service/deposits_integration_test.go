@@ -104,7 +104,8 @@ func TestGetOnChainBalances_CountsDustAndPending(t *testing.T) {
 	}
 
 	// Credited and swept: 10.004999 USDC, 4999 base units of dust.
-	sweptTx := e.Deposit(t, e.DepositAddress(t, "swept"), 10_004_999)
+	sweptAddr := e.DepositAddress(t, "swept")
+	sweptTx := e.Deposit(t, sweptAddr, 10_004_999)
 	e.Anvil.Mine(9)
 	tick()
 	d := e.DepositOf(t, sweptTx)
@@ -135,6 +136,20 @@ func TestGetOnChainBalances_CountsDustAndPending(t *testing.T) {
 	}
 	tick()
 	e.Anvil.Mine(9)
+
+	var legs int
+	for _, r := range e.Deposits(t) {
+		if r.Kind != "sweep" {
+			continue
+		}
+		legs++
+		if r.Sender != sweptAddr.Hex() || r.Address != e.Treasury.Hex() || r.Status != "confirmed" || r.CreditedMinor != 0 || r.DustBase != 0 {
+			t.Fatalf("sweep leg %+v, want confirmed from the deposit address to treasury with nothing credited", r)
+		}
+	}
+	if posts := e.Ledger.Posts(); legs != 1 || len(posts) != 2 {
+		t.Fatalf("%d sweep legs and %d postings, want 1 leg recorded and only the dep: and sweep: postings", legs, len(posts))
+	}
 
 	resp, err := s.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
 	if err != nil {
