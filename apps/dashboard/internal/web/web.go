@@ -77,9 +77,13 @@ func New(d Deps) (http.Handler, error) {
 	page("GET "+loginPath, s.loginForm)
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
-	page("GET "+accountPath, s.live("Account", accountPath, s.accountView))
-	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, s.subaccountsView))
-	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, s.transactionsView))
+	// A poll of the account page leaves the sub-account shelf alone, so its sideways scroll survives.
+	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity",
+		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
+	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
+		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
+	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
+		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
@@ -123,14 +127,15 @@ func toLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// pageView builds one data page for the signed-in customer from the page's query. self is the page's own URL with the
-// query normalised, which the poll asks for again; a view returns it even with an error.
-type pageView func(ctx context.Context, bearer string, who me, q url.Values) (inner templ.Component, self string, err error)
+// pageView builds one data page for the signed-in customer from the page's query.
+type pageView func(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error)
 
 // live serves one data page. The reply to a poll or a control (htmx) is the fragment alone; a browser navigation, or
 // htmx restoring a page from history, gets the whole page. An expired session (accounts-api answers 401) goes to log-in;
 // any other failure is a notice inside the fragment, so the polling carries on and the page recovers when the API does.
-func (s *server) live(title, path string, view pageView) http.HandlerFunc {
+// selfURL is the page's own URL with the query normalised, which the poll asks for again, worked out before any call so
+// a failed call keeps the page's choices. refresh is what a poll replaces (see liveBox).
+func (s *server) live(title, path, refresh string, selfURL func(url.Values) string, view pageView) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || c.Value == "" {
@@ -140,10 +145,10 @@ func (s *server) live(title, path string, view pageView) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), callBudget)
 		defer cancel()
 		var inner templ.Component
-		self := path
+		self, parts := selfURL(r.URL.Query()), refresh
 		who, err := s.api.me(ctx, c.Value)
 		if err == nil {
-			inner, self, err = view(ctx, c.Value, who, r.URL.Query())
+			inner, err = view(ctx, c.Value, who, r.URL.Query())
 		}
 		switch {
 		case isStatus(err, http.StatusUnauthorized):
@@ -153,8 +158,12 @@ func (s *server) live(title, path string, view pageView) http.HandlerFunc {
 		case err != nil:
 			slog.Warn("dashboard: page failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			inner = notice(failureNotice(err))
+			// The notice replaces the whole box, even when the box polls only parts of itself, and its poll then
+			// replaces the whole box again once the API is back.
+			parts = ""
+			w.Header().Set("HX-Reswap", "outerHTML")
 		}
-		box := liveBox(self, inner)
+		box := liveBox(self, parts, inner)
 		w.Header().Set("Vary", "HX-Request")
 		w.Header().Add("Vary", "HX-History-Restore-Request")
 		if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true" {

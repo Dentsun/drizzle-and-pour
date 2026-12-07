@@ -74,25 +74,25 @@ func (p accountPage) shelfMeta() string {
 	return fmt.Sprintf("%s set aside across %d. Separate from Available above.", money, p.Subaccounts)
 }
 
-func (s *server) accountView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, string, error) {
+func (s *server) accountView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error) {
 	st := parseAccountState(q)
 	id, err := who.accountID()
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	subs, subsCut, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	now := s.now()
 	since := st.since(now)
 	act, rangeCut, err := s.api.activity(ctx, bearer, id, since, maxActivityPages)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 
 	p := accountPage{State: st, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut}
@@ -106,5 +106,5 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	}
 	p.InRange, p.RangeCut = len(rows), rangeCut
 	p.Rows = rows[:min(len(rows), activityCap)]
-	return accountBody(p), st.url(), nil
+	return accountBody(p), nil
 }

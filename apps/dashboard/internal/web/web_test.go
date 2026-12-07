@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,7 @@ type fakeAccounts struct {
 	bearer      string // the one token it accepts
 	expired     bool   // answers every authenticated call 401
 	logInErr    bool   // answers log-in 503
+	meDown      bool   // answers GET /v1/me 503
 	created     int    // customers created
 	keys        map[string]bool
 	calls       []string
@@ -115,6 +117,10 @@ func (f *fakeAccounts) handler() http.Handler {
 		reply(w, 200, `{"access_token":"`+f.bearer+`","token_type":"Bearer","expires_in":900}`)
 	})
 	mux.HandleFunc("GET /v1/me", func(w http.ResponseWriter, r *http.Request) {
+		if f.meDown {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
 		if f.authed(w, r) {
 			reply(w, 200, `{"customer_id":"22222222-2222-2222-2222-222222222222","account_ids":["`+accountID+`"]`+f.email+`}`)
 		}
@@ -304,7 +310,7 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
 		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
 	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {
-		t.Error("the sub-accounts' holds are inside on hold already; showing them again breaks the one balance equation")
+		t.Error("sub-account money, holds included, sits in each sub-account's own ledger account and belongs on the Sub-accounts tab")
 	}
 }
 
@@ -370,6 +376,63 @@ func TestPage_PollingRequest_GetsTheFragmentOnly(t *testing.T) {
 	mustContain(t, frag.Body.String(), "$123.45", `hx-trigger="every 2s"`)
 	if frag.Header().Get("Vary") != "HX-Request" {
 		t.Errorf("Vary = %q, want HX-Request", frag.Header().Get("Vary"))
+	}
+}
+
+// htmx puts the focus back after a swap only on an element with an id, so every control a swap replaces needs one.
+func TestPages_EveryControlHasAUniqueID(t *testing.T) {
+	g := newRig(t)
+	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
+	anchor := regexp.MustCompile(`<a [^>]*>`)
+	id := regexp.MustCompile(` id="([^"]+)"`)
+	for _, p := range []string{"/account", "/sub-accounts", "/transactions"} {
+		body := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true").Body.String()
+		seen := map[string]bool{}
+		controls := 0
+		for _, a := range anchor.FindAllString(body, -1) {
+			m := id.FindStringSubmatch(a)
+			if m == nil {
+				if strings.Contains(a, "hx-get") || !strings.Contains(a, "shelf-card") {
+					t.Errorf("%s: control without an id: %s", p, a)
+				}
+				continue
+			}
+			if seen[m[1]] {
+				t.Errorf("%s: id %q is used twice", p, m[1])
+			}
+			seen[m[1]] = true
+			controls++
+		}
+		if controls == 0 {
+			t.Errorf("%s: no controls found", p)
+		}
+	}
+}
+
+func TestAccount_PollRefreshesTheBalanceAndActivityButNotTheShelf(t *testing.T) {
+	g := newRig(t)
+	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
+	body := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true").Body.String()
+	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity" hx-disinherit="*"`,
+		`<section id="hero"`, `<section id="activity"`)
+	before(t, body, `<section id="hero"`, `class="shelf`)
+	before(t, body, `class="shelf`, `<section id="activity"`)
+}
+
+func TestPages_FailedCall_ReplacesTheWholeBoxAndKeepsTheQuery(t *testing.T) {
+	g := newRig(t)
+	g.fake.meDown = true
+	for p, poll := range map[string]string{
+		"/account?range=30d&order=oldest&sort=balance": "/account?order=oldest&amp;range=30d&amp;sort=balance",
+		"/sub-accounts?filter=frozen&q=ads":            "/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest",
+		"/transactions?filter=refunds":                 "/transactions?filter=refunds",
+	} {
+		rec := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true")
+		body := rec.Body.String()
+		mustContain(t, body, "accounts-api refused the request", `<div id="live" hx-get="`+poll+`" hx-trigger="every 2s" hx-swap="outerHTML">`)
+		if strings.Contains(body, "hx-select-oob") || rec.Header().Get("HX-Reswap") != "outerHTML" {
+			t.Errorf("%s: a notice must replace the whole box; HX-Reswap = %q", p, rec.Header().Get("HX-Reswap"))
+		}
 	}
 }
 

@@ -7,10 +7,10 @@ templ transactionsBody(p transactionsPage) {
 		<div class="page-head">
 			<h1 class="t-title">Transactions</h1>
 			<nav class="chips" aria-label="Filter transactions">
-				@pill(p.State.with("all"), "All", p.State.Filter == "all")
-				@pill(p.State.with("hold"), "On hold", p.State.Filter == "hold")
-				@pill(p.State.with("done"), "Completed", p.State.Filter == "done")
-				@pill(p.State.with("refunds"), "Refunds", p.State.Filter == "refunds")
+				@pill("filter-all", p.State.with("all"), "All", p.State.Filter == "all")
+				@pill("filter-hold", p.State.with("hold"), "On hold", p.State.Filter == "hold")
+				@pill("filter-done", p.State.with("done"), "Completed", p.State.Filter == "done")
+				@pill("filter-refunds", p.State.with("refunds"), "Refunds", p.State.Filter == "refunds")
 			</nav>
 		</div>
 		if p.State.shows("hold") {
@@ -20,7 +20,7 @@ templ transactionsBody(p transactionsPage) {
 					<p class="empty">Nothing on hold.</p>
 				}
 				for _, r := range p.Holds {
-					<div class="row">
+					<div class="row is-hold">
 						<div class="row-main">
 							<span class="name">{ r.Title }</span>
 							<span class="caption">{ r.When } · { r.Expires }</span>
@@ -64,10 +64,10 @@ templ transactionsBody(p transactionsPage) {
 }
 
 // pill is a filter pill without a count; the selected one is filled.
-templ pill(href, label string, on bool) {
+templ pill(id, href, label string, on bool) {
 	if on {
-		<a class="chip" href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
+		<a id={ id } class="chip" href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
 	} else {
-		<a class="chip" href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
+		<a id={ id } class="chip" href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
 	}
 }

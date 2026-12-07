@@ -30,19 +30,19 @@ type transactionsPage struct {
 }
 
 // shortcut: one page of 200 postings and no paging; add "Show more" over next_cursor when an account outgrows it.
-func (s *server) transactionsView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, string, error) {
+func (s *server) transactionsView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error) {
 	st := parseTransactionsState(q)
 	id, err := who.accountID()
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	act, cut, err := s.api.activity(ctx, bearer, id, time.Time{}, 1)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	now := s.now()
 	p := transactionsPage{State: st, Currency: acct.Currency, Cut: cut}
@@ -58,5 +58,5 @@ func (s *server) transactionsView(ctx context.Context, bearer string, who me, q 
 		}
 		p.Done = activityRows(activity{Transactions: postings}, time.Time{}, now)
 	}
-	return transactionsBody(p), st.url(), nil
+	return transactionsBody(p), nil
 }

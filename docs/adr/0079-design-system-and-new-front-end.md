@@ -34,12 +34,15 @@ The screens assume data the backend does not have yet (a display name, a sub-acc
 - `<html data-theme="drizzle">`. One `templ` file per page group: `layout`, `auth`, `account`, `subaccounts`, `transactions`.
 - Every interaction is an htmx fragment request with query parameters; motion is CSS only, 150 ms ease-out, off under `prefers-reduced-motion`. Icons are inline SVG.
 - The brand book's rules win over a screen file where they differ: section titles sit in a header band with an icon chip; status is plain text; money in is green with a plus and money out dark red with U+2212, holds included; one balance equation (posted minus on hold is available); tabular figures throughout; glass only on the top bar and the hero balance card.
-- The Account page no longer shows the total held by sub-accounts beside the account's own figures, since that money is already inside on hold.
+- The Account page no longer shows the total held by sub-accounts; sub-account money, holds included, sits in each sub-account's own ledger account and is shown on the Sub-accounts tab.
+- Every control a swap replaces has a stable id (`sort-balance`, `range-7d`, `filter-active`, `show-more`), because htmx puts the focus back after a swap only on an element with an id.
+- The Account page's poll replaces only the hero balance and the activity panel (`hx-swap="none"` with `hx-select-oob="#hero,#activity"`), so the sub-account shelf keeps its sideways scroll. A failed call answers `HX-Reswap: outerHTML` with a notice that replaces the whole box, and its poll redraws the whole box once `accounts-api` is back.
 
 ## Consequences
 
 - The fonts add about 87 KB to the binary. Their licence travels with them; the files must not be renamed without updating `tokens.css`.
 - The fonts are not yet in `docs/deps.md` or the spec's decisions table; that is on the next-phase backlog.
 - Pages now read more: the Account page reads activity (up to 5 pages of 200 postings for its range) on every poll.
+- The shelf's balances refresh only when a control on the page is used, on a reload, or when the page recovers from a failed call, not every 2 seconds. Its cards are still read on every poll, then dropped.
 - `GET /v1/me` has a new optional field. Allowance reads `/v1/me` with an API client's token and never gets it, so nothing changes for it.
 - Allowance and Shop3 port the same handoff under their own ADRs; the token names are shared, the theme values differ.

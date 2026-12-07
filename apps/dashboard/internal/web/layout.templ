@@ -67,11 +67,19 @@ templ authShell(title string) {
 }
 
 // liveBox is what a poll replaces: it asks for self (its own path and query) again every 2 seconds and swaps itself for
-// the reply, so a poll keeps the sort, range or filter the page is showing.
-templ liveBox(self string, inner templ.Component) {
-	<div id="live" hx-get={ self } hx-trigger="every 2s" hx-swap="outerHTML">
-		@inner
-	</div>
+// the reply, so a poll keeps the sort, range or filter the page is showing. With refresh (ids such as "#hero,#activity")
+// a poll replaces only those parts and leaves the rest as it is, scroll position included; the controls still replace
+// the whole box. hx-disinherit keeps the controls inside from inheriting the poll's swap.
+templ liveBox(self, refresh string, inner templ.Component) {
+	if refresh != "" {
+		<div id="live" hx-get={ self } hx-trigger="every 2s" hx-swap="none" hx-select-oob={ refresh } hx-disinherit="*">
+			@inner
+		</div>
+	} else {
+		<div id="live" hx-get={ self } hx-trigger="every 2s" hx-swap="outerHTML">
+			@inner
+		</div>
+	}
 }
 
 templ notice(msg string) {

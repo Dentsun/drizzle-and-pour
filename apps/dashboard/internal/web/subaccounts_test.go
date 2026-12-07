@@ -48,7 +48,7 @@ func TestSubaccounts_FilterSearchAndSort(t *testing.T) {
 	byBalance := g.get("/sub-accounts?sort=balance").Body.String()
 	before(t, byBalance, "Ads agent", "Gift agent")
 	before(t, byBalance, "Gift agent", "Research AGENT")
-	mustContain(t, byBalance, `<a href="/sub-accounts?filter=all&amp;show=20&amp;sort=balance" aria-current="true"`)
+	mustContain(t, byBalance, `<a id="sort-balance" href="/sub-accounts?filter=all&amp;show=20&amp;sort=balance" aria-current="true"`)
 }
 
 func TestSubaccounts_ShowMorePagesTwentyAtATime(t *testing.T) {
@@ -60,7 +60,7 @@ func TestSubaccounts_ShowMorePagesTwentyAtATime(t *testing.T) {
 	g.fake.subaccounts[""] = `{"subaccounts":[` + strings.Join(subs, ",") + `]}`
 	first := g.get("/sub-accounts").Body.String()
 	mustContain(t, first, "Sub 20", "Showing 20 of 25",
-		`<a class="link" href="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-get="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live">Show more</a>`)
+		`<a id="show-more" class="link" href="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-get="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live">Show more</a>`)
 	if strings.Contains(first, "Sub 21") {
 		t.Error("the first page shows 20 rows")
 	}
@@ -75,7 +75,7 @@ func TestSubaccounts_ControlsAreHtmxRequestsAndTheSearchSurvivesThePoll(t *testi
 	mustContain(t, body,
 		`<form class="search" role="search" method="get" action="/sub-accounts" hx-get="/sub-accounts" hx-trigger="input delay:300ms, submit" hx-target="#live" hx-swap="outerHTML" hx-push-url="true" hx-sync="#live:replace">`,
 		`<input type="search" id="q" name="q" value="ads"`, `hx-preserve="true"`,
-		`<a class="chip" href="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest" hx-get="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest"`,
+		`<a id="filter-frozen" class="chip" href="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest" hx-get="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest"`,
 		`<div id="live" hx-get="/sub-accounts?filter=active&amp;q=ads&amp;show=20&amp;sort=newest" hx-trigger="every 2s"`)
 }
 

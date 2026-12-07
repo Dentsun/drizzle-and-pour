@@ -51,7 +51,7 @@ func TestTransactions_FilterPills(t *testing.T) {
 		href := "/transactions?filter=" + f
 		mustContain(t, all, `href="`+href+`"`, `hx-get="`+href+`" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live"`)
 	}
-	mustContain(t, all, `<a class="chip" href="/transactions?filter=all" aria-current="true"`)
+	mustContain(t, all, `<a id="filter-all" class="chip" href="/transactions?filter=all" aria-current="true"`)
 
 	holds := g.get("/transactions?filter=hold").Body.String()
 	if !strings.Contains(holds, "lc_8f3a21c4") || strings.Contains(holds, "Completed</h2>") {

@@ -5,7 +5,7 @@ import "strconv"
 templ accountBody(p accountPage) {
 	<div class="stack stack-wide">
 		<h1 class="sr-only">Account</h1>
-		<section class="hero" aria-label="Balance">
+		<section id="hero" class="hero" aria-label="Balance">
 			<div class="hero-glass">
 				<span class="t-label muted">Available</span>
 				<span class="t-figure-xl">{ FormatMoney(p.Balance.Available, p.Currency) }</span>
@@ -23,10 +23,10 @@ templ shelfPanel(p accountPage) {
 	<section class="panel">
 		@band("wallet", "Sub-accounts", p.shelfMeta()) {
 			<nav class="seg" aria-label="Sort sub-accounts">
-				@segLink(p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
-				@segLink(p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
+				@segLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+				@segLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 			</nav>
-			<a class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
+			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
 		}
 		if len(p.Shelf) == 0 {
 			<p class="empty">No sub-accounts yet.</p>
@@ -48,7 +48,7 @@ templ shelfPanel(p accountPage) {
 						</div>
 					</a>
 				}
-				<a class="shelf-card shelf-more" href="/sub-accounts">
+				<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
 					<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
 					<span class="caption">Search and filter every sub-account</span>
 				</a>
@@ -58,14 +58,14 @@ templ shelfPanel(p accountPage) {
 }
 
 templ activityPanel(p accountPage) {
-	<section class="panel">
+	<section id="activity" class="panel">
 		@band("activity", "Recent activity", "Updates live. Times in UTC.") {
 			<nav class="seg" aria-label="Activity range">
-				@segLink(p.State.withRange("today"), "Today", p.State.Range == "today")
-				@segLink(p.State.withRange("7d"), "7 days", p.State.Range == "7d")
-				@segLink(p.State.withRange("30d"), "30 days", p.State.Range == "30d")
+				@segLink("range-today", p.State.withRange("today"), "Today", p.State.Range == "today")
+				@segLink("range-7d", p.State.withRange("7d"), "7 days", p.State.Range == "7d")
+				@segLink("range-30d", p.State.withRange("30d"), "30 days", p.State.Range == "30d")
 			</nav>
-			<a class="toggle" href={ templ.SafeURL(p.State.flipOrder()) } { swapTo(p.State.flipOrder())... }>
+			<a id="order-toggle" class="toggle" href={ templ.SafeURL(p.State.flipOrder()) } { swapTo(p.State.flipOrder())... }>
 				if p.State.Order == "oldest" {
 					Oldest first
 				} else {
@@ -94,17 +94,18 @@ templ activityPanel(p accountPage) {
 		}
 		<div class="foot">
 			<span>{ shown(len(p.Rows), p.InRange, p.RangeCut) }</span>
-			<a class="link" href="/transactions">View all transactions</a>
+			<a id="view-all-tx" class="link" href="/transactions">View all transactions</a>
 		</div>
 	</section>
 }
 
-// segLink is one segment of a segmented control; the selected one is marked aria-current.
-templ segLink(href, label string, on bool) {
+// segLink is one segment of a segmented control; the selected one is marked aria-current. id lets htmx put the focus back
+// on it after a swap.
+templ segLink(id, href, label string, on bool) {
 	if on {
-		<a href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
+		<a id={ id } href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
 	} else {
-		<a href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
+		<a id={ id } href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
 	}
 }
 

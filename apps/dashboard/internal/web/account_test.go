@@ -39,7 +39,7 @@ func TestAccount_ShelfSortsByBalanceAndShowsSixThenViewAll(t *testing.T) {
 	if strings.Contains(byBalance, ">Sub 2<") {
 		t.Error("sorted by balance, the two smallest fall off the six-card shelf")
 	}
-	mustContain(t, byBalance, `<a href="/account?order=newest&amp;range=7d&amp;sort=balance" aria-current="true"`)
+	mustContain(t, byBalance, `<a id="sort-balance" href="/account?order=newest&amp;range=7d&amp;sort=balance" aria-current="true"`)
 }
 
 // The clock is 2026-12-06 18:00 UTC.
@@ -69,7 +69,7 @@ func TestAccount_ActivityRangeAndOrder(t *testing.T) {
 	g := newRig(t)
 	g.fake.activity[""] = accountActivity
 	today := g.get("/account?range=today").Body.String()
-	mustContain(t, today, "Showing 2 of 2", `<a href="/account?order=newest&amp;range=today&amp;sort=newest" aria-current="true"`)
+	mustContain(t, today, "Showing 2 of 2", `<a id="range-today" href="/account?order=newest&amp;range=today&amp;sort=newest" aria-current="true"`)
 	if strings.Contains(today, "Yesterday") {
 		t.Error("Today shows only today's rows")
 	}
@@ -89,7 +89,7 @@ func TestAccount_ActivityShowsSixRowsAtMost(t *testing.T) {
 	if n := strings.Count(body, `class="row-main"`); n != 6 {
 		t.Errorf("%d rows, want 6", n)
 	}
-	mustContain(t, body, "Showing 6 of 9", `<a class="link" href="/transactions">View all transactions</a>`)
+	mustContain(t, body, "Showing 6 of 9", `<a id="view-all-tx" class="link" href="/transactions">View all transactions</a>`)
 }
 
 func TestAccount_ActivityReadsBackToTheRangeStartAndSaysWhenItStopsShort(t *testing.T) {

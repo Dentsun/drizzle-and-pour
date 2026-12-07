@@ -63,19 +63,19 @@ func (p subaccountsPage) setAsideNote() string {
 
 // shortcut: counts, filter, search, sort and paging run here over the at most 200 sub-accounts the page reads; move them
 // into accounts-api's list query when an account has more.
-func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, string, error) {
+func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error) {
 	st := parseSubaccountsState(q)
 	id, err := who.accountID()
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	subs, cut, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
-		return nil, st.url(), err
+		return nil, err
 	}
 	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut}
 	needle := strings.ToLower(st.Q)
@@ -96,5 +96,5 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 	}
 	p.Matched = len(match)
 	p.Rows = match[:min(len(match), st.Show)]
-	return subaccountsBody(p), st.url(), nil
+	return subaccountsBody(p), nil
 }
