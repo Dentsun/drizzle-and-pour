@@ -13,8 +13,9 @@ import (
 const (
 	addFundsPath = "/account/add-funds"
 	modePath     = "/account/mode"
-	// maxAddFundsCents caps one simulated transfer at $1,000,000.00.
-	maxAddFundsCents = 100_000_000
+	// maxFormCents caps the amount of one form, an added transfer or a move, at $1,000,000.00.
+	maxFormCents = 100_000_000
+	badAmount    = "Enter an amount from $0.01 to $1,000,000.00, such as 25 or 25.50."
 )
 
 // fundsForm is the Add funds panel: the form with the key it was rendered with, or, once bank-sim has the transfer, the
@@ -46,7 +47,7 @@ func (s *server) addFunds(w http.ResponseWriter, r *http.Request) {
 	f := fundsForm{Idem: idem, Amount: strings.TrimSpace(r.PostFormValue("amount"))}
 	cents, ok := parseCents(f.Amount)
 	if !ok {
-		f.Error = "Enter an amount from $0.01 to $1,000,000.00, such as 25 or 25.50."
+		f.Error = badAmount
 		fundsReply(w, r, f)
 		return
 	}
@@ -134,7 +135,7 @@ func parseCents(s string) (int64, bool) {
 	w, _ := strconv.ParseInt(whole, 10, 64)
 	f, _ := strconv.ParseInt(frac, 10, 64)
 	cents := w*100 + f
-	return cents, cents >= 1 && cents <= maxAddFundsCents
+	return cents, cents >= 1 && cents <= maxFormCents
 }
 
 func digits(s string) bool {

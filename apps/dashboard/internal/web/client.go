@@ -191,6 +191,15 @@ func (c *client) depositAddress(ctx context.Context, bearer, id string) (string,
 	return a.Address, err
 }
 
+// moveMoney posts an allocation (route "allocations") or a return (route "returns") for the sub-account. The same key and
+// body return the stored movement and move nothing.
+func (c *client) moveMoney(ctx context.Context, bearer, key, subaccountID, route string, cents int64) error {
+	in := struct {
+		Amount int64 `json:"amount_minor"`
+	}{cents}
+	return c.call(ctx, http.MethodPost, "/v1/sub-accounts/"+url.PathEscape(subaccountID)+"/"+route, bearer, key, in, nil)
+}
+
 // bankTransfer is bank-sim's record of an inbound transfer; its webhook to accounts-api is what moves the balance.
 type bankTransfer struct {
 	ID     string `json:"id"`

@@ -1,5 +1,5 @@
 // Package web serves the dashboard's pages: sign up and log in, the account (with Add funds and the account mode), its
-// sub-accounts and its holds and postings, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
+// sub-accounts (with Move money) and its holds and postings, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
 // session is the API's JWT in an HTTP-only cookie, and every poll asks the API again. Add funds asks bank-sim for a
 // simulated inbound transfer; the balance moves only when bank-sim's webhook reaches accounts-api.
 //
@@ -102,6 +102,7 @@ func New(d Deps) (http.Handler, error) {
 	page("POST "+modePath, s.setMode)
 	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
 		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
+	page("POST "+movePath, s.moveMoney)
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
 		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
 	if d.Ops != nil {

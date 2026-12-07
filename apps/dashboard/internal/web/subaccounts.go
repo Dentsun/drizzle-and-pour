@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
+	"github.com/google/uuid"
 )
 
 const (
@@ -52,6 +53,7 @@ type subaccountsPage struct {
 	Cut                   bool
 	Rows                  []subaccount
 	Matched               int
+	Move                  moveForm
 }
 
 func (p subaccountsPage) setAsideNote() string {
@@ -77,7 +79,8 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 	if err != nil {
 		return nil, err
 	}
-	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut}
+	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut,
+		Move: moveForm{Idem: uuid.NewString(), Options: movable(subs)}}
 	needle := strings.ToLower(st.Q)
 	var match []subaccount
 	for _, a := range subs {

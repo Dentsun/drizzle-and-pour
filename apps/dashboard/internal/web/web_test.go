@@ -41,10 +41,12 @@ type fakeAccounts struct {
 	calls       []string
 	account     string // JSON of GET /v1/accounts/{id}
 	subaccounts map[string]string
-	activity    map[string]string // GET /v1/accounts/{id}/transactions by cursor
-	email       string            // the JSON fragment /v1/me adds after account_ids
-	address     string            // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
-	patches     []string          // bodies of PATCH /v1/accounts/{id}
+	activity    map[string]string   // GET /v1/accounts/{id}/transactions by cursor
+	email       string              // the JSON fragment /v1/me adds after account_ids
+	address     string              // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
+	patches     []string            // bodies of PATCH /v1/accounts/{id}
+	movements   map[string]movement // sub-account allocations and returns by path and Idempotency-Key
+	refuseMoves bool                // answers every new movement 422 insufficient_funds
 }
 
 func newFake() *fakeAccounts {
@@ -55,6 +57,7 @@ func newFake() *fakeAccounts {
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
 		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
 		email:       `,"email":"` + testEmail + `"`,
+		movements:   map[string]movement{},
 	}
 }
 
@@ -161,6 +164,7 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
 		}
 	})
+	f.movementRoutes(mux)
 	return mux
 }
 
