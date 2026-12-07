@@ -29,6 +29,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/consumer"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/invariant"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/metrics"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/service"
 )
 
@@ -101,6 +102,9 @@ func run(ctx context.Context) error {
 	}
 	job := invariant.New(ledger, treasury)
 	if err := job.Register(gootel.Meter("services/recon")); err != nil {
+		return err
+	}
+	if err := metrics.Register(gootel.Meter("services/recon"), metrics.NewStore(pool), clk); err != nil {
 		return err
 	}
 

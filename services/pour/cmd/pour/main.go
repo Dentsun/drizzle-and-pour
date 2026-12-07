@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	gootel "go.opentelemetry.io/otel"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
@@ -30,6 +31,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
+	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/metrics"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/service"
 )
 
@@ -97,6 +99,9 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = reconConn.Close() }()
 	clk := clock.System()
+	if err := metrics.Register(gootel.Meter("services/pour"), metrics.NewStore(pool), clk); err != nil {
+		return err
+	}
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterWorkflow(dayclose.ScheduledClose)
