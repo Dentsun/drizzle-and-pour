@@ -57,7 +57,22 @@ returning *;
 
 -- name: ListSubaccountsForAccount :many
 -- Newest first by ID (a UUIDv7, so by creation time). The caller asks for one more row than a page to know whether a
--- next page exists.
-select * from subaccounts
- where account_id = @account_id and (sqlc.narg('after')::uuid is null or id < sqlc.narg('after')::uuid)
- order by id desc limit @max;
+-- next page exists. The open card and the activity come in the same query; only last4 and status are read from the card,
+-- never the number's hash. @since is the first of the seven UTC days the count covers. A day row's last_used_at lies on
+-- that day, so the newest day's row holds the latest use.
+select sqlc.embed(sa), c.last4 as card_last4, c.status as card_status, latest.last_used_at,
+       (select coalesce(sum(a.transactions), 0)::bigint from subaccount_activity a where a.subaccount_id = sa.id and a.day >= @since::date) as transactions_7d
+  from subaccounts sa
+  left join cards c on c.subaccount_id = sa.id and c.status <> 'closed'
+  left join subaccount_activity latest on latest.subaccount_id = sa.id and latest.day = (select max(a.day) from subaccount_activity a where a.subaccount_id = sa.id)
+ where sa.account_id = @account_id and (sqlc.narg('after')::uuid is null or sa.id < sqlc.narg('after')::uuid)
+ order by sa.id desc limit @max;
+
+-- name: GetSubaccountReadSide :one
+-- The same card summary and activity as the list, for one sub-account the caller already checked is the customer's.
+select c.last4 as card_last4, c.status as card_status, latest.last_used_at,
+       (select coalesce(sum(a.transactions), 0)::bigint from subaccount_activity a where a.subaccount_id = sa.id and a.day >= @since::date) as transactions_7d
+  from subaccounts sa
+  left join cards c on c.subaccount_id = sa.id and c.status <> 'closed'
+  left join subaccount_activity latest on latest.subaccount_id = sa.id and latest.day = (select max(a.day) from subaccount_activity a where a.subaccount_id = sa.id)
+ where sa.id = @id;

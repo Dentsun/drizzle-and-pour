@@ -27,7 +27,7 @@ func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) er
 }
 
 const createCustomer = `-- name: CreateCustomer :one
-insert into customers (email, password_hash) values ($1, $2)
+insert into customers (email, password_hash, display_name) values ($1, $2, $3)
 on conflict (email) do nothing
 returning id
 `
@@ -35,11 +35,12 @@ returning id
 type CreateCustomerParams struct {
 	Email        string
 	PasswordHash string
+	DisplayName  *string
 }
 
 // No row back means the email is taken.
 func (q *Queries) CreateCustomer(ctx context.Context, arg CreateCustomerParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createCustomer, arg.Email, arg.PasswordHash)
+	row := q.db.QueryRow(ctx, createCustomer, arg.Email, arg.PasswordHash, arg.DisplayName)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -95,15 +96,20 @@ func (q *Queries) GetCustomerByEmail(ctx context.Context, email string) (GetCust
 	return i, err
 }
 
-const getCustomerEmail = `-- name: GetCustomerEmail :one
-select email from customers where id = $1
+const getCustomerProfile = `-- name: GetCustomerProfile :one
+select email, display_name from customers where id = $1
 `
 
-func (q *Queries) GetCustomerEmail(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getCustomerEmail, id)
-	var email string
-	err := row.Scan(&email)
-	return email, err
+type GetCustomerProfileRow struct {
+	Email       string
+	DisplayName *string
+}
+
+func (q *Queries) GetCustomerProfile(ctx context.Context, id uuid.UUID) (GetCustomerProfileRow, error) {
+	row := q.db.QueryRow(ctx, getCustomerProfile, id)
+	var i GetCustomerProfileRow
+	err := row.Scan(&i.Email, &i.DisplayName)
+	return i, err
 }
 
 const setAccountMode = `-- name: SetAccountMode :one

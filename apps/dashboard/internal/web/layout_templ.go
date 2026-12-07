@@ -60,7 +60,7 @@ func document(title string) templ.Component {
 }
 
 // appShell is a signed-in page: the glass top bar, then the page in a 1040px column. who is the signed-in customer's
-// email; the top bar leaves the name out when it is unknown.
+// display name, else their email; the top bar leaves it out when both are unknown.
 func appShell(title, active, who string, body templ.Component) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
 		templ_7745c5c3_W, ctx := templ_7745c5c3_Input.Writer, templ_7745c5c3_Input.Context

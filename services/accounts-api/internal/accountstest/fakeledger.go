@@ -424,7 +424,7 @@ func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransa
 		f.posted[f.accounts[e.GetAccountCode()].Id] += minor
 	}
 	tx := &ledgerv1.Transaction{
-		Id: newID(), Type: req.GetType(), BusinessDate: req.GetBusinessDate(), Entries: req.GetEntries(), CreatedAt: timestamppb.Now(),
+		Id: newID(), Type: req.GetType(), BusinessDate: req.GetBusinessDate(), Entries: req.GetEntries(), Reference: req.GetReference(), CreatedAt: timestamppb.Now(),
 	}
 	f.txs = append(f.txs, tx)
 	f.byKey[req.GetIdempotencyKey()] = tx

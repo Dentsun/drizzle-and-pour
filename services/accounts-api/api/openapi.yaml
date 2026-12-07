@@ -6,7 +6,7 @@ info:
     The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the sub-accounts scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
     email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error,
-    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned. The token decides the customer: an account
+    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned, invalid_display_name. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -16,8 +16,8 @@ paths:
       operationId: createCustomer
       summary: Sign up. Creates the customer, the USD account and its ledger account.
       description: >-
-        Idempotency-Key is required. The same key with the same email and password replays the stored reply; the same
-        key with a different body is 409 idempotency_conflict. Only 201 replies are stored.
+        Idempotency-Key is required. The same key with the same email, password and display name replays the stored
+        reply; the same key with a different body is 409 idempotency_conflict. Only 201 replies are stored.
       security: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -26,7 +26,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Credentials'
+              $ref: '#/components/schemas/SignUp'
       responses:
         '201':
           description: Created, or the stored reply of the same request.
@@ -38,6 +38,12 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+        '422':
+          description: The display name is empty after trimming, longer than 100 characters or has control characters (reason invalid_display_name).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/Error'
         '503':
@@ -888,6 +894,18 @@ components:
         password:
           type: string
           description: 8 to 128 bytes.
+    SignUp:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          description: 8 to 128 bytes.
+        display_name:
+          type: string
+          description: Optional. 1 to 100 characters after trimming, with no control characters. It cannot be changed afterwards.
     Customer:
       type: object
       required: [customer_id, account_id, email]
@@ -900,6 +918,9 @@ components:
           format: uuid
         email:
           type: string
+        display_name:
+          type: string
+          description: The trimmed name given at sign-up. Absent when none was given.
     Session:
       type: object
       required: [access_token, token_type, expires_in]
@@ -1040,6 +1061,13 @@ components:
         created_at:
           type: string
           format: date-time
+        merchant_name:
+          type: string
+          description: Who was paid, from the card event of the transaction's lifecycle. Absent when unknown.
+        subaccount_id:
+          type: string
+          format: uuid
+          description: The sub-account a subaccount_allocate or subaccount_return moved money to or from. Absent otherwise.
     Hold:
       type: object
       required: [id, lifecycle_id, held_minor, expires_at, created_at]
@@ -1058,6 +1086,9 @@ components:
         created_at:
           type: string
           format: date-time
+        merchant_name:
+          type: string
+          description: Who is being paid, from the card event. Absent when unknown.
     ActivityPage:
       type: object
       required: [holds, transactions]
@@ -1245,7 +1276,28 @@ components:
         balance:
           allOf:
             - $ref: '#/components/schemas/Balance'
-          description: The sub-account's balance. Present on GET only.
+          description: The sub-account's balance. Present on GET and the list only.
+        card:
+          allOf:
+            - $ref: '#/components/schemas/CardSummary'
+          description: The sub-account's open card, never its number. Present on GET and the list only, and only once a card is issued.
+        last_used_at:
+          type: string
+          format: date-time
+          description: The time of the latest card authorization. Present on GET and the list only, and absent when never used.
+        transactions_7d:
+          type: integer
+          format: int64
+          description: Card transactions in the last seven UTC days, today included. Present on GET and the list only.
+    CardSummary:
+      type: object
+      required: [last4, status]
+      properties:
+        last4:
+          type: string
+        status:
+          type: string
+          enum: [active, frozen, closed]
     SubaccountWithCard:
       type: object
       required: [subaccount]
@@ -1280,6 +1332,9 @@ components:
         email:
           type: string
           description: The customer's email. Present only when the token is the customer's own, never an API client's.
+        display_name:
+          type: string
+          description: Present only when the token is the customer's own and a name was given at sign-up.
     ApiClientRequest:
       type: object
       required: [name, scopes]

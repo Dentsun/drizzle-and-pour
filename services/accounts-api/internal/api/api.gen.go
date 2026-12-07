@@ -161,6 +161,27 @@ func (e CardPatchStatus) Valid() bool {
 	}
 }
 
+// Defines values for CardSummaryStatus.
+const (
+	CardSummaryStatusActive CardSummaryStatus = "active"
+	CardSummaryStatusClosed CardSummaryStatus = "closed"
+	CardSummaryStatusFrozen CardSummaryStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the CardSummaryStatus enum.
+func (e CardSummaryStatus) Valid() bool {
+	switch e {
+	case CardSummaryStatusActive:
+		return true
+	case CardSummaryStatusClosed:
+		return true
+	case CardSummaryStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OauthTokenRequestGrantType.
 const (
 	ClientCredentials OauthTokenRequestGrantType = "client_credentials"
@@ -367,6 +388,15 @@ type CardPatch struct {
 // CardPatchStatus defines model for CardPatch.Status.
 type CardPatchStatus string
 
+// CardSummary defines model for CardSummary.
+type CardSummary struct {
+	Last4  string            `json:"last4"`
+	Status CardSummaryStatus `json:"status"`
+}
+
+// CardSummaryStatus defines model for CardSummary.Status.
+type CardSummaryStatus string
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email string `json:"email"`
@@ -379,7 +409,10 @@ type Credentials struct {
 type Customer struct {
 	AccountId  openapi_types.UUID `json:"account_id"`
 	CustomerId openapi_types.UUID `json:"customer_id"`
-	Email      string             `json:"email"`
+
+	// DisplayName The trimmed name given at sign-up. Absent when none was given.
+	DisplayName *string `json:"display_name,omitempty"`
+	Email       string  `json:"email"`
 }
 
 // DepositAddress defines model for DepositAddress.
@@ -400,6 +433,9 @@ type Hold struct {
 	HeldMinor   int64              `json:"held_minor"`
 	Id          openapi_types.UUID `json:"id"`
 	LifecycleId string             `json:"lifecycle_id"`
+
+	// MerchantName Who is being paid, from the card event. Absent when unknown.
+	MerchantName *string `json:"merchant_name,omitempty"`
 }
 
 // Me defines model for Me.
@@ -409,6 +445,9 @@ type Me struct {
 	// ClientId Present when the token is an API client's.
 	ClientId   *openapi_types.UUID `json:"client_id,omitempty"`
 	CustomerId openapi_types.UUID  `json:"customer_id"`
+
+	// DisplayName Present only when the token is the customer's own and a name was given at sign-up.
+	DisplayName *string `json:"display_name,omitempty"`
 
 	// Email The customer's email. Present only when the token is the customer's own, never an API client's.
 	Email *string `json:"email,omitempty"`
@@ -450,23 +489,42 @@ type Session struct {
 	TokenType string `json:"token_type"`
 }
 
+// SignUp defines model for SignUp.
+type SignUp struct {
+	// DisplayName Optional. 1 to 100 characters after trimming, with no control characters. It cannot be changed afterwards.
+	DisplayName *string `json:"display_name,omitempty"`
+	Email       string  `json:"email"`
+
+	// Password 8 to 128 bytes.
+	Password string `json:"password"`
+}
+
 // Subaccount defines model for Subaccount.
 type Subaccount struct {
 	AccountId        openapi_types.UUID `json:"account_id"`
 	Allocation       Allocation         `json:"allocation"`
 	AllowedMerchants []string           `json:"allowed_merchants"`
 
-	// Balance The sub-account's balance. Present on GET only.
-	Balance          *Balance           `json:"balance,omitempty"`
-	BlockedMccs      []string           `json:"blocked_mccs"`
-	DailyLimitMinor  int64              `json:"daily_limit_minor"`
-	ExpiresAt        *time.Time         `json:"expires_at,omitempty"`
-	Id               openapi_types.UUID `json:"id"`
-	Name             string             `json:"name"`
-	PerTxnLimitMinor int64              `json:"per_txn_limit_minor"`
-	Reference        string             `json:"reference"`
-	Status           SubaccountStatus   `json:"status"`
-	Version          int64              `json:"version"`
+	// Balance The sub-account's balance. Present on GET and the list only.
+	Balance     *Balance `json:"balance,omitempty"`
+	BlockedMccs []string `json:"blocked_mccs"`
+
+	// Card The sub-account's open card, never its number. Present on GET and the list only, and only once a card is issued.
+	Card            *CardSummary       `json:"card,omitempty"`
+	DailyLimitMinor int64              `json:"daily_limit_minor"`
+	ExpiresAt       *time.Time         `json:"expires_at,omitempty"`
+	Id              openapi_types.UUID `json:"id"`
+
+	// LastUsedAt The time of the latest card authorization. Present on GET and the list only, and absent when never used.
+	LastUsedAt       *time.Time       `json:"last_used_at,omitempty"`
+	Name             string           `json:"name"`
+	PerTxnLimitMinor int64            `json:"per_txn_limit_minor"`
+	Reference        string           `json:"reference"`
+	Status           SubaccountStatus `json:"status"`
+
+	// Transactions7d Card transactions in the last seven UTC days, today included. Present on GET and the list only.
+	Transactions7d *int64 `json:"transactions_7d,omitempty"`
+	Version        int64  `json:"version"`
 }
 
 // SubaccountStatus defines model for Subaccount.Status.
@@ -552,6 +610,12 @@ type Transaction struct {
 	BusinessDate string             `json:"business_date"`
 	CreatedAt    time.Time          `json:"created_at"`
 	Id           openapi_types.UUID `json:"id"`
+
+	// MerchantName Who was paid, from the card event of the transaction's lifecycle. Absent when unknown.
+	MerchantName *string `json:"merchant_name,omitempty"`
+
+	// SubaccountId The sub-account a subaccount_allocate or subaccount_return moved money to or from. Absent otherwise.
+	SubaccountId *openapi_types.UUID `json:"subaccount_id,omitempty"`
 
 	// Type The posting type, such as adjustment, capture or clearing. A move between the main balance and a sub-account is subaccount_allocate or subaccount_return. A deposit from the chain is deposit_usdc in usdc_visible mode and deposit in usd mode, which names no USDC.
 	Type string `json:"type"`
@@ -644,7 +708,7 @@ type CreateApiClientJSONRequestBody = ApiClientRequest
 type UpdateCardJSONRequestBody = CardPatch
 
 // CreateCustomerJSONRequestBody defines body for CreateCustomer for application/json ContentType.
-type CreateCustomerJSONRequestBody = Credentials
+type CreateCustomerJSONRequestBody = SignUp
 
 // CreateOauthTokenFormdataRequestBody defines body for CreateOauthToken for application/x-www-form-urlencoded ContentType.
 type CreateOauthTokenFormdataRequestBody = OauthTokenRequest

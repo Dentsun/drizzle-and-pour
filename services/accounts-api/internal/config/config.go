@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"unicode"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
@@ -38,6 +40,9 @@ type Config struct {
 	// BankWebhookSecret verifies the bank webhook's signature (DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET, required, at least
 	// 16 bytes). bank-sim signs with the same value.
 	BankWebhookSecret []byte
+	// Brokers are the Kafka bootstrap servers, for the card events behind activity and merchant names (DRIZZLE_KAFKA_BROKERS,
+	// comma or space separated, default localhost:19092).
+	Brokers []string
 }
 
 // Load reads the configuration; empty or unset variables mean the default, except the keys and the webhook secret, which
@@ -72,6 +77,7 @@ func Load() (Config, error) {
 		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
 		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
 		BankWebhookSecret: webhookSecret,
+		Brokers:           strings.FieldsFunc(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }),
 	}, nil
 }
 

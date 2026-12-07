@@ -157,6 +157,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
 			"DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET=" + webhookSecret, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
+			"DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
 		}},
 		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{
 			"DRIZZLE_CARD_AUTH_ADDR=" + cardAuthAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,

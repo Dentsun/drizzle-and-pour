@@ -101,11 +101,16 @@ func isASCII(s string) bool {
 }
 
 // fingerprint identifies a sign-up body for the idempotency check. It is an HMAC because the body holds the password.
-func (s *Server) fingerprint(email, password string) []byte {
+// The display name is appended only when there is one, so a fingerprint stored for a sign-up without a name stays valid.
+func (s *Server) fingerprint(email, password string, displayName *string) []byte {
 	mac := hmac.New(sha256.New, s.fingerprintKey)
 	mac.Write([]byte(email))
 	mac.Write([]byte{0})
 	mac.Write([]byte(password))
+	if displayName != nil {
+		mac.Write([]byte{0})
+		mac.Write([]byte(*displayName))
+	}
 	return mac.Sum(nil)
 }
 
@@ -117,7 +122,7 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be 1 to 255 printable ASCII characters")
 		return
 	}
-	var body api.Credentials
+	var body api.SignUp
 	if err := decode(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -132,6 +137,16 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		return
 	}
 
+	var displayName *string
+	if body.DisplayName != nil {
+		name := strings.TrimSpace(*body.DisplayName)
+		if !validName(name) {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_display_name", "display_name must be 1 to 100 characters with no control characters")
+			return
+		}
+		displayName = &name
+	}
+
 	ctx := r.Context()
 	// Hashed before the transaction: waiting for a hash slot must not hold a pool connection or the key's row lock.
 	// A replay wastes one hash, which costs less than a held connection.
@@ -140,16 +155,16 @@ func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params a
 		internalFailure("hash password", err).write(w)
 		return
 	}
-	s.idempotent(w, r, signUpScope, key, s.fingerprint(email, body.Password), func(ctx context.Context, tx pgx.Tx, q *db.Queries) (outcome, *refusal) {
-		reply, fail := s.signUp(ctx, tx, q, key, email, hash)
+	s.idempotent(w, r, signUpScope, key, s.fingerprint(email, body.Password, displayName), func(ctx context.Context, tx pgx.Tx, q *db.Queries) (outcome, *refusal) {
+		reply, fail := s.signUp(ctx, tx, q, key, email, hash, displayName)
 		return outcome{status: http.StatusCreated, stored: reply}, fail
 	})
 }
 
 // signUp does the work of a first request and returns the reply body. A failure leaves the transaction to roll back,
 // so a refused sign-up stores nothing and its key stays free.
-func (s *Server) signUp(ctx context.Context, tx pgx.Tx, q *db.Queries, key, email, hash string) ([]byte, *refusal) {
-	customerID, err := q.CreateCustomer(ctx, db.CreateCustomerParams{Email: email, PasswordHash: hash})
+func (s *Server) signUp(ctx context.Context, tx pgx.Tx, q *db.Queries, key, email, hash string, displayName *string) ([]byte, *refusal) {
+	customerID, err := q.CreateCustomer(ctx, db.CreateCustomerParams{Email: email, PasswordHash: hash, DisplayName: displayName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, &refusal{http.StatusConflict, "email_taken", "an account with this email already exists"}
 	}
@@ -175,7 +190,7 @@ func (s *Server) signUp(ctx context.Context, tx pgx.Tx, q *db.Queries, key, emai
 	}); err != nil {
 		return nil, internalFailure("publish account.created", err)
 	}
-	reply, err := json.Marshal(api.Customer{CustomerId: customerID, AccountId: accountID, Email: email})
+	reply, err := json.Marshal(api.Customer{CustomerId: customerID, AccountId: accountID, Email: email, DisplayName: displayName})
 	if err != nil {
 		return nil, internalFailure("encode reply", err)
 	}

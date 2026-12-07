@@ -1,10 +1,10 @@
 // Package web serves the dashboard's pages: sign up and log in, the account (with Add funds and the account mode), its
-// sub-accounts and its holds and postings. The pages are a thin client of accounts-api over REST and keep no state: the
+// sub-accounts (with Move money) and its holds and postings, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
 // session is the API's JWT in an HTTP-only cookie, and every poll asks the API again. Add funds asks bank-sim for a
 // simulated inbound transfer; the balance moves only when bank-sim's webhook reaches accounts-api.
 //
-// shortcut: v0 has no Kafka consumer or payment timeline, no operations view and no "Connect Allowance". They need data
-// accounts-api does not expose; add them with the live dashboard (M7).
+// shortcut: v0 has no Kafka consumer or payment timeline and no "Connect Allowance". They need data accounts-api does
+// not expose; add them with the live dashboard.
 package web
 
 import (
@@ -23,6 +23,8 @@ import (
 
 	"github.com/a-h/templ"
 	"github.com/google/uuid"
+
+	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
 )
 
 const (
@@ -46,6 +48,13 @@ type Deps struct {
 	BankSimURL string
 	HTTP       *http.Client
 	Now        func() time.Time
+	// Ops are the ops view's service clients; nil leaves the /ops pages out.
+	Ops *ops.Clients
+	// OpsAuth is "user:password" for basic auth on every /ops route; empty leaves the ops pages open (local only).
+	OpsAuth string
+	// ExplorerURL is the block explorer a settlement's transaction hash links to, as <ExplorerURL>/tx/<hash>; empty
+	// shows the hash as text.
+	ExplorerURL string
 }
 
 type server struct {
@@ -86,15 +95,21 @@ func New(d Deps) (http.Handler, error) {
 	page("GET "+loginPath, s.loginForm)
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
-	// A poll of the account page leaves the sub-account shelf alone, so its sideways scroll survives.
-	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity",
+	// A poll of the account page swaps the shelf's cards into the same #shelf element, so its sideways scroll survives.
+	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity,#shelf:innerHTML",
 		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
 	page("POST "+addFundsPath, s.addFunds)
 	page("POST "+modePath, s.setMode)
 	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
 		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
+	page("POST "+movePath, s.moveMoney)
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
 		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
+	if d.Ops != nil {
+		if err := addOps(mux, page, *d.Ops, d.OpsAuth, d.ExplorerURL, now); err != nil {
+			return nil, err
+		}
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
@@ -181,7 +196,7 @@ func (s *server) live(title, path, refresh string, selfURL func(url.Values) stri
 			render(w, r, box)
 			return
 		}
-		render(w, r, appShell(title, path, who.Email, box))
+		render(w, r, appShell(title, path, who.name(), box))
 	}
 }
 
@@ -200,6 +215,8 @@ func failureNotice(err error) string {
 type formPage struct {
 	Idem  string
 	Email string
+	// Name is the sign-up form's optional display name, kept when the form is shown again.
+	Name  string
 	Error string
 }
 
@@ -215,20 +232,23 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 // one customer. A form without a key (not from this page) gets a new one.
 func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	cr := credentials{Email: strings.TrimSpace(r.PostFormValue("email")), Password: r.PostFormValue("password")}
+	name := strings.TrimSpace(r.PostFormValue("display_name")) // empty means none: accounts-api refuses an empty name
 	idem := r.PostFormValue("idem")
 	if idem == "" {
 		idem = uuid.NewString()
 	}
-	if err := s.api.signUp(r.Context(), cr, idem); err != nil {
+	if err := s.api.signUp(r.Context(), signUpRequest{credentials: cr, DisplayName: name}, idem); err != nil {
 		slog.Warn("dashboard: sign-up failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
 		case isStatus(err, http.StatusConflict) && reasonOf(err) == "email_taken":
 			msg = "That email is already registered. Log in instead."
+		case isStatus(err, http.StatusUnprocessableEntity) && reasonOf(err) == "invalid_display_name":
+			msg = "Use a name of 1 to 100 characters, or leave it empty."
 		case !isStatus(err, http.StatusBadRequest):
 			msg = serverTrouble
 		}
-		render(w, r, signupPage(formPage{Idem: uuid.NewString(), Email: cr.Email, Error: msg}))
+		render(w, r, signupPage(formPage{Idem: uuid.NewString(), Email: cr.Email, Name: name, Error: msg}))
 		return
 	}
 	// The customer exists now, so if the log-in that follows fails the log-in form is the place to retry.

@@ -250,6 +250,51 @@ func (q *Queries) ListAcceptedRecords(ctx context.Context, businessDate time.Tim
 	return items, nil
 }
 
+const listBatches = `-- name: ListBatches :many
+select business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at, advice_net_minor, block_reason, transfer_intent_key, tx_hash from settlement_batches where business_date between $1 and $2 order by business_date desc
+`
+
+type ListBatchesParams struct {
+	FromDate time.Time
+	ToDate   time.Time
+}
+
+func (q *Queries) ListBatches(ctx context.Context, arg ListBatchesParams) ([]SettlementBatch, error) {
+	rows, err := q.db.Query(ctx, listBatches, arg.FromDate, arg.ToDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SettlementBatch
+	for rows.Next() {
+		var i SettlementBatch
+		if err := rows.Scan(
+			&i.BusinessDate,
+			&i.Status,
+			&i.FileID,
+			&i.RecordCount,
+			&i.RunID,
+			&i.PurchasesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+			&i.NetMinor,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AdviceNetMinor,
+			&i.BlockReason,
+			&i.TransferIntentKey,
+			&i.TxHash,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingRecords = `-- name: ListPendingRecords :many
 select id, file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency, interchange_minor, final, mcc, merchant, approval_code, status, match_kind, ledger_tx_id, created_at, updated_at from clearing_records where file_id = $1 and status = 'pending' order by seq
 `

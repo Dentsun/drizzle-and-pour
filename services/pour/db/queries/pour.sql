@@ -53,6 +53,9 @@ set status = 'running', file_id = excluded.file_id, record_count = excluded.reco
 -- name: GetBatch :one
 select * from settlement_batches where business_date = @business_date;
 
+-- name: ListBatches :many
+select * from settlement_batches where business_date between @from_date and @to_date order by business_date desc;
+
 -- name: ListPendingRecords :many
 select * from clearing_records where file_id = @file_id and status = 'pending' order by seq;
 

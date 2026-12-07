@@ -19,6 +19,11 @@ templ subaccountsBody(p subaccountsPage) {
 			</div>
 			<span class="band-meta">{ p.setAsideNote() }</span>
 		</div>
+		if len(p.Move.Options) > 0 {
+			<div id="move-slot" hx-preserve="true">
+				@movePanel(p.Move)
+			</div>
+		}
 		<section class="panel">
 			<div class="toolbar">
 				<nav class="chips" aria-label="Filter sub-accounts">
@@ -36,12 +41,15 @@ templ subaccountsBody(p subaccountsPage) {
 					<nav class="sort" aria-label="Sort sub-accounts">
 						<span>Sort:</span>
 						@textLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+						@textLink("sort-recent", p.State.withSort("recent"), "Recently used", p.State.Sort == "recent")
+						@textLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
 						@textLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 					</nav>
 				</div>
 			</div>
-			<div class="cols">
+			<div class="cols has-card">
 				<span>Sub-account</span>
+				<span>Card</span>
 				<span class="right">Available</span>
 			</div>
 			if len(p.Rows) == 0 {
@@ -52,10 +60,15 @@ templ subaccountsBody(p subaccountsPage) {
 				}
 			}
 			for _, a := range p.Rows {
-				<div class={ "trow", templ.KV("is-quiet", a.Status != "active") }>
+				<div class={ "trow has-card", templ.KV("is-quiet", a.Status != "active") }>
 					<div class="namecell">
 						<span class="name">{ a.Name }</span>
 						@statusWord(a.Status)
+					</div>
+					<div>
+						if a.Card != nil {
+							<span class="t-code">{ cardMask(a.Card) }</span>
+						}
 					</div>
 					<div class="row-side">
 						if a.Balance != nil {
@@ -77,6 +90,54 @@ templ subaccountsBody(p subaccountsPage) {
 			</div>
 		</section>
 	</div>
+}
+
+// movePanel is Move money. The page keeps it in a slot htmx preserves, so neither the poll nor a filter click swaps in a
+// form with a new key under a typed amount. Its own replies replace #move and carry no hx-preserve, or htmx would keep the
+// old panel, so its sub-account list is the one read when the page loaded. Once the move is made the form is gone, so a
+// late second click sends nothing; "Move more money" reloads the page, which renders a form with a new key and a fresh list.
+templ movePanel(f moveForm) {
+	<section id="move" class="panel">
+		@band("wallet", "Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
+		<div class="panel-body">
+			if f.Done != nil {
+				<p id="move-done" role="status">
+					if f.Done.Back {
+						Moved { FormatMoney(f.Done.Amount, f.Currency) } back to your main balance.
+					} else {
+						Moved { FormatMoney(f.Done.Amount, f.Currency) } to the sub-account.
+					}
+				</p>
+				<a id="move-more" class="link" href="/sub-accounts">Move more money</a>
+			} else if len(f.Options) > 0 {
+				<form id="move-form" class="funds-form" method="post" action="/sub-accounts/move" hx-post="/sub-accounts/move" hx-target="#move" hx-swap="outerHTML" hx-sync="this:drop">
+					<input type="hidden" name="idem" value={ f.Idem }/>
+					<input type="hidden" name="currency" value={ f.Currency }/>
+					<label class="field" for="move-subaccount">
+						Sub-account
+						<select id="move-subaccount" name="subaccount">
+							for _, a := range f.Options {
+								<option value={ a.ID } selected?={ a.ID == f.Subaccount }>{ a.Name }</option>
+							}
+						</select>
+					</label>
+					<label class="field" for="move-amount">
+						Amount in dollars
+						<input id="move-amount" name="amount" value={ f.Amount } inputmode="decimal" placeholder="25.00" required autocomplete="off"/>
+					</label>
+					if f.Pinned != "back" {
+						<button id="move-to" class="btn btn-accent" type="submit" name="direction" value="to">Move to sub-account</button>
+					}
+					if f.Pinned != "to" {
+						<button id="move-back" class="btn btn-well" type="submit" name="direction" value="back">Move back</button>
+					}
+				</form>
+			}
+			if f.Error != "" {
+				<p class="form-error" role="alert">{ f.Error }</p>
+			}
+		</div>
+	</section>
 }
 
 // chip is a filter chip with its count; the selected one is filled.

@@ -21,7 +21,7 @@ templ document(title string) {
 }
 
 // appShell is a signed-in page: the glass top bar, then the page in a 1040px column. who is the signed-in customer's
-// email; the top bar leaves the name out when it is unknown.
+// display name, else their email; the top bar leaves it out when both are unknown.
 templ appShell(title, active, who string, body templ.Component) {
 	@document(title) {
 		<header class="topbar">

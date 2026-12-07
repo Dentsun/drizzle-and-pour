@@ -181,6 +181,7 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 		}
 		page.Transactions = append(page.Transactions, api.Transaction{
 			Id: tid, Type: publicType(tx.GetType(), usd), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
+			SubaccountId: referencedSubaccount(tx),
 		})
 	}
 	if next := txs.GetNextPageToken(); next != "" {
@@ -188,6 +189,7 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 	}
 	// Read after the transactions, in its own snapshot: a hold captured between the two reads drops out of both lists
 	// for one refresh, where the other order would list it twice (ADR 0041).
+	var active []*ledgerv1.Hold
 	if cursor == "" {
 		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
 			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
@@ -196,7 +198,8 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 			ledgerFailure("ledger list holds", err).write(w)
 			return
 		}
-		for _, h := range holds.GetHolds() {
+		active = holds.GetHolds()
+		for _, h := range active {
 			hid, err := uuid.Parse(h.GetId())
 			if err != nil {
 				internalFailure("hold id", err).write(w)
@@ -207,6 +210,10 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 				ExpiresAt: h.GetExpiresAt().AsTime(), CreatedAt: h.GetCreatedAt().AsTime(),
 			})
 		}
+	}
+	if fail := s.addMerchantNames(r.Context(), &page, txs.GetTransactions(), active); fail != nil {
+		fail.write(w)
+		return
 	}
 	writeValue(w, http.StatusOK, page)
 }

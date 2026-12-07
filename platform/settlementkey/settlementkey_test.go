@@ -32,6 +32,19 @@ func TestParse_CanonicalKeysOnly(t *testing.T) {
 	}
 }
 
+func TestRecoveryKeys(t *testing.T) {
+	const okHash = "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df" // sha256("ok")
+	for got, want := range map[string]string{
+		settlementkey.RetryKey("2026-12-05", 2):                "retry:2026-12-05:2",
+		settlementkey.ResolveUnverifiedKey("2026-12-05", "ok"): "resolve-unverified:2026-12-05:" + okHash,
+		settlementkey.ResolveExceptionKey("ex-1", "ok"):        "resolve:ex-1:" + okHash,
+	} {
+		if got != want {
+			t.Errorf("key %q, want %q", got, want)
+		}
+	}
+}
+
 func TestKey_FirstAndRetry(t *testing.T) {
 	if got := settlementkey.Key("2026-12-05", 1); got != "settlement:2026-12-05" {
 		t.Errorf("Key(date, 1) = %q", got)

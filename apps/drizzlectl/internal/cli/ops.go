@@ -161,7 +161,7 @@ func (a *app) retrySettlement(ctx context.Context, args []string) error {
 	// The key is the next retry after the batch's current intent, so running the command again after a success asks
 	// for one more and pour refuses it, rather than paying the day twice.
 	res, err := pour.RetrySettlement(ctx, &pourv1.RetrySettlementRequest{
-		BusinessDate: date, Note: note, IdempotencyKey: fmt.Sprintf("retry:%s:%d", date, n+1),
+		BusinessDate: date, Note: note, IdempotencyKey: settlementkey.RetryKey(date, n+1),
 	})
 	if err != nil {
 		return err
@@ -184,7 +184,7 @@ func (a *app) resolveUnverified(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	res, err := pour.ResolveUnverified(ctx, &pourv1.ResolveUnverifiedRequest{
-		BusinessDate: date, Note: note, IdempotencyKey: "resolve-unverified:" + date + ":" + sha256sum(note),
+		BusinessDate: date, Note: note, IdempotencyKey: settlementkey.ResolveUnverifiedKey(date, note),
 	})
 	if err != nil {
 		return err
@@ -249,7 +249,7 @@ func (a *app) resolve(ctx context.Context, args []string) error {
 	defer cancel()
 	// The key comes from the input: the same id and note replay the stored resolution, and another note on a resolved
 	// exception is recon's FailedPrecondition rather than a silent overwrite.
-	res, err := rc.ResolveException(ctx, &reconv1.ResolveExceptionRequest{Id: id, Note: note, IdempotencyKey: "resolve:" + id + ":" + sha256sum(note)})
+	res, err := rc.ResolveException(ctx, &reconv1.ResolveExceptionRequest{Id: id, Note: note, IdempotencyKey: settlementkey.ResolveExceptionKey(id, note)})
 	if err != nil {
 		return err
 	}
