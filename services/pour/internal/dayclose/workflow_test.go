@@ -555,6 +555,27 @@ func TestDailyClose_RetryKeySignal_SendsNewIntentAndPostsIt(t *testing.T) {
 	}
 }
 
+func TestDailyClose_RetryKeysBufferedTogether_NewestWinsOlderIgnored(t *testing.T) {
+	s := newStandIns()
+	first, third := "settlement:"+date, "settlement:"+date+":3"
+	s.waits = map[string]dayclose.TransferResult{first: {Failed: true}}
+	err := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(dayclose.ResumeSignal, third)
+			env.SignalWorkflow(dayclose.ResumeSignal, "settlement:"+date+":2") // older than :3, so ignored
+		}, time.Hour)
+	}).GetWorkflowError()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sends) != 2 || s.sends[1].Key != third {
+		t.Fatalf("SendSettlement calls = %+v, want the first, then %s only", s.sends, third)
+	}
+	if !slices.Equal(s.waitKeys, []string{first, third}) {
+		t.Fatalf("WaitTransfer keys = %v, want %s then %s", s.waitKeys, first, third)
+	}
+}
+
 func TestDailyClose_ResumeWithOtherDateOrOlderKey_Ignored(t *testing.T) {
 	s := newStandIns()
 	s.transferFailed = true

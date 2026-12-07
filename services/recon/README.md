@@ -23,7 +23,7 @@ The daily three-way match (ledger, chain, the network's advice) and the exceptio
 
 1. The chain at block B, the newest with 10 confirmations (`GetOnChainBalances(0)`): treasury's and the deposit addresses' USDC, the dust and the items in flight.
 2. The ledger's stored `treasury_usdc` and `deposit_usdc` balances, read after B. No `as_of`: the ledger refuses one ahead of its database clock, and recon's clock may be.
-3. The batch, its clearing records, the `network_payable` transactions, the advice and the `settlement:<date>` transfer.
+3. The batch, its clearing records, the `network_payable` transactions, the advice and the batch's settlement transfer, read by the batch's `transfer_intent_key` (`settlement:<date>`, or `settlement:<date>:<n>` after an operator's retry); a batch with no key has no transfer to read.
 
 Then it checks (`internal/match`, pure functions):
 
@@ -31,7 +31,7 @@ Then it checks (`internal/match`, pure functions):
 | --- | --- |
 | Every posted clearing record has its ledger transaction, whose `network_payable` leg is the amount less interchange (credit) for a purchase, the amount (debit) for a refund | `unmatched_clearing`, `<file_id>:<seq>` |
 | Once the net is computed, it equals the advice's net | `advice_mismatch`, empty |
-| A settled day with a positive net has one confirmed `settlement:<date>` transfer of `net * 10_000` base units to the advice's address | `batch_transfer_mismatch`, `settlement:<date>` |
+| A settled day with a positive net has one confirmed transfer, under the batch's intent key, of `net * 10_000` base units to the advice's address | `batch_transfer_mismatch`, the batch's intent key (`settlement:<date>` when it has none) |
 | Assets in base units (INV-9): `chain - ledger` equals what is in flight, where `ledger = (treasury_usdc + deposit_usdc) * 10_000 + dust_base` and `chain = treasury_base + deposit_addresses_base` | `asset_break`, empty |
 | An item pending now that the previous run, of any date, also listed as pending | `pending_stale`, the item's ref |
 
