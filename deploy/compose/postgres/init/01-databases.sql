@@ -8,3 +8,4 @@ CREATE DATABASE treasury;
 CREATE DATABASE signer;
 CREATE DATABASE recon;
 CREATE DATABASE network_sim;
+CREATE DATABASE bank_sim;

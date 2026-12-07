@@ -171,6 +171,28 @@ services:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:8091"]
 
+  # The simulated bank (ADR 0089). It keeps its statement in its own database and sends each ACH webhook to accounts-api
+  # until it answers 2xx, so it does not wait for accounts-api. The webhook secret is a local placeholder like the role
+  # passwords: accounts-api must be given the same value as DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET (the ACH task wires that),
+  # and a hosted run sets its own.
+  bank-sim:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: bank-sim, SERVICE_DIR: sims }
+    depends_on: *after-setup
+    environment:
+      <<: *service-env
+      DRIZZLE_BANK_SIM_ADDR: 0.0.0.0:9161
+      DRIZZLE_BANK_SIM_PG_PASSWORD: ${DRIZZLE_BANK_SIM_PG_PASSWORD:-bank_sim_app}
+      DRIZZLE_BANK_SIM_WEBHOOK_URL: ${DRIZZLE_BANK_SIM_WEBHOOK_URL:-http://accounts-api:8090/v1/webhooks/bank}
+      DRIZZLE_BANK_SIM_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
+    ports:
+      - "127.0.0.1:${DRIZZLE_BANK_SIM_PORT:-9161}:9161"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:9161"]
+
   # The gRPC server and the DailyClose worker in one binary. It does not wait for network-sim: fetching the clearing
   # file retries until network-sim answers. Posting resolves cards through policy and posts to the ledger.
   pour:
