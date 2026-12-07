@@ -50,6 +50,8 @@ type Activities struct {
 	// AfterSend, when set, runs in Submit for a settlement once the node has the transaction and before it is recorded
 	// as sent. It is nil except in the chaos test, which exits the process there.
 	AfterSend func(intentKey string)
+	// OnUnverified, when set, runs once for each transfer MarkUnverified moves to unverified, after the commit.
+	OnUnverified func()
 }
 
 // Attempt is one stored signature of a transfer.
@@ -422,7 +424,8 @@ func (a *Activities) Fail(ctx context.Context, intentKey string) error {
 // cancelled: an attempt may still be mined on the transfer's nonce.
 func (a *Activities) MarkUnverified(ctx context.Context, intentKey string) error {
 	now := a.Clock.Now()
-	return pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
+	moved := false
+	err := pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
 		t, err := db.New(tx).Finish(ctx, db.FinishParams{Status: Unverified, Now: now, IntentKey: intentKey})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -430,10 +433,15 @@ func (a *Activities) MarkUnverified(ctx context.Context, intentKey string) error
 		if err != nil {
 			return err
 		}
+		moved = true
 		return publish(ctx, tx, intentKey, "transfer.failed", now, &eventsv1.TransferFailed{
 			IntentKey: intentKey, Reason: Unverified, Kind: t.Kind, BusinessDate: businessDate(intentKey, now),
 		})
 	})
+	if err == nil && moved && a.OnUnverified != nil {
+		a.OnUnverified()
+	}
+	return err
 }
 
 // Refuse records a signer refusal: in one transaction the intent becomes cancelled, the zero-value self-transfer
