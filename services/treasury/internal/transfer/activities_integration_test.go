@@ -314,7 +314,7 @@ func TestTransfer_SignKeyReused_FailsWithoutRefusal(t *testing.T) {
 	}
 }
 
-func TestPlan_StoredIntent_ChainDown_ReturnsRow(t *testing.T) {
+func TestNonces_SeededSender_RepeatPlanNeedsNoChain(t *testing.T) {
 	e := treasurytest.Start(t)
 	to := recipient(t)
 	first := e.Settle(t, key, to, 300)
