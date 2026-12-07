@@ -46,6 +46,7 @@ test('the top bar names the customer and the shelf shows the card, last use and 
     .poll(
       async () => {
         const tap = await page.request.post(`${networkSimURL}/v1/authorizations`, {
+          headers: { 'Idempotency-Key': `ui-tap-${Date.now()}-${Math.random()}` },
           data: { pan: number, expiry, amount_minor: 500, merchant_id: 'SIMCOFFEE000001' },
         });
         return (await tap.json()).response_code;
