@@ -30,7 +30,8 @@ save() {
 # tap AMOUNT [tap flags] taps Ada's card and prints drizzlectl's answer.
 tap() { "$CTL" tap --card "$CARD_NUMBER" --expiry "$CARD_EXPIRY" --amount "$@"; }
 
-# await_code WANT AMOUNT [tap flags] taps with a fresh key each time until the issuer answers WANT. policy hears of a new card
+# await_code WANT AMOUNT [tap flags] taps with a fresh key each time until the issuer answers WANT (one code, or several
+# separated by spaces). policy hears of a new card
 # or rule through Kafka, so the first answers can be 14 or the old rule's; a decline places no hold, and a stored reply would
 # repeat the old answer, so these taps are never keyed.
 await_code() {
@@ -40,7 +41,7 @@ await_code() {
 	while :; do
 		out=$(tap "$@")
 		got=$(printf '%s\n' "$out" | field response_code)
-		[ "$got" = "$want" ] && return 0
+		case " $want " in *" $got "*) return 0 ;; esac
 		tries=$((tries + 1))
 		[ "$tries" -lt 60 ] || die "the issuer answered '$got', not $want, after $tries taps: are the events flowing?"
 		sleep 1
@@ -111,7 +112,7 @@ lifecycle=$(printf '%s\n' "$out" | field lifecycle_id)
 say "approved, lifecycle $lifecycle"
 
 say "three declines: more than she has, a blocked category, over the daily limit"
-await_code 51 400.00
+await_code "51 61" 400.00 # a rerun already has the $50.00 daily limit, which answers 61 before funds are looked at
 "$CTL" card update --card "$CARD_ID" --block-mcc 7995 --daily-limit 50.00 >/dev/null
 await_code 57 9.00 --merchant "$CASINO"
 await_code 61 50.01
