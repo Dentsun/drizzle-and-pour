@@ -305,8 +305,9 @@ func (x *SweepConfirmed) GetBlockNumber() uint64 {
 	return 0
 }
 
-// TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep
-// or cancel. For a sweep it is the sending side and comes with sweep.confirmed, which is what counts the sweep.
+// TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep,
+// cancel or ramp. For a sweep it is the sending side and comes with sweep.confirmed, which is what counts the sweep. A
+// ramp is the mock provider's transfer to treasury and comes with ramp.completed, which is what counts the ramp.
 type TransferConfirmed struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	IntentKey     string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
@@ -419,8 +420,9 @@ func (x *TransferConfirmed) GetBlockNumber() uint64 {
 //   - cancelled_by_operator: an operator's CancelUnverified sent the zero-value cancel on the intent's nonce and it is
 //     final, so the intent ends cancelled; cancel_intent_key names the cancel.
 //
-// cancel_intent_key is empty unless reason is refused or cancelled_by_operator. kind is the transfer's (settlement, sweep or cancel).
-// business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
+// cancel_intent_key is empty unless reason is refused or cancelled_by_operator. kind is the transfer's (settlement, sweep, cancel or ramp).
+// business_date (YYYY-MM-DD) is the settlement's date for a settlement, the order's date for a ramp
+// ("ramp:liq:<date>"), and the UTC date of the failure for the rest;
 // recon files its exception under it.
 type TransferFailed struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`

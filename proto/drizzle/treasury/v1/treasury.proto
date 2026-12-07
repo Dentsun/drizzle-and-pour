@@ -66,6 +66,10 @@ message EnsureLiquidityRequest {
   // "liq:<date>".
   string intent_key = 1;
   int64 net_minor = 2;
+  // How many times an operator has resumed the day after a failed Ramp order. Treasury re-arms a failed order (same
+  // key, amount and provider nonce, no second bank debit) only when rearm is above the order's stored count, so a
+  // repeat or a retry with the same value re-arms nothing more.
+  int32 rearm = 3;
 }
 
 message EnsureLiquidityResponse {

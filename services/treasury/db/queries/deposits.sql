@@ -87,9 +87,13 @@ select (coalesce(sum(dust_base) filter (where status in ('credited', 'swept')), 
 from deposits where block_number <= sqlc.arg(block)::bigint and kind <> 'sweep';
 
 -- name: ListPendingDeposits :many
--- Inflows on chain at or below a block that the ledger has not been told about yet.
+-- Inflows on chain at or below a block that the ledger has not been told about yet. A ramp transfer is never posted by
+-- the scanner: it stays pending until its order is confirmed, which is when the Ramp workflow has posted ramp_in.
 select tx_hash, log_index, amount_base from deposits
 where block_number <= sqlc.arg(block)::bigint and status in ('detected', 'confirmed') and kind <> 'sweep'
+  and not (kind = 'ramp' and exists (
+    select 1 from ramp_orders o where o.provider_tx_hash = deposits.tx_hash and o.status = 'confirmed'
+  ))
 order by block_number, tx_hash, log_index;
 
 -- name: ListPendingTransfers :many

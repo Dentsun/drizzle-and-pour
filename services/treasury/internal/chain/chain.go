@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 
@@ -99,6 +100,29 @@ func (e *EVM) Send(ctx context.Context, raw []byte) error {
 		return redact(err)
 	}
 	return nil
+}
+
+// UnlockedSigner signs with an account the node holds unlocked (Anvil's dev accounts): the local mock ramp provider only.
+type UnlockedSigner interface {
+	SignUnlocked(ctx context.Context, from common.Address, tx *types.DynamicFeeTx) ([]byte, error)
+}
+
+var _ UnlockedSigner = (*EVM)(nil)
+
+// SignUnlocked asks the node to sign tx as from with eth_signTransaction and returns the signed transaction's typed
+// encoding. It never sends: the bytes are stored before they are sent, like every other attempt.
+func (e *EVM) SignUnlocked(ctx context.Context, from common.Address, tx *types.DynamicFeeTx) ([]byte, error) {
+	req := map[string]any{
+		"from": from, "type": hexutil.Uint64(types.DynamicFeeTxType), "chainId": (*hexutil.Big)(tx.ChainID),
+		"nonce": hexutil.Uint64(tx.Nonce), "gas": hexutil.Uint64(tx.Gas), "maxFeePerGas": (*hexutil.Big)(tx.GasFeeCap),
+		"maxPriorityFeePerGas": (*hexutil.Big)(tx.GasTipCap), "to": tx.To, "value": (*hexutil.Big)(new(big.Int)),
+		"input": hexutil.Bytes(tx.Data),
+	}
+	var raw hexutil.Bytes
+	if err := e.c.Client().CallContext(ctx, &raw, "eth_signTransaction", req); err != nil {
+		return nil, redact(err)
+	}
+	return raw, nil
 }
 
 // isSubmitted reports a send error that means the node has these bytes already, or has mined this nonce: geth says

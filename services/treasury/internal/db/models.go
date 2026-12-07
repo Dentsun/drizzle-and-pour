@@ -58,6 +58,19 @@ type Outbox struct {
 	CreatedAt     time.Time
 }
 
+type RampOrder struct {
+	IntentKey      string
+	BusinessDate   time.Time
+	AmountMinor    int64
+	Status         string
+	Attempts       int32
+	Rearms         int32
+	ProviderNonce  *int64
+	ProviderTxHash *string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
 type Transfer struct {
 	IntentKey     string
 	Kind          string

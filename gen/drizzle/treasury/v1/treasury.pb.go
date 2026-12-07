@@ -129,8 +129,12 @@ func (x *GetDepositAddressResponse) GetLedgerAccountCode() string {
 type EnsureLiquidityRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// "liq:<date>".
-	IntentKey     string `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
-	NetMinor      int64  `protobuf:"varint,2,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
+	IntentKey string `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
+	NetMinor  int64  `protobuf:"varint,2,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
+	// How many times an operator has resumed the day after a failed Ramp order. Treasury re-arms a failed order (same
+	// key, amount and provider nonce, no second bank debit) only when rearm is above the order's stored count, so a
+	// repeat or a retry with the same value re-arms nothing more.
+	Rearm         int32 `protobuf:"varint,3,opt,name=rearm,proto3" json:"rearm,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -175,6 +179,13 @@ func (x *EnsureLiquidityRequest) GetIntentKey() string {
 func (x *EnsureLiquidityRequest) GetNetMinor() int64 {
 	if x != nil {
 		return x.NetMinor
+	}
+	return 0
+}
+
+func (x *EnsureLiquidityRequest) GetRearm() int32 {
+	if x != nil {
+		return x.Rearm
 	}
 	return 0
 }
@@ -889,11 +900,12 @@ const file_drizzle_treasury_v1_treasury_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x01 \x01(\tR\taccountId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12.\n" +
-	"\x13ledger_account_code\x18\x03 \x01(\tR\x11ledgerAccountCode\"T\n" +
+	"\x13ledger_account_code\x18\x03 \x01(\tR\x11ledgerAccountCode\"j\n" +
 	"\x16EnsureLiquidityRequest\x12\x1d\n" +
 	"\n" +
 	"intent_key\x18\x01 \x01(\tR\tintentKey\x12\x1b\n" +
-	"\tnet_minor\x18\x02 \x01(\x03R\bnetMinor\"\xc4\x01\n" +
+	"\tnet_minor\x18\x02 \x01(\x03R\bnetMinor\x12\x14\n" +
+	"\x05rearm\x18\x03 \x01(\x05R\x05rearm\"\xc4\x01\n" +
 	"\x17EnsureLiquidityResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12#\n" +
 	"\rbalance_minor\x18\x02 \x01(\x03R\fbalanceMinor\x12'\n" +

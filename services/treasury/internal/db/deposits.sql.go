@@ -277,6 +277,9 @@ func (q *Queries) ListDetected(ctx context.Context) ([]Deposit, error) {
 const listPendingDeposits = `-- name: ListPendingDeposits :many
 select tx_hash, log_index, amount_base from deposits
 where block_number <= $1::bigint and status in ('detected', 'confirmed') and kind <> 'sweep'
+  and not (kind = 'ramp' and exists (
+    select 1 from ramp_orders o where o.provider_tx_hash = deposits.tx_hash and o.status = 'confirmed'
+  ))
 order by block_number, tx_hash, log_index
 `
 
@@ -286,7 +289,8 @@ type ListPendingDepositsRow struct {
 	AmountBase int64
 }
 
-// Inflows on chain at or below a block that the ledger has not been told about yet.
+// Inflows on chain at or below a block that the ledger has not been told about yet. A ramp transfer is never posted by
+// the scanner: it stays pending until its order is confirmed, which is when the Ramp workflow has posted ramp_in.
 func (q *Queries) ListPendingDeposits(ctx context.Context, block int64) ([]ListPendingDepositsRow, error) {
 	rows, err := q.db.Query(ctx, listPendingDeposits, block)
 	if err != nil {
