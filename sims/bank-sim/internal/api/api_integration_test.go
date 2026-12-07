@@ -559,7 +559,8 @@ func TestBankSim_Faults_PutReplacesTheWholeSetAndValidates(t *testing.T) {
 	e := newEnv(t)
 	e.do(http.MethodPut, "/v1/faults", "", `{"duplicate_webhook":true,"debit_failures":3,"slow_ms":10}`)
 	status, body := e.do(http.MethodPut, "/v1/faults", "", `{"debit_failures":1}`)
-	if status != http.StatusOK || body != `{"slow_ms":0,"duplicate_webhook":false,"debit_failures":1}`+"\n" && body != `{"slow_ms":0,"duplicate_webhook":false,"debit_failures":1}` {
+	var set map[string]any
+	if err := json.Unmarshal([]byte(body), &set); err != nil || status != http.StatusOK || fmt.Sprint(set) != "map[debit_failures:1 duplicate_webhook:false slow_ms:0]" {
 		t.Fatalf("a field left out must go off: %d %s", status, body)
 	}
 	for _, bad := range []string{`{"slow_ms":60001}`, `{"slow_ms":-1}`, `{"debit_failures":-1}`, `{"other":1}`, `nope`} {
@@ -577,10 +578,73 @@ func TestBankSim_Faults_SlowMsDelaysOtherRoutes(t *testing.T) {
 	if took := time.Since(start); took < 150*time.Millisecond {
 		t.Fatalf("a statement took %v with slow_ms 150", took)
 	}
+	// The fault route itself is never slowed, so it can switch the fault off; the margin is wide so a loaded machine does not flake.
+	e.do(http.MethodPut, "/v1/faults", "", `{"slow_ms":3000}`)
 	start = time.Now()
-	e.do(http.MethodPut, "/v1/faults", "", `{}`) // the fault route itself is never slowed, so it can switch the fault off
-	if took := time.Since(start); took > 100*time.Millisecond {
-		t.Fatalf("PUT /v1/faults took %v", took)
+	e.do(http.MethodPut, "/v1/faults", "", `{}`)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("PUT /v1/faults took %v with slow_ms 3000", took)
+	}
+}
+
+// putFaults is one call of PUT /v1/faults for the idempotency helpers; the reply body is the result.
+func (e *env) putFaults() (string, error) {
+	status, body := e.do(http.MethodPut, "/v1/faults", "", `{"duplicate_webhook":true,"debit_failures":2}`)
+	if status != http.StatusOK {
+		return "", fmt.Errorf("status %d: %s", status, body)
+	}
+	return body, nil
+}
+
+func (e *env) requireOneFaultsRow(t *testing.T) {
+	t.Helper()
+	var rows, failures int
+	var dup bool
+	err := e.db.Owner.QueryRow(context.Background(), "select count(*), min(debit_failures), bool_and(duplicate_webhook) from faults").Scan(&rows, &failures, &dup)
+	if err != nil || rows != 1 || failures != 2 || !dup {
+		t.Fatalf("faults rows %d, debit_failures %d, duplicate_webhook %v: %v", rows, failures, dup, err)
+	}
+}
+
+func TestBankSim_Faults_Put_Duplicate(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Duplicate(t, e.putFaults)
+	e.requireOneFaultsRow(t)
+}
+
+func TestBankSim_Faults_Put_Concurrent(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Concurrent(t, 12, e.putFaults)
+	e.requireOneFaultsRow(t)
+}
+
+func TestBankSim_Return_WebhookCarriesTheReturnAndSignsIt(t *testing.T) {
+	e := newEnv(t)
+	id := e.transfer(t, "t1", 10000)
+	if _, err := e.postReturn(id, "ret_1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.deliver(t); n != 2 {
+		t.Fatalf("delivered %d webhooks, want the deposit and the return", n)
+	}
+	got := e.accounts.requests()
+	if len(got) != 2 {
+		t.Fatalf("accounts-api saw %d requests", len(got))
+	}
+	var sent struct {
+		Type        string `json:"type"`
+		ReturnID    string `json:"return_id"`
+		ReturnOf    string `json:"return_of"`
+		AmountMinor int64  `json:"amount_minor"`
+	}
+	if err := json.Unmarshal(got[1].body, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Type != "return" || sent.ReturnID != "ret_1" || sent.ReturnOf != id || sent.AmountMinor != 10000 {
+		t.Fatalf("return webhook body: %s", got[1].body)
+	}
+	if got[1].signature != webhook.Sign(signingKey, got[1].body) {
+		t.Fatalf("return webhook signature %q does not match its body", got[1].signature)
 	}
 }
 
