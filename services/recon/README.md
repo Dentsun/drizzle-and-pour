@@ -4,16 +4,17 @@ Core service, Pour path. Milestone M5.
 
 ## Job
 
-The daily three-way match (ledger, chain, the network's advice) and the exception queue (ADR 0075). The bank leg and INV-8 come with `bank-sim` in M6.
+The daily match of the ledger against the chain, the network's advice and the bank (ADRs 0075, 0092), the backing check INV-8 at each run and every minute, and the exception queue.
 
 ## Interfaces
 
 - **Serves:** gRPC `drizzle.recon.v1.ReconService` on `DRIZZLE_RECON_ADDR` (default `127.0.0.1:9151`): `Run`, `ListExceptions`, `ResolveException`. Ops only, never public.
 - **Calls**, read only, never writing to them:
   - `treasury.GetOnChainBalances` and `GetTransfer`: recon's only view of the chain; it has no RPC URL.
-  - `ledger.GetBalance` and `ListTransactions`.
+  - `ledger.TrialBalance` and `ListTransactions`.
   - `pour.GetBatch` and `ListClearingRecords`.
   - network-sim's `GET /v1/settlement-advice/{date}`, the network's own statement of the net and where to pay it.
+  - bank-sim's `GET /v1/statements/{date}`, when `DRIZZLE_RECON_BANK_SIM_TARGET` is set.
 - **Consumes** `drizzle.clearing.v1`, `drizzle.settlement.v1` and `drizzle.transfer.v1` (group `recon`) through the inbox: `clearing.exception`, `settlement.exception` and `transfer.failed` each open an exception; every other event is skipped.
 - **Publishes** `recon.completed` (once per new run) and `recon.exception.opened` (once per exception) on `drizzle.recon.v1`, keyed by the business date, through the outbox and the `outbox-recon` Debezium connector. The shapes are frozen in `proto/drizzle/recon/v1` and `proto/drizzle/events/v1/recon.proto`.
 
@@ -22,8 +23,9 @@ The daily three-way match (ledger, chain, the network's advice) and the exceptio
 `Run{business_date, idempotency_key}` (the key is `recon:<date>`) reads, in this order:
 
 1. The chain at block B, the newest with 10 confirmations (`GetOnChainBalances(0)`): treasury's and the deposit addresses' USDC, the dust and the items in flight.
-2. The ledger's stored `treasury_usdc` and `deposit_usdc` balances, read after B. No `as_of`: the ledger refuses one ahead of its database clock, and recon's clock may be.
-3. The batch, its clearing records, the `network_payable` transactions, the advice and the batch's settlement transfer, read by the batch's `transfer_intent_key` (`settlement:<date>`, or `settlement:<date>:<n>` after an operator's retry); a batch with no key has no transfer to read.
+2. The ledger's stored balances in one trial balance, read after B, so INV-8 sees customer and asset balances at one instant. No `as_of`: the ledger refuses one ahead of its database clock, and recon's clock may be.
+3. The bank's statement for today (recon's clock, UTC), then the ledger's `bank_cash` transactions. The closing balance is cumulative, like `bank_cash`, so it is read for the run's own day, not the business date. The bank records an entry before the ledger posts it, so reading the ledger first leaves anything between the two in flight on the bank's side.
+4. The batch, its clearing records, the `network_payable` transactions, the advice and the batch's settlement transfer, read by the batch's `transfer_intent_key` (`settlement:<date>`, or `settlement:<date>:<n>` after an operator's retry); a batch with no key has no transfer to read.
 
 Then it checks (`internal/match`, pure functions):
 
@@ -33,15 +35,25 @@ Then it checks (`internal/match`, pure functions):
 | Once the net is computed, it equals the advice's net | `advice_mismatch`, empty |
 | A settled day with a positive net has one confirmed transfer, under the batch's intent key, of `net * 10_000` base units to the advice's address | `batch_transfer_mismatch`, the batch's intent key (`settlement:<date>` when it has none) |
 | Assets in base units (INV-9): `chain - ledger` equals what is in flight, where `ledger = (treasury_usdc + deposit_usdc) * 10_000 + dust_base` and `chain = treasury_base + deposit_addresses_base` | `asset_break`, empty |
+| Bank in cents: the closing balance less the ledger's `bank_cash` equals the statement's entries the ledger has not posted yet | `bank_mismatch`, empty |
+| INV-8 in base units: `customer * 10_000 <= (treasury_usdc + deposit_usdc + bank_cash + ramp_in_transit) * 10_000 + dust_base` | `backing_shortfall`, empty |
 | An item pending now that the previous run, of any date, also listed as pending | `pending_stale`, the item's ref |
 
 Treasury lists an item as pending only when its on-chain effect is at or before B and the ledger has not posted it yet. By kind: a `deposit` (seen, not credited) is on chain only and counts plus; a `settlement` (sent, not posted) has left the chain only and counts minus; a `sweep` moves money between the two addresses summed, so it counts nothing. A net of zero is settled with no transfer; a `receivable` or `settling` day has no transfer to check yet. The comparison is exact: one base unit either way is a break.
+
+The bank leg finds a statement entry's posting by its ledger key: `ach:<id>` for a transfer and `achr:<id>` for a return (accounts-api's webhook), `<ref>:out` for a debit (the Ramp workflow's `ramp_out`, keyed by the debit's `Idempotency-Key`). An entry not posted yet is a pending item of kind `bank_transfer`, `bank_return` or `bank_debit`, ref the entry ID, in base units. Its `bank_cash` side is summed from the same transactions that say what is posted, so a posting landing mid-run counts on both sides or on neither.
+
+INV-8 sums the credit balances of every `customer:` account, sub-accounts included. An overdrawn account (after an ACH return) owes Drizzle, so it adds nothing and never offsets what is owed to the others. Dust and dollars in transit to treasury count as backing. A shortfall of one base unit fails.
+
+## The INV-8 job
+
+`internal/invariant` checks INV-8 every minute from `ledger.TrialBalance` and treasury's `dust_base`, and exports the OTel gauge `drizzle_invariant_ok{invariant="INV-8"}`: 1 when it holds, 0 when it is broken, absent until the first check. A failed read leaves the gauge as it was. The job logs a shortfall and opens nothing; a run opens `backing_shortfall`.
 
 ## Data
 
 - `recon_runs`: one row per run, unique on the idempotency key and on (date, run_no), with the block it used and how many exceptions it opened.
 - `pending_items`: the in-flight items each run listed.
-- `exceptions`: unique on (business_date, type, ref), `open` or `resolved` with the operator's note and the resolving key. Types from recon's checks are in the table above; from events: the `clearing.exception` types (ref `<file_id>:<seq>` for a record, the file ID for `bad_file`), `advice_mismatch`, `liquidity_shortfall`, `network_unconfirmed` (ref empty) and `transfer_failed` (ref the intent key).
+- `exceptions`: unique on (business_date, type, ref), `open` or `resolved` with the operator's note and the resolving key. The detail carries the amounts, for `bank_mismatch` and `backing_shortfall` both sides. Types from recon's checks are in the table above; from events: the `clearing.exception` types (ref `<file_id>:<seq>` for a record, the file ID for `bad_file`), `advice_mismatch`, `liquidity_shortfall`, `network_unconfirmed` (ref empty) and `transfer_failed` (ref the intent key).
 - `inbox`, `outbox`.
 
 ## Failure modes
@@ -62,11 +74,12 @@ Treasury lists an item as pending only when its on-chain effect is at or before 
 | `DRIZZLE_POUR_TARGET` | `localhost:9121` | Pour gRPC |
 | `DRIZZLE_TREASURY_TARGET` | `localhost:9131` | Treasury gRPC |
 | `DRIZZLE_NETWORK_SIM_URL` | `http://127.0.0.1:8091` | The settlement advice |
+| `DRIZZLE_RECON_BANK_SIM_TARGET` | empty | bank-sim's URL for the bank leg; empty runs without it (INV-8 still runs) |
 
 ## Not yet
 
-- The bank leg and INV-8 (M6).
-- Shortcuts: chain amounts use a local `10_000` base units per cent until `platform/usdc` is on this branch; the `network_payable` match pages the account's whole history on each run.
+- The Compose services stack does not set `DRIZZLE_RECON_BANK_SIM_TARGET` yet, and the end-to-end harness's host processes run no bank-sim, so both run without the bank leg. Operator funding (`drizzlectl fund`, ADR 0056) debits `bank_cash` with no bank entry, so a funded stack opens `bank_mismatch` once the leg is on.
+- Shortcuts: chain amounts use a local `10_000` base units per cent; the `network_payable` and `bank_cash` matches page the accounts' whole history on each run; only today's statement entries can be in flight, so one unposted since yesterday is a `bank_mismatch`.
 
 ## In the stack
 
@@ -76,12 +89,12 @@ Treasury lists an item as pending only when its on-chain effect is at or before 
 
 ## Tests
 
-- `go test ./services/recon/...`: the checks (`internal/match`) and config. No Docker.
-- `go test -tags integration -count=1 ./services/recon/...`: `ReconService` and the consumer on testcontainers Postgres with fake ledger, pour and treasury clients and a fake network-sim (`internal/recontest`).
+- `go test ./services/recon/...`: the checks (`internal/match`), the INV-8 gauge (`internal/invariant`) and config. No Docker.
+- `go test -tags integration -count=1 ./services/recon/...`: `ReconService` and the consumer on testcontainers Postgres with fake ledger, pour and treasury clients, a fake network-sim and a fake bank-sim (`internal/recontest`).
 
 ## Layout
 
 - `cmd/recon/`: the binary's entry point: the gRPC server and the Kafka consumer.
-- `internal/match/`: the checks. `internal/queue/`: opening an exception and its event. `internal/service/`: the gRPC server. `internal/consumer/`: the events.
-- `internal/config/`, `internal/db/` (sqlc), `internal/recontest/` (test harness, integration tests only).
+- `internal/match/`: the checks. `internal/queue/`: opening an exception and its event. `internal/service/`: the gRPC server. `internal/consumer/`: the events. `internal/invariant/`: the INV-8 job.
+- `internal/config/`, `internal/db/` (sqlc), `internal/recontest/` (test harness: its Postgres for integration tests only, its fakes for any test).
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.

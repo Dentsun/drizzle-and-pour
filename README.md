@@ -61,6 +61,7 @@ flowchart TB
   pr -->|"liquidity, settlement transfer"| tre
   pr -->|"run recon"| rec
   rec -->|"on-chain balances"| tre
+  rec -->|statement| bank
   tre -->|"sign, mTLS"| sig
   tre -->|USDC| chain
   tre -->|"deposits, sweeps"| led
@@ -78,9 +79,9 @@ flowchart TB
 Not drawn, to keep the picture readable:
 
 - **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard will use them for live updates (from M7; v0 polls `accounts-api`, ADR 0058).
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `accounts-api` only for now (v0, ADR 0058); its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` only for now (v0, ADR 0058); its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
 - **Internal links:** treasury to signer is the one mutual-TLS link (ADR 0083): the signer, which holds the keys, answers only a client with treasury's certificate. Every other internal link is plaintext inside the private network.
-- **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
+- **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts and `pour` runs `recon`.
 
 ### Drizzle: one tap
 
@@ -133,7 +134,7 @@ sequenceDiagram
   O->>PR: GetBatch until settled, receivable or blocked
   CH-->>N: payment seen at 10 confirmations
   PR->>N: GET /v1/settlements/date until settled (bounded wait)
-  PR->>R: Run (recon:date): records, transfer, advice, assets
+  PR->>R: Run (recon:date): records, transfer, advice, assets, bank, INV-8
   Note over O,R: an unknown card, an advice mismatch, a failed, cancelled or unverified transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks. After transfer_failed or transfer_cancelled, drizzlectl retry-settlement (RetrySettlement) pays the day once more under settlement:date:n. After transfer_unverified, drizzlectl resolve-unverified (ResolveUnverified) has treasury confirm the transfer or spend its nonce
 ```
 
