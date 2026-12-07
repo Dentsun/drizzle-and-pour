@@ -17,14 +17,14 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends softhsm2 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --no-create-home signer \
- && mkdir -p /var/lib/softhsm/tokens && chown signer /var/lib/softhsm/tokens \
- && printf 'directories.tokendir = /var/lib/softhsm/tokens/\nobjectstore.backend = file\nlog.level = ERROR\n' > /etc/signer-softhsm2.conf
+ && mkdir -p /var/lib/signer-tokens && chown signer /var/lib/signer-tokens \
+ && printf 'directories.tokendir = /var/lib/signer-tokens/\nobjectstore.backend = file\nlog.level = ERROR\n' > /etc/signer-softhsm2.conf
 COPY --from=build /out/signer /signer
 COPY --from=build /out/probe /probe
 COPY deploy/docker/signer-entrypoint.sh /entrypoint.sh
 USER signer
 # The token holds the keys: keep it on a volume, or a new container loses every key its database still lists.
-VOLUME /var/lib/softhsm/tokens
+VOLUME /var/lib/signer-tokens
 # Its own SoftHSM2 config, so the token directory is the one this user owns, whatever the package's defaults are.
 ENV SOFTHSM2_CONF=/etc/signer-softhsm2.conf \
     DRIZZLE_SIGNER_ADDR=0.0.0.0:9141 \

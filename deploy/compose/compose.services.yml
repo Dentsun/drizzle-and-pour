@@ -228,7 +228,7 @@ services:
     ports:
       - "127.0.0.1:${DRIZZLE_SIGNER_PORT:-9141}:9141"
     volumes:
-      - signer-tokens:/var/lib/softhsm/tokens
+      - signer-tokens:/var/lib/signer-tokens
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9141"]
