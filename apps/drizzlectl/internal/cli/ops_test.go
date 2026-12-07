@@ -2,6 +2,11 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -142,6 +147,71 @@ func TestTreasury_UnknownSubcommandPrintsUsage(t *testing.T) {
 	e := newEnv(t)
 	if code := e.run("treasury", "nope"); code != 2 {
 		t.Errorf("exit %d, want 2", code)
+	}
+}
+
+// chainRPC is a JSON-RPC node that reports a chain ID and records which methods were called.
+func chainRPC(t *testing.T, chainID string) (url string, methods func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		seen = append(seen, req.Method)
+		mu.Unlock()
+		result := `"0x0"`
+		if req.Method == "eth_chainId" {
+			result = `"` + chainID + `"`
+		}
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, req.ID, result)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+func TestTopUp_RefusesNonLocalChain(t *testing.T) {
+	e := newEnv(t)
+	e.treasury = &treasuryFake{}
+	url, methods := chainRPC(t, "0x14a34") // Base Sepolia, 84532
+	e.vars["DRIZZLE_CHAIN_RPC_URL"] = url
+	if code := e.run("treasury", "topup", "--amount", "500.00"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(e.err.String(), "send from a capital-source wallet") {
+		t.Errorf("stderr %q, want the capital-source hint", e.err.String())
+	}
+	for _, m := range methods() {
+		if m != "eth_chainId" {
+			t.Errorf("a refused top-up called %s", m)
+		}
+	}
+}
+
+func TestTopUp_RefusesBadAmountBeforeAnyCall(t *testing.T) {
+	e := newEnv(t)
+	e.treasury = &treasuryFake{}
+	url, methods := chainRPC(t, "0x7a69")
+	e.vars["DRIZZLE_CHAIN_RPC_URL"] = url
+	for _, amount := range []string{"0", "0.00", "-5", "1.005", "abc", ""} {
+		if code := e.run("treasury", "topup", "--amount", amount); code != 2 {
+			t.Errorf("amount %q: exit %d, want 2", amount, code)
+		}
+	}
+	if code := e.run("treasury", "topup"); code != 2 {
+		t.Errorf("no --amount: exit %d, want 2", code)
+	}
+	if len(methods()) != 0 || e.treasury.balances != 0 {
+		t.Errorf("a refused amount reached the chain (%v) or treasury (%d)", methods(), e.treasury.balances)
 	}
 }
 

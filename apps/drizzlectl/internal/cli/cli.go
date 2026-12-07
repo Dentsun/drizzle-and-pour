@@ -42,12 +42,13 @@ const usage = `usage: drizzlectl <command> [flags]
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
   deposit-address --account ID           the account's USDC deposit address, from treasury
   treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
+  treasury topup --amount 500.00         mint MockUSDC to treasury on the local chain (31337) and give it gas
   resume-day --date YYYY-MM-DD           wake a blocked day close so it re-checks and goes on
   exceptions [--date D] [--open]         list recon's exceptions
   resolve  --id ID --note N              close an exception with a note
 
 environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
-             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `)`
+             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {
@@ -139,7 +140,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	case "deposit-address":
 		return a.depositAddress(ctx, rest)
 	case "treasury":
-		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances})
+		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances, "topup": a.topUp})
 	case "resume-day":
 		return a.resumeDay(ctx, rest)
 	case "exceptions":
