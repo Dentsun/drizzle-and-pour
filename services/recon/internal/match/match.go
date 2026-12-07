@@ -135,7 +135,8 @@ func advice(d Day) (Finding, bool) {
 }
 
 // settlement checks a settled day that paid something: exactly one confirmed transfer of the net, to the advice's
-// address. A net of zero is settled with no transfer, and receivable or settling days have none to check yet.
+// address, under the batch's intent key. A net of zero is settled with no transfer, and receivable or settling days
+// have none to check yet.
 func settlement(d Day) (Finding, bool) {
 	net := d.Batch.GetNetMinor()
 	if d.Batch.GetStatus() != "settled" || net <= 0 {
@@ -155,7 +156,11 @@ func settlement(d Day) (Finding, bool) {
 	default:
 		return Finding{}, false
 	}
-	return Finding{BatchTransferMismatch, "settlement:" + d.Date, detail}, true
+	ref := d.Batch.GetTransferIntentKey()
+	if ref == "" {
+		ref = "settlement:" + d.Date
+	}
+	return Finding{BatchTransferMismatch, ref, detail}, true
 }
 
 // assets holds the ledger's USDC, with the dust that is never credited, against the chain at one block (INV-9). In

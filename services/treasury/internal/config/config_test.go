@@ -12,6 +12,7 @@ var vars = []string{
 	"DRIZZLE_TREASURY_ADDR", "DRIZZLE_TREASURY_PG_USER", "DRIZZLE_TREASURY_PG_PASSWORD", "DRIZZLE_TREASURY_PG_DATABASE",
 	"DRIZZLE_TEMPORAL_TARGET", "DRIZZLE_SIGNER_TARGET", "DRIZZLE_CHAIN_ID", "DRIZZLE_CHAIN_RPC_URL", "DRIZZLE_USDC_ADDRESS",
 	"DRIZZLE_TREASURY_CONFIRMATIONS", "DRIZZLE_TREASURY_STUCK_AFTER", "DRIZZLE_TREASURY_BUFFER_MINOR",
+	"DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "DRIZZLE_TREASURY_MAX_ATTEMPTS",
 	"DRIZZLE_LEDGER_TARGET", "DRIZZLE_TREASURY_CAPITAL_SOURCES", "DRIZZLE_TREASURY_EIP712_NAME", "DRIZZLE_TREASURY_EIP712_VERSION",
 	"DRIZZLE_TREASURY_CRASH_POINT", "DRIZZLE_TREASURY_CRASH_MARKER",
 }
@@ -32,7 +33,7 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.PG.Database != "treasury" || cfg.TemporalTarget != "localhost:7233" || cfg.SignerTarget != "localhost:9141" ||
 		cfg.ChainID != 31337 || cfg.ChainRPCURL != "http://127.0.0.1:8545" ||
 		cfg.USDC.Hex() != "0x5FbDB2315678afecb367f032d93F642f64180aa3" || cfg.Confirmations != 10 ||
-		cfg.StuckAfter != 2*time.Minute || cfg.BufferMinor != 5000 || cfg.LedgerTarget != "localhost:9101" ||
+		cfg.StuckAfter != 2*time.Minute || cfg.ConfirmTimeout != 30*time.Minute || cfg.MaxAttempts != 5 || cfg.BufferMinor != 5000 || cfg.LedgerTarget != "localhost:9101" ||
 		!slices.Equal(cfg.CapitalSources, []common.Address{{}}) || cfg.TokenName != "USDC" || cfg.TokenVersion != "2" {
 		t.Fatalf("defaults: %+v", cfg)
 	}
@@ -48,6 +49,12 @@ func TestLoad_BadValues_Error(t *testing.T) {
 		{"DRIZZLE_TREASURY_STUCK_AFTER", "0s"},
 		{"DRIZZLE_TREASURY_STUCK_AFTER", "-1m"},
 		{"DRIZZLE_TREASURY_STUCK_AFTER", "120"},
+		{"DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "0"},
+		{"DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "-1m"},
+		{"DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "abc"},
+		{"DRIZZLE_TREASURY_MAX_ATTEMPTS", "0"},
+		{"DRIZZLE_TREASURY_MAX_ATTEMPTS", "-1"},
+		{"DRIZZLE_TREASURY_MAX_ATTEMPTS", "abc"},
 		{"DRIZZLE_TREASURY_BUFFER_MINOR", "-1"},
 		{"DRIZZLE_TREASURY_BUFFER_MINOR", "1.5"},
 		{"DRIZZLE_TREASURY_CAPITAL_SOURCES", "0x123"},

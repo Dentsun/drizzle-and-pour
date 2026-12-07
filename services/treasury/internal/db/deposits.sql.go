@@ -384,13 +384,14 @@ const listToSweep = `-- name: ListToSweep :many
 select d.tx_hash, d.log_index, d.address, d.sender, d.kind, d.amount_base, d.credited_minor, d.dust_base, d.block_number, d.block_hash, d.block_time, d.status, d.created_at, d.updated_at from deposits d where d.status = 'credited' and d.kind = 'deposit'
   and not exists (
     select 1 from transfers t
-    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled')
+    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled', 'unverified')
   )
 order by d.block_number, d.tx_hash, d.log_index
 `
 
-// A sweep whose transfer failed or was cancelled ended for good and waits for the operator: starting it again after
-// Temporal forgot the closed run would send that intent a second time.
+// A sweep whose transfer failed, was cancelled or ended unverified ended for good and waits for the operator: starting
+// it again after Temporal forgot the closed run would send that intent a second time (an unverified one may still mine
+// on its nonce).
 func (q *Queries) ListToSweep(ctx context.Context) ([]Deposit, error) {
 	rows, err := q.db.Query(ctx, listToSweep)
 	if err != nil {

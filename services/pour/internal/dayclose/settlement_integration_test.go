@@ -15,6 +15,7 @@ import (
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/pourtest"
@@ -299,6 +300,64 @@ func TestWaitTransfer_RetriesUntilItEnds_FailedBlocksOnce(t *testing.T) {
 	}
 	if n := e.treasury.Effects("settlement:" + day); n != 1 {
 		t.Fatalf("%d transfers stored, want 1 (INV-7)", n)
+	}
+}
+
+func TestWaitTransfer_Unverified_BlocksOnceAsTransferUnverified(t *testing.T) {
+	e := newEnv(t)
+	e.computed(t)
+	e.mustCall(t, "SendSettlement", send(), nil)
+	e.treasury.Unverify("settlement:" + day)
+	var res dayclose.TransferResult
+	e.mustCall(t, "WaitTransfer", dayclose.TransferInput{Key: "settlement:" + day, BusinessDate: day}, &res)
+	if res != (dayclose.TransferResult{Unverified: true}) {
+		t.Fatalf("result %+v, want unverified", res)
+	}
+	e.mustCall(t, "BlockTransferUnverified", day, nil)
+	e.mustCall(t, "BlockTransferUnverified", day, nil)
+	if b := e.row(t); b.status != "blocked" || b.reason != "transfer_unverified" || b.intent != "settlement:"+day {
+		t.Fatalf("batch %+v, want blocked by transfer_unverified, the intent kept", b)
+	}
+	if n := e.events(t, "settlement.blocked"); n != 1 {
+		t.Fatalf("%d settlement.blocked events, want 1", n)
+	}
+}
+
+func TestWaitTransfer_Cancelled_BlocksOnceAsTransferCancelled(t *testing.T) {
+	e := newEnv(t)
+	e.computed(t)
+	e.mustCall(t, "SendSettlement", send(), nil)
+	e.treasury.Cancel("settlement:" + day)
+	var res dayclose.TransferResult
+	e.mustCall(t, "WaitTransfer", dayclose.TransferInput{Key: "settlement:" + day, BusinessDate: day}, &res)
+	if res != (dayclose.TransferResult{Cancelled: true}) {
+		t.Fatalf("result %+v, want cancelled", res)
+	}
+	e.mustCall(t, "BlockTransferCancelled", day, nil)
+	e.mustCall(t, "BlockTransferCancelled", day, nil)
+	if b := e.row(t); b.status != "blocked" || b.reason != "transfer_cancelled" || b.intent != "settlement:"+day {
+		t.Fatalf("batch %+v, want blocked by transfer_cancelled, the intent kept", b)
+	}
+	if n := e.events(t, "settlement.blocked"); n != 1 {
+		t.Fatalf("%d settlement.blocked events, want 1", n)
+	}
+}
+
+func TestWaitTransfer_Cancelling_Retries(t *testing.T) {
+	e := newEnv(t)
+	e.computed(t)
+	e.mustCall(t, "SendSettlement", send(), nil)
+	key := "settlement:" + day
+	e.treasury.Unverify(key)
+	if _, err := e.treasury.CancelUnverified(context.Background(), &treasuryv1.CancelUnverifiedRequest{IntentKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	before := e.row(t)
+	if err := e.call("WaitTransfer", dayclose.TransferInput{Key: key, BusinessDate: day}, nil); err == nil {
+		t.Fatal("WaitTransfer on a cancelling transfer succeeded, want a retryable error until it ends")
+	}
+	if b := e.row(t); b != before {
+		t.Fatalf("batch %+v after the wait, want it untouched: %+v", b, before)
 	}
 }
 

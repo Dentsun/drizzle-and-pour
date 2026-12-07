@@ -211,7 +211,8 @@ func (x *DepositConfirmed) GetBlockNumber() uint64 {
 }
 
 // SweepConfirmed (sweep.confirmed): a deposit's funds reached treasury. intent_key is "sweep:<tx_hash>:<log_index>"
-// of the deposit; tx_hash is the sweep's own transaction.
+// of the deposit; tx_hash is the sweep's own transaction. A sweep also publishes transfer.confirmed{kind sweep}, by
+// design: that is the sending side. Sweeps are counted from this event only.
 type SweepConfirmed struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	AccountId       string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
@@ -305,7 +306,7 @@ func (x *SweepConfirmed) GetBlockNumber() uint64 {
 }
 
 // TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep
-// or cancel.
+// or cancel. For a sweep it is the sending side and comes with sweep.confirmed, which is what counts the sweep.
 type TransferConfirmed struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	IntentKey     string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
@@ -406,9 +407,19 @@ func (x *TransferConfirmed) GetBlockNumber() uint64 {
 	return 0
 }
 
-// TransferFailed (transfer.failed): a transfer will not happen. reason is reverted (mined and reverted) or refused (the
-// signer refused it). cancel_intent_key names the zero-value self-transfer that used its nonce ("cancel:<intent_key>");
-// empty when nothing was signed and no nonce is left to cancel. kind is the transfer's (settlement, sweep or cancel).
+// TransferFailed (transfer.failed): a transfer ended without a confirmation. reason is one of:
+//   - reverted: mined and reverted. The intent ends failed; its nonce is used, so nothing is cancelled.
+//   - refused: the signer refused attempt 1. The intent ends cancelled, and cancel_intent_key names the zero-value
+//     self-transfer that uses its nonce ("cancel:<intent_key>").
+//   - unverified: treasury cannot check the result. A mined token Transfer log does not match the intended recipient
+//     and amount, or another transaction used the nonce, or nothing confirmed within the confirm timeout, or the last
+//     allowed attempt is stuck, or the signer refused a later attempt. The intent ends unverified and nothing is
+//     cancelled, because an attempt may still be mined. A refused cancel ends its "cancel:" row unverified, with kind
+//     cancel, while the original intent stays cancelled. CancelUnverified is the operator's way out.
+//   - cancelled_by_operator: an operator's CancelUnverified sent the zero-value cancel on the intent's nonce and it is
+//     final, so the intent ends cancelled; cancel_intent_key names the cancel.
+//
+// cancel_intent_key is empty unless reason is refused or cancelled_by_operator. kind is the transfer's (settlement, sweep or cancel).
 // business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
 // recon files its exception under it.
 type TransferFailed struct {

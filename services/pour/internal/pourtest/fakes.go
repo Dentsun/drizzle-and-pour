@@ -282,24 +282,26 @@ func (f *FakeLedger) Keys() []string {
 	return keys
 }
 
-// FakeTreasury is a treasury client for the day close: a balance check, one stored transfer per intent key and a
-// scripted GetTransfer. Any method it does not implement panics.
+// FakeTreasury is a treasury client for the day close: a balance check, one stored transfer per intent key, a
+// scripted GetTransfer and an operator's cancel. Any method it does not implement panics.
 type FakeTreasury struct {
 	treasuryv1.TreasuryServiceClient
 
-	mu          sync.Mutex
-	balance     int64
-	buffer      int64
-	autoConfirm bool
-	transfers   map[string]*treasuryv1.Transfer
-	effects     map[string]int
-	loseOnce    map[string]bool
-	calls       []*treasuryv1.SendSettlementRequest
+	mu           sync.Mutex
+	balance      int64
+	buffer       int64
+	autoConfirm  bool
+	autoUnverify bool
+	transfers    map[string]*treasuryv1.Transfer
+	effects      map[string]int
+	loseOnce     map[string]bool
+	startAs      map[string]string
+	calls        []*treasuryv1.SendSettlementRequest
 }
 
 // NewFakeTreasury returns a FakeTreasury holding nothing, with no buffer.
 func NewFakeTreasury() *FakeTreasury {
-	return &FakeTreasury{transfers: map[string]*treasuryv1.Transfer{}, effects: map[string]int{}, loseOnce: map[string]bool{}}
+	return &FakeTreasury{transfers: map[string]*treasuryv1.Transfer{}, effects: map[string]int{}, loseOnce: map[string]bool{}, startAs: map[string]string{}}
 }
 
 // SetBalance sets treasury's USDC in cents.
@@ -321,6 +323,20 @@ func (f *FakeTreasury) AutoConfirm() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.autoConfirm = true
+}
+
+// AutoUnverify makes every new transfer unverified at once; it wins over AutoConfirm.
+func (f *FakeTreasury) AutoUnverify() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoUnverify = true
+}
+
+// StartAs makes the transfer stored under key start with status; it wins over AutoConfirm and AutoUnverify.
+func (f *FakeTreasury) StartAs(key, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startAs[key] = status
 }
 
 // LoseReplyOnce makes the first SendSettlement under key store its transfer, then fail with Unavailable.
@@ -354,7 +370,12 @@ func (f *FakeTreasury) SendSettlement(_ context.Context, in *treasuryv1.SendSett
 		sum := sha256.Sum256([]byte(in.GetIntentKey()))
 		t = &treasuryv1.Transfer{IntentKey: in.GetIntentKey(), Kind: "settlement", To: in.GetToAddress(), AmountBase: base,
 			TxHash: "0x" + hex.EncodeToString(sum[:]), Status: "submitted"}
-		if f.autoConfirm {
+		switch {
+		case f.startAs[in.GetIntentKey()] != "":
+			t.Status = f.startAs[in.GetIntentKey()]
+		case f.autoUnverify:
+			t.Status = "unverified"
+		case f.autoConfirm:
 			t.Status, t.Confirmations = "confirmed", 10
 		}
 		f.transfers[in.GetIntentKey()] = t
@@ -380,7 +401,33 @@ func (f *FakeTreasury) GetTransfer(_ context.Context, in *treasuryv1.GetTransfer
 	return &treasuryv1.GetTransferResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}, nil
 }
 
-// Confirm, Fail and Cancel set the status GetTransfer answers for key.
+// CancelUnverified moves an unverified transfer to cancelling once and stores its cancel "cancel:<key>", counted as one
+// effect under that key; a cancelling or final transfer is returned as it stands, with the cancel's key once there is
+// one. A transfer still in flight is FailedPrecondition not_unverified. Confirm or Cancel then ends it, as treasury's
+// cancel would.
+func (f *FakeTreasury) CancelUnverified(_ context.Context, in *treasuryv1.CancelUnverifiedRequest, _ ...grpc.CallOption) (*treasuryv1.CancelUnverifiedResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.transfers[in.GetIntentKey()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "transfer not found")
+	}
+	cancelKey := "cancel:" + in.GetIntentKey()
+	switch t.GetStatus() {
+	case "intent", "submitted":
+		return nil, status.Error(codes.FailedPrecondition, "not_unverified: the transfer is still in flight")
+	case "unverified":
+		t.Status = "cancelling"
+		f.effects[cancelKey]++
+	}
+	resp := &treasuryv1.CancelUnverifiedResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}
+	if f.effects[cancelKey] > 0 {
+		resp.CancelIntentKey = cancelKey
+	}
+	return resp, nil
+}
+
+// Confirm, Fail, Cancel and Unverify set the status GetTransfer answers for key.
 func (f *FakeTreasury) Confirm(key string) { f.setStatus(key, "confirmed") }
 
 // Fail makes the key's transfer failed.
@@ -388,6 +435,9 @@ func (f *FakeTreasury) Fail(key string) { f.setStatus(key, "failed") }
 
 // Cancel makes the key's transfer cancelled.
 func (f *FakeTreasury) Cancel(key string) { f.setStatus(key, "cancelled") }
+
+// Unverify makes the key's transfer unverified.
+func (f *FakeTreasury) Unverify(key string) { f.setStatus(key, "unverified") }
 
 func (f *FakeTreasury) setStatus(key, s string) {
 	f.mu.Lock()
@@ -402,7 +452,7 @@ func (f *FakeTreasury) Calls() []*treasuryv1.SendSettlementRequest {
 	return append([]*treasuryv1.SendSettlementRequest(nil), f.calls...)
 }
 
-// Effects is how many transfers were stored under key: at most 1 (INV-7).
+// Effects is how many transfers were stored under key, a cancel's included: at most 1 (INV-7).
 func (f *FakeTreasury) Effects(key string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

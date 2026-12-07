@@ -82,7 +82,7 @@ func Start(t *testing.T) *Env {
 	}
 	e.Acts = &transfer.Activities{
 		Pool: e.Pool, Chain: e.Chain, Signer: s, Clock: e.Clock, ChainID: anviltest.ChainID,
-		Confirmations: 10, StuckAfter: 2 * time.Minute,
+		Confirmations: 10, StuckAfter: 2 * time.Minute, ConfirmTimeout: 30 * time.Minute, MaxAttempts: 5,
 	}
 	return e
 }
@@ -128,6 +128,37 @@ func (e *Env) AwaitConfirm(t *testing.T, key string) transfer.Outcome {
 		t.Fatalf("confirm %s: %v", key, err)
 	}
 	return o
+}
+
+// Unverified plans a settlement of cents to to under key, sends attempt 1, lets it wait past the confirm timeout so
+// Await ends it unverified, and marks it so; it returns the row and the attempt. Attempt 1 stays in the node's pool,
+// unmined: a test mines it, or drops it with Anvil.DropTx.
+func (e *Env) Unverified(t *testing.T, key string, to common.Address, cents int64) (db.Transfer, transfer.Attempt) {
+	t.Helper()
+	row := e.Settle(t, key, to, cents)
+	at := e.SignAndSubmit(t, key, 1)
+	e.Clock.Advance(e.Acts.ConfirmTimeout)
+	o, err := e.Acts.Await(context.Background(), key)
+	if err != nil || o.Verdict != transfer.Unverified {
+		t.Fatalf("await %s = %+v, %v, want unverified", key, o, err)
+	}
+	if err := e.Acts.MarkUnverified(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+	return row, at
+}
+
+// TokenTransfers counts the token Transfer logs from from to to on the whole chain: a reverted transaction has none.
+func (e *Env) TokenTransfers(t *testing.T, from, to common.Address) int {
+	t.Helper()
+	logs, err := e.Anvil.Client.FilterLogs(context.Background(), ethereum.FilterQuery{
+		FromBlock: big.NewInt(0), Addresses: []common.Address{e.Anvil.Token},
+		Topics: [][]common.Hash{{usdc.TransferTopic()}, {common.BytesToHash(from.Bytes())}, {common.BytesToHash(to.Bytes())}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(logs)
 }
 
 // Deposit mints base units of the token to to and mines the block; it returns the mint's hash. It works with mining

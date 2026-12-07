@@ -477,8 +477,9 @@ type Batch struct {
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
 	// running while the run works; blocked when it found a problem an operator must see (see block_reason), until
 	// ResumeDay; computed once the day's net is known; settling while the settlement transfer is sent and awaited;
-	// settled once the transfer is posted and the network confirmed it; receivable when the net is negative (the
-	// network owes Drizzle: recorded, not collected).
+	// settled once the transfer confirmed on chain and was posted (the network's confirmation is tracked separately: a
+	// network_unconfirmed exception records it missing); receivable when the net is negative (the network owes
+	// Drizzle: recorded, not collected).
 	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	// The accepted clearing file; empty until one is validated.
 	FileId      string `protobuf:"bytes,3,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
@@ -487,10 +488,12 @@ type Batch struct {
 	NetMinor int64 `protobuf:"varint,5,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
 	// The net the network's settlement advice states, in minor units; 0 until the advice is checked.
 	AdviceNetMinor int64 `protobuf:"varint,6,opt,name=advice_net_minor,json=adviceNetMinor,proto3" json:"advice_net_minor,omitempty"`
-	// Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed (the
-	// transfer failed or was cancelled). Empty when not blocked.
+	// Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed (the
+	// transfer reverted), transfer_cancelled (the transfer was cancelled: refused, or cancelled by an operator) or
+	// transfer_unverified (treasury cannot check the transfer's result). Empty when not blocked.
 	BlockReason string `protobuf:"bytes,7,opt,name=block_reason,json=blockReason,proto3" json:"block_reason,omitempty"`
-	// The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
+	// The settlement transfer's intent key: "settlement:<date>", or "settlement:<date>:<n>" after a retry; empty until the
+	// transfer is requested.
 	TransferIntentKey string `protobuf:"bytes,8,opt,name=transfer_intent_key,json=transferIntentKey,proto3" json:"transfer_intent_key,omitempty"`
 	// The settlement transfer's transaction hash; empty until it is signed.
 	TxHash string `protobuf:"bytes,9,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
@@ -730,6 +733,236 @@ func (x *ClearingRecord) GetLedgerTransactionId() string {
 	return ""
 }
 
+type RetrySettlementRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	// Why the day is paid again; required.
+	Note string `protobuf:"bytes,2,opt,name=note,proto3" json:"note,omitempty"`
+	// "retry:<date>:<n>".
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RetrySettlementRequest) Reset() {
+	*x = RetrySettlementRequest{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetrySettlementRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetrySettlementRequest) ProtoMessage() {}
+
+func (x *RetrySettlementRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetrySettlementRequest.ProtoReflect.Descriptor instead.
+func (*RetrySettlementRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RetrySettlementRequest) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
+func (x *RetrySettlementRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+func (x *RetrySettlementRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type RetrySettlementResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Batch         *Batch                 `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RetrySettlementResponse) Reset() {
+	*x = RetrySettlementResponse{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RetrySettlementResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RetrySettlementResponse) ProtoMessage() {}
+
+func (x *RetrySettlementResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RetrySettlementResponse.ProtoReflect.Descriptor instead.
+func (*RetrySettlementResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RetrySettlementResponse) GetBatch() *Batch {
+	if x != nil {
+		return x.Batch
+	}
+	return nil
+}
+
+type ResolveUnverifiedRequest struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	// What the operator checked; required.
+	Note string `protobuf:"bytes,2,opt,name=note,proto3" json:"note,omitempty"`
+	// "resolve-unverified:<date>:<hex sha256 of note>".
+	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ResolveUnverifiedRequest) Reset() {
+	*x = ResolveUnverifiedRequest{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveUnverifiedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveUnverifiedRequest) ProtoMessage() {}
+
+func (x *ResolveUnverifiedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveUnverifiedRequest.ProtoReflect.Descriptor instead.
+func (*ResolveUnverifiedRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ResolveUnverifiedRequest) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
+func (x *ResolveUnverifiedRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+func (x *ResolveUnverifiedRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+type ResolveUnverifiedResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Batch *Batch                 `protobuf:"bytes,1,opt,name=batch,proto3" json:"batch,omitempty"`
+	// Treasury's status of the transfer after the call: confirmed, failed, cancelling or cancelled.
+	TransferStatus string `protobuf:"bytes,2,opt,name=transfer_status,json=transferStatus,proto3" json:"transfer_status,omitempty"`
+	// "cancel:<intent_key>" when treasury holds a cancel for the transfer; empty otherwise.
+	CancelIntentKey string `protobuf:"bytes,3,opt,name=cancel_intent_key,json=cancelIntentKey,proto3" json:"cancel_intent_key,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ResolveUnverifiedResponse) Reset() {
+	*x = ResolveUnverifiedResponse{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResolveUnverifiedResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResolveUnverifiedResponse) ProtoMessage() {}
+
+func (x *ResolveUnverifiedResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResolveUnverifiedResponse.ProtoReflect.Descriptor instead.
+func (*ResolveUnverifiedResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ResolveUnverifiedResponse) GetBatch() *Batch {
+	if x != nil {
+		return x.Batch
+	}
+	return nil
+}
+
+func (x *ResolveUnverifiedResponse) GetTransferStatus() string {
+	if x != nil {
+		return x.TransferStatus
+	}
+	return ""
+}
+
+func (x *ResolveUnverifiedResponse) GetCancelIntentKey() string {
+	if x != nil {
+		return x.CancelIntentKey
+	}
+	return ""
+}
+
 var File_drizzle_pour_v1_pour_proto protoreflect.FileDescriptor
 
 const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
@@ -782,13 +1015,29 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\n" +
 	"match_kind\x18\n" +
 	" \x01(\tR\tmatchKind\x122\n" +
-	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId2\xcf\x03\n" +
+	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId\"z\n" +
+	"\x16RetrySettlementRequest\x12#\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x12\n" +
+	"\x04note\x18\x02 \x01(\tR\x04note\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"G\n" +
+	"\x17RetrySettlementResponse\x12,\n" +
+	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"|\n" +
+	"\x18ResolveUnverifiedRequest\x12#\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x12\n" +
+	"\x04note\x18\x02 \x01(\tR\x04note\x12'\n" +
+	"\x0fidempotency_key\x18\x03 \x01(\tR\x0eidempotencyKey\"\x9e\x01\n" +
+	"\x19ResolveUnverifiedResponse\x12,\n" +
+	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\x12'\n" +
+	"\x0ftransfer_status\x18\x02 \x01(\tR\x0etransferStatus\x12*\n" +
+	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey2\xa1\x05\n" +
 	"\vPourService\x12O\n" +
 	"\bCloseDay\x12 .drizzle.pour.v1.CloseDayRequest\x1a!.drizzle.pour.v1.CloseDayResponse\x12O\n" +
 	"\bGetBatch\x12 .drizzle.pour.v1.GetBatchRequest\x1a!.drizzle.pour.v1.GetBatchResponse\x12R\n" +
 	"\tResumeDay\x12!.drizzle.pour.v1.ResumeDayRequest\x1a\".drizzle.pour.v1.ResumeDayResponse\x12p\n" +
 	"\x13ListClearingRecords\x12+.drizzle.pour.v1.ListClearingRecordsRequest\x1a,.drizzle.pour.v1.ListClearingRecordsResponse\x12X\n" +
-	"\vListBatches\x12#.drizzle.pour.v1.ListBatchesRequest\x1a$.drizzle.pour.v1.ListBatchesResponseB@Z>github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pourv1b\x06proto3"
+	"\vListBatches\x12#.drizzle.pour.v1.ListBatchesRequest\x1a$.drizzle.pour.v1.ListBatchesResponse\x12d\n" +
+	"\x0fRetrySettlement\x12'.drizzle.pour.v1.RetrySettlementRequest\x1a(.drizzle.pour.v1.RetrySettlementResponse\x12j\n" +
+	"\x11ResolveUnverified\x12).drizzle.pour.v1.ResolveUnverifiedRequest\x1a*.drizzle.pour.v1.ResolveUnverifiedResponseB@Z>github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pourv1b\x06proto3"
 
 var (
 	file_drizzle_pour_v1_pour_proto_rawDescOnce sync.Once
@@ -802,7 +1051,7 @@ func file_drizzle_pour_v1_pour_proto_rawDescGZIP() []byte {
 	return file_drizzle_pour_v1_pour_proto_rawDescData
 }
 
-var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_drizzle_pour_v1_pour_proto_goTypes = []any{
 	(*CloseDayRequest)(nil),             // 0: drizzle.pour.v1.CloseDayRequest
 	(*CloseDayResponse)(nil),            // 1: drizzle.pour.v1.CloseDayResponse
@@ -816,7 +1065,11 @@ var file_drizzle_pour_v1_pour_proto_goTypes = []any{
 	(*ListBatchesResponse)(nil),         // 9: drizzle.pour.v1.ListBatchesResponse
 	(*Batch)(nil),                       // 10: drizzle.pour.v1.Batch
 	(*ClearingRecord)(nil),              // 11: drizzle.pour.v1.ClearingRecord
-	(*timestamppb.Timestamp)(nil),       // 12: google.protobuf.Timestamp
+	(*RetrySettlementRequest)(nil),      // 12: drizzle.pour.v1.RetrySettlementRequest
+	(*RetrySettlementResponse)(nil),     // 13: drizzle.pour.v1.RetrySettlementResponse
+	(*ResolveUnverifiedRequest)(nil),    // 14: drizzle.pour.v1.ResolveUnverifiedRequest
+	(*ResolveUnverifiedResponse)(nil),   // 15: drizzle.pour.v1.ResolveUnverifiedResponse
+	(*timestamppb.Timestamp)(nil),       // 16: google.protobuf.Timestamp
 }
 var file_drizzle_pour_v1_pour_proto_depIdxs = []int32{
 	10, // 0: drizzle.pour.v1.CloseDayResponse.batch:type_name -> drizzle.pour.v1.Batch
@@ -824,22 +1077,28 @@ var file_drizzle_pour_v1_pour_proto_depIdxs = []int32{
 	10, // 2: drizzle.pour.v1.ResumeDayResponse.batch:type_name -> drizzle.pour.v1.Batch
 	11, // 3: drizzle.pour.v1.ListClearingRecordsResponse.records:type_name -> drizzle.pour.v1.ClearingRecord
 	10, // 4: drizzle.pour.v1.ListBatchesResponse.batches:type_name -> drizzle.pour.v1.Batch
-	12, // 5: drizzle.pour.v1.Batch.updated_at:type_name -> google.protobuf.Timestamp
-	0,  // 6: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
-	2,  // 7: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
-	4,  // 8: drizzle.pour.v1.PourService.ResumeDay:input_type -> drizzle.pour.v1.ResumeDayRequest
-	6,  // 9: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
-	8,  // 10: drizzle.pour.v1.PourService.ListBatches:input_type -> drizzle.pour.v1.ListBatchesRequest
-	1,  // 11: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
-	3,  // 12: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
-	5,  // 13: drizzle.pour.v1.PourService.ResumeDay:output_type -> drizzle.pour.v1.ResumeDayResponse
-	7,  // 14: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
-	9,  // 15: drizzle.pour.v1.PourService.ListBatches:output_type -> drizzle.pour.v1.ListBatchesResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	16, // 5: drizzle.pour.v1.Batch.updated_at:type_name -> google.protobuf.Timestamp
+	10, // 6: drizzle.pour.v1.RetrySettlementResponse.batch:type_name -> drizzle.pour.v1.Batch
+	10, // 7: drizzle.pour.v1.ResolveUnverifiedResponse.batch:type_name -> drizzle.pour.v1.Batch
+	0,  // 8: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
+	2,  // 9: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
+	4,  // 10: drizzle.pour.v1.PourService.ResumeDay:input_type -> drizzle.pour.v1.ResumeDayRequest
+	6,  // 11: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
+	8,  // 12: drizzle.pour.v1.PourService.ListBatches:input_type -> drizzle.pour.v1.ListBatchesRequest
+	12, // 13: drizzle.pour.v1.PourService.RetrySettlement:input_type -> drizzle.pour.v1.RetrySettlementRequest
+	14, // 14: drizzle.pour.v1.PourService.ResolveUnverified:input_type -> drizzle.pour.v1.ResolveUnverifiedRequest
+	1,  // 15: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
+	3,  // 16: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
+	5,  // 17: drizzle.pour.v1.PourService.ResumeDay:output_type -> drizzle.pour.v1.ResumeDayResponse
+	7,  // 18: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
+	9,  // 19: drizzle.pour.v1.PourService.ListBatches:output_type -> drizzle.pour.v1.ListBatchesResponse
+	13, // 20: drizzle.pour.v1.PourService.RetrySettlement:output_type -> drizzle.pour.v1.RetrySettlementResponse
+	15, // 21: drizzle.pour.v1.PourService.ResolveUnverified:output_type -> drizzle.pour.v1.ResolveUnverifiedResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_pour_v1_pour_proto_init() }
@@ -853,7 +1112,7 @@ func file_drizzle_pour_v1_pour_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_pour_v1_pour_proto_rawDesc), len(file_drizzle_pour_v1_pour_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

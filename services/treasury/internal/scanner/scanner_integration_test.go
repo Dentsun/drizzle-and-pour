@@ -155,6 +155,17 @@ func TestScanner_DepositCreditedOnceAtTenConfirmations(t *testing.T) {
 }
 
 func TestScanner_SweepTransferCancelled_NotStartedAgain(t *testing.T) {
+	requireSweepNotStartedAgain(t, "cancelled")
+}
+
+func TestScanner_SweepTransferUnverified_NotStartedAgain(t *testing.T) {
+	requireSweepNotStartedAgain(t, "unverified")
+}
+
+// requireSweepNotStartedAgain ends a credited deposit's sweep transfer with status and checks that the scanner does
+// not start that sweep again.
+func requireSweepNotStartedAgain(t *testing.T, status string) {
+	t.Helper()
 	f := setup(t)
 	tx := f.Deposit(t, f.customer(t, "acct-1"), 10_000_000)
 	f.Anvil.Mine(9)
@@ -166,14 +177,14 @@ func TestScanner_SweepTransferCancelled_NotStartedAgain(t *testing.T) {
 	}
 	if _, err := f.DB.Owner.Exec(context.Background(), `insert into transfers
 		(intent_key, kind, from_address, to_address, amount_base, nonce, call_to, call_data, gas_limit, status, created_at, updated_at)
-		values ($1, 'sweep', $2, $3, 1, 0, $3, '', 1, 'cancelled', now(), now())`,
-		sweep.IntentKey(ref(d)), d.Address, f.Treasury.Hex()); err != nil {
+		values ($1, 'sweep', $2, $3, 1, 0, $3, '', 1, $4, now(), now())`,
+		sweep.IntentKey(ref(d)), d.Address, f.Treasury.Hex(), status); err != nil {
 		t.Fatal(err)
 	}
 	before := len(f.starter.Starts())
 	f.tick(t)
 	if after := len(f.starter.Starts()); after != before {
-		t.Fatalf("%d sweep starts after the transfer was cancelled, want %d (no new start)", after, before)
+		t.Fatalf("%d sweep starts after the transfer ended %s, want %d (no new start)", after, status, before)
 	}
 }
 

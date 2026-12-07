@@ -138,3 +138,14 @@ where business_date = @business_date and status = 'computed';
 -- name: MarkReceivable :execrows
 update settlement_batches set status = 'receivable', updated_at = @now
 where business_date = @business_date and status = 'computed';
+
+-- name: LockBatch :one
+select * from settlement_batches where business_date = @business_date for update;
+
+-- name: RetryBatch :execrows
+-- An operator's retry moves the day to its next settlement intent, only after the current one failed or was cancelled.
+-- tx_hash belonged to that intent (treasury keeps it under the old key), so it is cleared: the batch never shows a
+-- reverted hash next to the new key.
+update settlement_batches
+set status = 'settling', transfer_intent_key = @transfer_intent_key, block_reason = null, tx_hash = null, updated_at = @now
+where business_date = @business_date and status = 'blocked' and block_reason in ('transfer_failed', 'transfer_cancelled');

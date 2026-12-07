@@ -44,6 +44,8 @@ const usage = `usage: drizzlectl <command> [flags]
   treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
   treasury topup --amount 500.00         mint MockUSDC to treasury on the local chain (31337) and give it gas
   resume-day --date YYYY-MM-DD           wake a blocked day close so it re-checks and goes on
+  retry-settlement --date D --note N     pay a day again after its transfer failed or was cancelled
+  resolve-unverified --date D --note N   settle a day's unverified transfer by its nonce (confirm it or cancel it)
   exceptions [--date D] [--open]         list recon's exceptions
   resolve  --id ID --note N              close an exception with a note
 
@@ -143,6 +145,10 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances, "topup": a.topUp})
 	case "resume-day":
 		return a.resumeDay(ctx, rest)
+	case "retry-settlement":
+		return a.retrySettlement(ctx, rest)
+	case "resolve-unverified":
+		return a.resolveUnverified(ctx, rest)
 	case "exceptions":
 		return a.exceptions(ctx, rest)
 	case "resolve":

@@ -67,7 +67,8 @@ func refusal(reason signerv1.SignerReason, msg string) error {
 	return st.Err()
 }
 
-// Refuse makes the signer refuse every token transfer to to, with reason.
+// Refuse makes the signer refuse every token transfer to to, and every other transaction sent to to (a nonce cancel
+// is sent to treasury itself), with reason.
 func (f *FakeSigner) Refuse(to common.Address, reason signerv1.SignerReason) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -128,12 +129,14 @@ func (f *FakeSigner) SignTransaction(_ context.Context, in *signerv1.SignTransac
 	if !ok {
 		return nil, refusal(signerv1.SignerReason_SIGNER_REASON_UNKNOWN_KEY, "unknown label")
 	}
-	if to, _, err := usdc.UnpackTransfer(in.GetData()); err == nil {
-		if reason, ok := f.refused[to]; ok {
-			return nil, refusal(reason, "recipient refused")
-		}
-	}
 	to := common.HexToAddress(in.GetTo())
+	recipient, _, err := usdc.UnpackTransfer(in.GetData())
+	if err != nil {
+		recipient = to
+	}
+	if reason, ok := f.refused[recipient]; ok {
+		return nil, refusal(reason, "recipient refused")
+	}
 	tx, err := types.SignTx(types.NewTx(&types.DynamicFeeTx{
 		ChainID: f.chainID, Nonce: in.GetNonce(), GasTipCap: big.NewInt(in.GetMaxPriorityFeePerGas()),
 		GasFeeCap: big.NewInt(in.GetMaxFeePerGas()), Gas: in.GetGasLimit(), To: &to, Value: big.NewInt(in.GetValueWei()),

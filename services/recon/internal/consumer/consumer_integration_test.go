@@ -133,3 +133,16 @@ func TestConsumer_BadEnvelope_Permanent(t *testing.T) {
 		t.Fatalf("err %v, want permanent", err)
 	}
 }
+
+func TestRecon_TransferFailedUnverified_OneException(t *testing.T) {
+	e := newEnv(t)
+	r := record(t, "transfer.failed", &eventsv1.TransferFailed{IntentKey: "settlement:2026-12-05", Reason: "unverified", Kind: "settlement", BusinessDate: "2026-12-05"})
+	e.handle(r)
+	e.handle(r)
+	if got := e.rows(); len(got) != 1 || got[0] != (row{"2026-12-05", "transfer_failed", "settlement:2026-12-05", "settlement unverified"}) {
+		t.Fatalf("rows %v, want one transfer_failed settlement:2026-12-05 with detail settlement unverified", got)
+	}
+	if n := e.events(); n != 1 {
+		t.Fatalf("%d recon.exception.opened events, want 1", n)
+	}
+}

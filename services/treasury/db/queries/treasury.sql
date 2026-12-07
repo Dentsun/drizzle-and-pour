@@ -73,3 +73,19 @@ select exists (select 1 from nonces where address = @address);
 update transfers set status = @status, updated_at = @now
 where intent_key = @intent_key and status in ('intent', 'submitted')
 returning *;
+
+-- name: CountOpenSettlements :one
+-- The settlement intents of one business date that can still confirm: every one but failed and cancelled.
+select count(*)::int from transfers
+where kind = 'settlement' and (intent_key = @first_key::text or intent_key like @first_key::text || ':%')
+  and status not in ('failed', 'cancelled');
+
+-- name: MoveStatus :one
+-- An operator's recovery moves a transfer from one named status to the next; no row back means another call already
+-- moved it. A confirmation also writes the mined hash, block and confirmations.
+update transfers
+set status = @to_status, tx_hash = coalesce(sqlc.narg('tx_hash'), tx_hash),
+    block_number = coalesce(sqlc.narg('block_number'), block_number),
+    confirmations = coalesce(sqlc.narg('confirmations'), confirmations), updated_at = @now
+where intent_key = @intent_key and status = @from_status
+returning *;
