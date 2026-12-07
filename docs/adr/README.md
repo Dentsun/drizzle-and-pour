@@ -94,6 +94,19 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0066 `pour` expires holds and computes the day's net
 - 0067 Clearing scenarios end to end
 
+## Sprint 3 decisions
+
+- 0069 Chain per environment: Anvil and a mock token locally, Base Sepolia by hand
+- 0070 The mock token: a Foundry project, and a hand-written ABI in Go
+- 0071 Chain tests run on a private Anvil per test
+- 0072 Deposits: one address per customer, a gasless sweep, and the dust they leave
+- 0073 Transfers, nonces and the signer's allow-list
+- 0074 Settlement in `DailyClose` (revisits 0060)
+- 0075 Recon without the bank leg (extends 0061)
+- 0076 Operator actions and the scheduled close
+- 0077 Sub-accounts, not agents, in Drizzle's public contract (supersedes the names in 0031, 0032, 0042, 0043, 0044, 0051, 0058)
+- 0078 Agent loop: Docker only at checks, not for a task's whole life (amends 0068)
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
