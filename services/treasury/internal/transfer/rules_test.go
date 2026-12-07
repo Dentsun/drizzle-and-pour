@@ -93,3 +93,46 @@ func TestBusinessDate_SettlementKeyElseUTCDay(t *testing.T) {
 		}
 	}
 }
+
+const confirmTimeout, maxAttempts = 30 * time.Minute, 5
+
+// waited is a look at a transfer first sent at submitted, d later, with attempts signed.
+func waited(d time.Duration, attempts int) observation {
+	return observation{FirstSubmittedAt: submitted, Now: submitted.Add(d), Attempts: attempts}
+}
+
+func TestWaitExhausted_PastConfirmTimeout_PendingResubmitStuck(t *testing.T) {
+	for _, v := range []verdict{verdictPending, verdictResubmit, verdictStuck} {
+		if !waitExhausted(v, waited(confirmTimeout, 1), confirmTimeout, maxAttempts) {
+			t.Errorf("%s at the confirm timeout: not exhausted, want unverified", v)
+		}
+		if waitExhausted(v, waited(confirmTimeout-time.Second, 1), confirmTimeout, maxAttempts) {
+			t.Errorf("%s a second before the confirm timeout: exhausted, want it to keep waiting", v)
+		}
+	}
+}
+
+func TestWaitExhausted_StuckAtMaxAttempts(t *testing.T) {
+	if !waitExhausted(verdictStuck, waited(0, maxAttempts), confirmTimeout, maxAttempts) {
+		t.Fatal("stuck with every attempt signed: not exhausted, want unverified instead of another signature")
+	}
+}
+
+func TestWaitExhausted_FinalVerdictsNever(t *testing.T) {
+	for _, v := range []verdict{verdictConfirmed, verdictReverted} {
+		if waitExhausted(v, waited(confirmTimeout*10, maxAttempts*2), confirmTimeout, maxAttempts) {
+			t.Errorf("%s: exhausted, want a final verdict to win over the timeout and the cap", v)
+		}
+	}
+}
+
+func TestWaitExhausted_StuckBelowCapWithinTimeout_False(t *testing.T) {
+	if waitExhausted(verdictStuck, waited(confirmTimeout-time.Second, maxAttempts-1), confirmTimeout, maxAttempts) {
+		t.Fatal("stuck below the cap within the timeout: exhausted, want a new attempt")
+	}
+	for _, v := range []verdict{verdictPending, verdictResubmit} {
+		if waitExhausted(v, waited(0, maxAttempts), confirmTimeout, maxAttempts) {
+			t.Errorf("%s with every attempt signed: exhausted, want it to keep waiting on the last attempt", v)
+		}
+	}
+}

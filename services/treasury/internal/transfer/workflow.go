@@ -22,13 +22,13 @@ const (
 	ErrTypeRefused = "refused"
 	// ErrTypePending is Await's retryable "not final yet".
 	ErrTypePending = "pending"
-	// ErrTypeForeign is Await's verdict that someone else used the transfer's nonce.
-	ErrTypeForeign = "foreign"
 	// ErrTypeReverted is the workflow's own error after a mined transfer reverted.
 	ErrTypeReverted = "reverted"
 	// ErrTypeMismatch is a signer answer that does not fit the request: another transaction than asked for, or the
 	// signer's KEY_REUSED. The workflow treats it like a refusal.
 	ErrTypeMismatch = "mismatch"
+	// ErrTypeUnverified is the workflow's own error after a transfer ended unverified.
+	ErrTypeUnverified = "unverified"
 )
 
 const cancelPrefix = "cancel:"
@@ -38,8 +38,9 @@ const cancelPrefix = "cancel:"
 // with higher fees. A signer refusal of the first attempt cancels the intent and runs the zero-value self-transfer
 // that uses its nonce, under the key "cancel:<intent_key>"; a mismatched signer answer to the first attempt does too,
 // since nothing of that attempt was stored or sent and leaving the nonce unused would block every later transfer. A
-// refusal or mismatch of a later attempt, or of a cancel, fails the run without a cancel: an earlier attempt may still
-// be mined on that nonce.
+// refusal or mismatch of a later attempt, or of a cancel, ends the transfer unverified without a cancel: an earlier
+// attempt may still be mined on that nonce. An Unverified verdict from Await ends it unverified too, and an unverified
+// transfer is never signed or sent again.
 func Transfer(ctx workflow.Context, intentKey string) error {
 	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -60,6 +61,9 @@ func Transfer(ctx workflow.Context, intentKey string) error {
 			}
 			continue
 		}
+		if isType(err, ErrTypeRefused) || isType(err, ErrTypeMismatch) {
+			return unverified(ctx, key, err.Error())
+		}
 		if err != nil {
 			return err
 		}
@@ -78,10 +82,21 @@ func Transfer(ctx workflow.Context, intentKey string) error {
 				return err
 			}
 			return temporal.NewNonRetryableApplicationError("transfer "+key+" reverted", ErrTypeReverted, nil)
+		case Unverified:
+			return unverified(ctx, key, o.Cause)
 		default:
 			return workflow.ExecuteActivity(ctx, a.Confirm, key, o).Get(ctx, nil)
 		}
 	}
+}
+
+// unverified marks the transfer unverified, with its event, and returns the run's final error.
+func unverified(ctx workflow.Context, key, cause string) error {
+	var a *Activities
+	if err := workflow.ExecuteActivity(ctx, a.MarkUnverified, key).Get(ctx, nil); err != nil {
+		return err
+	}
+	return temporal.NewNonRetryableApplicationError("transfer "+key+" unverified: "+cause, ErrTypeUnverified, nil)
 }
 
 func isType(err error, typ string) bool {

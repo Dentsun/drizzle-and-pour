@@ -50,12 +50,13 @@ update deposits set status = 'credited', updated_at = @now
 where tx_hash = @tx_hash and log_index = @log_index and status = 'confirmed';
 
 -- name: ListToSweep :many
--- A sweep whose transfer failed or was cancelled ended for good and waits for the operator: starting it again after
--- Temporal forgot the closed run would send that intent a second time.
+-- A sweep whose transfer failed, was cancelled or ended unverified ended for good and waits for the operator: starting
+-- it again after Temporal forgot the closed run would send that intent a second time (an unverified one may still mine
+-- on its nonce).
 select d.* from deposits d where d.status = 'credited' and d.kind = 'deposit'
   and not exists (
     select 1 from transfers t
-    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled')
+    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled', 'unverified')
   )
 order by d.block_number, d.tx_hash, d.log_index;
 

@@ -82,7 +82,7 @@ func Start(t *testing.T) *Env {
 	}
 	e.Acts = &transfer.Activities{
 		Pool: e.Pool, Chain: e.Chain, Signer: s, Clock: e.Clock, ChainID: anviltest.ChainID,
-		Confirmations: 10, StuckAfter: 2 * time.Minute,
+		Confirmations: 10, StuckAfter: 2 * time.Minute, ConfirmTimeout: 30 * time.Minute, MaxAttempts: 5,
 	}
 	return e
 }

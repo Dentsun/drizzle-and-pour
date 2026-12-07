@@ -40,6 +40,10 @@ type Activities struct {
 	ChainID       uint64
 	Confirmations int
 	StuckAfter    time.Duration
+	// ConfirmTimeout is how long after attempt 1's first send a transfer may stay unconfirmed before it ends unverified.
+	ConfirmTimeout time.Duration
+	// MaxAttempts is how many attempts a transfer may sign; a stuck last attempt ends it unverified.
+	MaxAttempts int
 	// AfterSend, when set, runs in Submit for a settlement once the node has the transaction and before it is recorded
 	// as sent. It is nil except in the chaos test, which exits the process there.
 	AfterSend func(intentKey string)
@@ -53,18 +57,20 @@ type Attempt struct {
 
 // Outcome verdicts Await returns. A pending transfer is not an outcome: Await returns ErrTypePending and is retried.
 const (
-	Confirmed = "confirmed"
-	Reverted  = "reverted"
-	Stuck     = "stuck"
+	Confirmed  = "confirmed"
+	Reverted   = "reverted"
+	Stuck      = "stuck"
+	Unverified = "unverified"
 )
 
 // Outcome is Await's final word on a transfer: confirmed or reverted at the configured confirmations (with the mined
-// hash), or stuck.
+// hash), stuck, or unverified, when treasury cannot check the transfer's result; Cause then says why.
 type Outcome struct {
 	Verdict       string
 	TxHash        string
 	BlockNumber   uint64
 	Confirmations int
+	Cause         string
 }
 
 // Sign signs attempt of the intent once and stores it. The attempt's fees are stored before the signer is asked, so a
@@ -192,8 +198,9 @@ func (a *Activities) Submit(ctx context.Context, intentKey string, attempt int) 
 // Await looks at the chain once. It looks up a receipt for every stored hash and records the mined one's
 // confirmations, so GetTransfer can read them from the database. Not final yet is a retryable ErrTypePending; with no
 // receipt the latest raw transaction is sent again (after a reorg, the same bytes). It returns Stuck when no attempt
-// is mined StuckAfter after the latest attempt was first sent, and a non-retryable ErrTypeForeign when the transfer's
-// nonce is used at the confirmed height by none of its hashes.
+// is mined StuckAfter after the latest attempt was first sent. It returns Unverified when the transfer's nonce is used
+// at the confirmed height by none of its hashes, when a final receipt's token Transfer log does not match the intent,
+// when nothing is final ConfirmTimeout after attempt 1 was first sent, and when the MaxAttempts-th attempt is stuck.
 func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, error) {
 	q := db.New(a.Pool)
 	t, err := q.GetTransfer(ctx, intentKey)
@@ -228,9 +235,16 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	}
 	latest := attempts[len(attempts)-1]
 	now := a.Clock.Now()
-	o := observation{Head: head, Nonce: uint64(t.Nonce), ConfirmedNonce: confirmedNonce, SubmittedAt: now, Now: now} //nolint:gosec // G115: checked non-negative by the schema
+	// A crash between send and record leaves submitted_at unset: the wait then counts from now, never from zero.
+	o := observation{
+		Head: head, Nonce: uint64(t.Nonce), ConfirmedNonce: confirmedNonce, SubmittedAt: now, Now: now, //nolint:gosec // G115: checked non-negative by the schema
+		FirstSubmittedAt: now, Attempts: len(attempts),
+	}
 	if latest.SubmittedAt != nil {
 		o.SubmittedAt = *latest.SubmittedAt
+	}
+	if attempts[0].SubmittedAt != nil {
+		o.FirstSubmittedAt = *attempts[0].SubmittedAt
 	}
 	if receipt != nil {
 		o.Mined, o.Succeeded, o.Block = true, receipt.Status == types.ReceiptStatusSuccessful, receipt.BlockNumber.Uint64()
@@ -243,7 +257,12 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	} else if err := q.ClearMined(ctx, db.ClearMinedParams{Now: now, IntentKey: intentKey}); err != nil {
 		return Outcome{}, err
 	}
-	switch classify(o, a.Confirmations, a.StuckAfter) {
+	v := classify(o, a.Confirmations, a.StuckAfter)
+	if waitExhausted(v, o, a.ConfirmTimeout, a.MaxAttempts) {
+		return Outcome{Verdict: Unverified, Cause: fmt.Sprintf("not confirmed %s after its first send, with %d of %d attempts signed",
+			now.Sub(o.FirstSubmittedAt), len(attempts), a.MaxAttempts)}, nil
+	}
+	switch v {
 	case verdictPending:
 		return Outcome{}, temporal.NewApplicationError(fmt.Sprintf("%s has %d of %d confirmations", intentKey, confirmations(o.Block, head), a.Confirmations), ErrTypePending)
 	case verdictResubmit:
@@ -254,13 +273,13 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	case verdictStuck:
 		return Outcome{Verdict: Stuck}, nil
 	case verdictForeign:
-		return Outcome{}, temporal.NewNonRetryableApplicationError(fmt.Sprintf("nonce %d of %s was used by another transaction", t.Nonce, intentKey), ErrTypeForeign, nil)
+		return Outcome{Verdict: Unverified, Cause: fmt.Sprintf("nonce %d was used by another transaction", t.Nonce)}, nil
 	case verdictReverted:
 		return Outcome{Verdict: Reverted, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
 	}
 	if t.Kind == "settlement" || t.Kind == "sweep" {
 		if err := checkTransferLog(t, receipt); err != nil {
-			return Outcome{}, temporal.NewNonRetryableApplicationError(err.Error(), "bad_receipt", nil)
+			return Outcome{Verdict: Unverified, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head), Cause: err.Error()}, nil
 		}
 	}
 	return Outcome{Verdict: Confirmed, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
@@ -268,7 +287,7 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 
 // checkTransferLog requires exactly one token Transfer log, and that it moves the intent's amount from its sender to
 // its recipient. A sweep's tokens leave the deposit address its authorization names, not the transaction's sender. It
-// must always hold; a mismatch stops the transfer without an event.
+// must always hold; a mismatch ends the transfer unverified.
 func checkTransferLog(t db.Transfer, r *types.Receipt) error {
 	sender := t.FromAddress
 	if t.Kind == "sweep" {
@@ -335,6 +354,25 @@ func (a *Activities) Fail(ctx context.Context, intentKey string) error {
 		}
 		return publish(ctx, tx, intentKey, "transfer.failed", now, &eventsv1.TransferFailed{
 			IntentKey: intentKey, Reason: "reverted", Kind: t.Kind, BusinessDate: businessDate(intentKey, now),
+		})
+	})
+}
+
+// MarkUnverified ends a transfer whose outcome treasury cannot check: in one transaction the row becomes
+// unverified and transfer.failed{unverified} is written. A retry after the commit changes nothing. Nothing is
+// cancelled: an attempt may still be mined on the transfer's nonce.
+func (a *Activities) MarkUnverified(ctx context.Context, intentKey string) error {
+	now := a.Clock.Now()
+	return pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
+		t, err := db.New(tx).Finish(ctx, db.FinishParams{Status: Unverified, Now: now, IntentKey: intentKey})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return publish(ctx, tx, intentKey, "transfer.failed", now, &eventsv1.TransferFailed{
+			IntentKey: intentKey, Reason: Unverified, Kind: t.Kind, BusinessDate: businessDate(intentKey, now),
 		})
 	})
 }

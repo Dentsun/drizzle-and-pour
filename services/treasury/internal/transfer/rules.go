@@ -29,13 +29,16 @@ const (
 
 // observation is one look at the chain for a transfer. Mined, Succeeded and Block come from the receipt of whichever
 // stored hash has one. ConfirmedNonce is treasury's nonce at the confirmed height, never the newest block, so a reorg
-// between two reads cannot make our own transaction look foreign.
+// between two reads cannot make our own transaction look foreign. SubmittedAt is the latest attempt's first send,
+// FirstSubmittedAt attempt 1's, and Attempts the number signed.
 type observation struct {
 	Mined, Succeeded bool
 	Block, Head      uint64
 	Nonce            uint64
 	ConfirmedNonce   uint64
 	SubmittedAt, Now time.Time
+	FirstSubmittedAt time.Time
+	Attempts         int
 }
 
 // confirmations counts the receipt's block as the first: mined at b, it has 1 at head b.
@@ -71,6 +74,15 @@ func classify(o observation, need int, stuckAfter time.Duration) verdict {
 	default:
 		return verdictResubmit
 	}
+}
+
+// waitExhausted reports whether a transfer that is not final yet must end unverified: no confirmation within
+// confirmTimeout of attempt 1's first send, or stuck with maxAttempts already signed.
+func waitExhausted(v verdict, o observation, confirmTimeout time.Duration, maxAttempts int) bool {
+	if v != verdictPending && v != verdictResubmit && v != verdictStuck {
+		return false
+	}
+	return o.Now.Sub(o.FirstSubmittedAt) >= confirmTimeout || (v == verdictStuck && o.Attempts >= maxAttempts)
 }
 
 const dateLayout = "2006-01-02"

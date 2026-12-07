@@ -116,7 +116,7 @@ func run(ctx context.Context) error {
 	w.RegisterWorkflow(transfer.Transfer)
 	acts := &transfer.Activities{
 		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID,
-		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter,
+		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter, ConfirmTimeout: cfg.ConfirmTimeout, MaxAttempts: cfg.MaxAttempts,
 	}
 	if cfg.CrashPoint == config.CrashAfterSubmit {
 		slog.Warn("treasury: crash point set, the first settlement send exits the process", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)

@@ -36,6 +36,12 @@ type Config struct {
 	// StuckAfter is how long a sent transaction may go without a receipt before it is signed again with higher fees
 	// (DRIZZLE_TREASURY_STUCK_AFTER, a Go duration, default 2m).
 	StuckAfter time.Duration
+	// ConfirmTimeout is how long a transfer may go without confirmation, counted from its first send, before it ends
+	// unverified (DRIZZLE_TREASURY_CONFIRM_TIMEOUT, a Go duration, default 30m).
+	ConfirmTimeout time.Duration
+	// MaxAttempts is how many attempts a transfer may sign; a stuck last attempt ends it unverified
+	// (DRIZZLE_TREASURY_MAX_ATTEMPTS, default 5, at least 1).
+	MaxAttempts int
 	// BufferMinor is the cents EnsureLiquidity wants on top of the net (DRIZZLE_TREASURY_BUFFER_MINOR, default 5000).
 	BufferMinor int64
 	// LedgerTarget is the ledger's gRPC address, for posting deposits and sweeps (DRIZZLE_LEDGER_TARGET, default
@@ -89,6 +95,12 @@ func Load() (Config, error) {
 	}
 	if cfg.StuckAfter, err = time.ParseDuration(env("DRIZZLE_TREASURY_STUCK_AFTER", "2m")); err != nil || cfg.StuckAfter <= 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_STUCK_AFTER must be a positive Go duration, like 2m")
+	}
+	if cfg.ConfirmTimeout, err = time.ParseDuration(env("DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "30m")); err != nil || cfg.ConfirmTimeout <= 0 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CONFIRM_TIMEOUT must be a positive Go duration, like 30m")
+	}
+	if cfg.MaxAttempts, err = strconv.Atoi(env("DRIZZLE_TREASURY_MAX_ATTEMPTS", "5")); err != nil || cfg.MaxAttempts < 1 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_MAX_ATTEMPTS must be an integer of at least 1")
 	}
 	if cfg.BufferMinor, err = strconv.ParseInt(env("DRIZZLE_TREASURY_BUFFER_MINOR", "5000"), 10, 64); err != nil || cfg.BufferMinor < 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_BUFFER_MINOR must be an integer of at least 0")
