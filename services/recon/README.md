@@ -49,6 +49,10 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 
 `internal/invariant` checks INV-8 every minute from `ledger.TrialBalance` and treasury's `dust_base`, and exports the OTel gauge `drizzle_invariant_ok{invariant="INV-8"}`: 1 when it holds, 0 when it is broken, absent until the first check. A failed read leaves the gauge as it was. The job logs a shortfall and opens nothing; a run opens `backing_shortfall`.
 
+## Metrics
+
+`internal/metrics` exports `drizzle_recon_exceptions_open{type}` and `drizzle_recon_exception_max_age_seconds` from one read of the open exceptions (age 0 when none is open; a failed read reports nothing). Grafana's recon exception alert reads the age (`deploy/compose/obs/README.md`).
+
 ## Data
 
 - `recon_runs`: one row per run, unique on the idempotency key and on (date, run_no), with the block it used and how many exceptions it opened.
