@@ -93,14 +93,16 @@ func (e *EVM) Send(ctx context.Context, raw []byte) error {
 	return nil
 }
 
-// isSubmitted reports a send error that means the node has, or has mined, a transaction on this nonce already.
-// "replacement transaction underpriced" is not one: the node holds another transaction and refused this one.
+// isSubmitted reports a send error that means the node has these bytes already, or has mined this nonce: geth says
+// "already known", Anvil "transaction already imported", and both "nonce too low". "replacement transaction
+// underpriced" is not one: the node holds another transaction and refused this one.
 func isSubmitted(err error) bool {
 	if err == nil {
 		return false
 	}
 	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "already known") || strings.Contains(text, "nonce too low")
+	return strings.Contains(text, "already known") || strings.Contains(text, "already imported") ||
+		strings.Contains(text, "nonce too low")
 }
 
 // redact drops the RPC URL from a transport error: a provider URL can carry its API key, and these errors reach logs

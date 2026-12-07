@@ -11,7 +11,8 @@ func TestIsSubmitted_AlreadyKnownAndNonceTooLow(t *testing.T) {
 	for _, text := range []string{
 		"already known", // geth
 		"nonce too low: next nonce 5, tx nonce 4", // geth
-		"Nonce too low",
+		"transaction already imported",            // Anvil, the same bytes again
+		"nonce too low",                           // Anvil, the nonce already mined
 	} {
 		if !isSubmitted(errors.New(text)) {
 			t.Errorf("%q is not counted as submitted", text)
