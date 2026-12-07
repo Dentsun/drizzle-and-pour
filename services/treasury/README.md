@@ -137,6 +137,10 @@ In the services stack (`compose.services.yml`) treasury is a container on `127.0
 - `go test ./services/treasury/...`: the Transfer and Sweep workflows' branches against Temporal's test suite, the fee, classification and config rules, and the RPCs' validation. No Docker.
 - `go test -tags integration -run '<Name>' ./services/treasury/...`: the activities, the scanner and the RPCs against Postgres (pgtest) and a private Anvil per test with mining off, driven by a fake signer and a fake ledger (`internal/treasurytest`).
 
+## Metrics
+
+`internal/metrics` exports `drizzle_treasury_balance_base{asset="usdc"|"eth"}` (the treasury address at the newest block: USDC in base units, ETH in wei; an asset whose read fails is left out, never zero) and `drizzle_transfers_unverified_total` (one per transfer `MarkUnverified` moves, counted after the commit, so a retry counts nothing; the series starts at 0). Grafana's low liquidity, low gas and unverified alerts read them (`deploy/compose/obs/README.md`).
+
 ## Layout
 
 - `cmd/treasury/`: the binary: gRPC server and Temporal worker.

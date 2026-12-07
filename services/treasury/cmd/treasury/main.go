@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	gootel "go.opentelemetry.io/otel"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/worker"
@@ -34,6 +35,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/metrics"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/ramp"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/scanner"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/service"
@@ -131,6 +133,13 @@ func run(ctx context.Context) error {
 	if cfg.CrashPoint == config.CrashAfterSubmit {
 		slog.Warn("treasury: crash point set, the first settlement send exits the process", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)
 		acts.AfterSend = crashOnce(cfg.CrashMarker, os.Exit)
+	}
+	meter := gootel.Meter("services/treasury")
+	if acts.OnUnverified, err = metrics.RegisterUnverified(meter); err != nil {
+		return err
+	}
+	if err := metrics.RegisterBalances(meter, evm, eth, treasury); err != nil {
+		return err
 	}
 	w.RegisterActivity(acts)
 	w.RegisterWorkflow(sweep.Sweep)
