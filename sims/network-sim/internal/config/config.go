@@ -4,8 +4,10 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,9 +38,13 @@ type Config struct {
 	// default off). The control API flips it at run time.
 	Interchange string
 	// ChainID and SettlementAddress are where the settlement advice says to pay USDC (DRIZZLE_NETWORK_SIM_CHAIN_ID,
-	// default 84532, Base Sepolia; DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS, default a development wallet, Anvil's account 4).
+	// default 31337, local Anvil; DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS, default a development wallet, Anvil's account 4).
 	ChainID           int64
 	SettlementAddress string
+	// RPCURL and TokenAddress are what the watcher reads the settlement wallet's USDC through (DRIZZLE_NETWORK_SIM_RPC_URL,
+	// default local Anvil; DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS, default the first deployment from Anvil's account 0).
+	RPCURL       string
+	TokenAddress string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -67,11 +73,18 @@ func Load() (Config, error) {
 	if cfg.Interchange = env("DRIZZLE_NETWORK_SIM_INTERCHANGE", "off"); cfg.Interchange != "off" && cfg.Interchange != "flat" {
 		return Config{}, fmt.Errorf(`config: DRIZZLE_NETWORK_SIM_INTERCHANGE must be "off" or "flat", got %q`, cfg.Interchange)
 	}
-	if cfg.ChainID, err = strconv.ParseInt(env("DRIZZLE_NETWORK_SIM_CHAIN_ID", "84532"), 10, 64); err != nil || cfg.ChainID < 1 {
+	if cfg.ChainID, err = strconv.ParseInt(env("DRIZZLE_NETWORK_SIM_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID < 1 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_CHAIN_ID must be a positive integer, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_CHAIN_ID"))
 	}
 	if cfg.SettlementAddress = env("DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS", defaultSettlementAddress); !walletAddress.MatchString(cfg.SettlementAddress) {
 		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS must be 0x and 40 hex digits")
+	}
+	if cfg.TokenAddress = env("DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS", defaultTokenAddress); !walletAddress.MatchString(cfg.TokenAddress) {
+		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS must be 0x and 40 hex digits")
+	}
+	cfg.RPCURL = env("DRIZZLE_NETWORK_SIM_RPC_URL", "http://127.0.0.1:8545")
+	if u, err := url.Parse(cfg.RPCURL); err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, u.Scheme) {
+		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_RPC_URL must be an http, https, ws or wss URL")
 	}
 	cfg.ReplyTimeout, err = time.ParseDuration(env("DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT", "2s"))
 	if err != nil || cfg.ReplyTimeout <= 0 {
@@ -87,8 +100,11 @@ func env(key, def string) string {
 	return def
 }
 
-// defaultSettlementAddress is Anvil's account 4, a well-known development wallet, until the chain work sets the real one.
+// defaultSettlementAddress is Anvil's account 4, a well-known development wallet; the testnet session sets a fresh one by env.
 const defaultSettlementAddress = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
+
+// defaultTokenAddress is where the mock token lands when Anvil's account 0 deploys it first (ADR 0069).
+const defaultTokenAddress = "0x5FbDB2315678afecb367f032d93F642f64180aa3" //nolint:gosec // a contract address, not a credential; gitleaks:allow
 
 var walletAddress = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 
