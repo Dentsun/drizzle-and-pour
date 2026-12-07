@@ -64,8 +64,7 @@ say "sign up Ada ($EMAIL), or find her again"
 out=$("$CTL" signup --email "$EMAIL" --password "$PASSWORD") ||
 	die "$EMAIL exists with another password and the saved one is gone: run make down for a clean run"
 signed=$(printf '%s\n' "$out" | field account_id)
-customer=$(printf '%s
-' "$out" | field customer_id)
+customer=$(printf '%s\n' "$out" | field customer_id)
 [ -n "$signed" ] && [ -n "$customer" ] || die "sign-up returned no account"
 if [ "$customer" != "$CUSTOMER" ]; then # a new database: nothing saved about the old one holds
 	CUSTOMER=$customer ACCOUNT=$signed CARD_ID='' CARD_NUMBER='' CARD_EXPIRY='' CLOSED=''
