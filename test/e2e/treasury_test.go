@@ -208,7 +208,7 @@ func allowedRecipient(chain *anviltest.Anvil) common.Address {
 
 // Settlement to a recipient the signer does not allow: the transfer is cancelled, its nonce is used by a zero-value
 // transfer from treasury to itself (cancel:<key>), nothing moves to the stranger, and the next settlement, to an allowed
-// address, confirms on the very next nonce.
+// address, confirms on the very next nonce. That settlement's USDC is put back afterwards, since no ledger entry pays it.
 func TestScenario_SettlementToUnknownRecipient_NonceCancelled(t *testing.T) {
 	chain := attachChain(t)
 	treasury := stack.TreasuryAddress(t)
@@ -247,6 +247,13 @@ func TestScenario_SettlementToUnknownRecipient_NonceCancelled(t *testing.T) {
 		t.Errorf("cancel transfer %+v, want a zero-value transfer from treasury to itself on nonce %d", cancel, nonce)
 	}
 
+	// Pour never posts this payment, so the chain would stay settleBase below the books and every later recon run on the
+	// stack would see an asset break. Once it is paid, put it back with no transaction, as the off-ledger outflow does.
+	t.Cleanup(func() {
+		if tr, ok := transfer(t, "settlement:"+nextDate); ok && tr.GetStatus() == "confirmed" {
+			chain.SetBalanceOf(treasury, chain.BalanceOf(treasury)+settleBase)
+		}
+	})
 	next := sendSettlement(t, nextDate, allowed)
 	if next.GetNonce() != nonce+1 {
 		t.Errorf("the next settlement has nonce %d, want %d (the cancel used %d)", next.GetNonce(), nonce+1, nonce)

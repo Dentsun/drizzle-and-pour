@@ -9,6 +9,10 @@ services:
       - max_wal_senders=10
       - -c
       - max_replication_slots=10
+      # Nine service pools of up to one connection per CPU, Temporal's pools and Debezium outgrow the default 100
+      # under the e2e suite's load, and a refused connection fails whichever call needed it.
+      - -c
+      - max_connections=300
     environment:
       POSTGRES_USER: ${DRIZZLE_PG_USER:-drizzle}
       POSTGRES_PASSWORD: ${DRIZZLE_PG_PASSWORD:-drizzle}

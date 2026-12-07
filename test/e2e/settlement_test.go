@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -24,9 +25,10 @@ import (
 )
 
 // The settlement scenarios close days whose nets are paid in USDC on the stack's Anvil. network-sim marks the oldest
-// unpaid day with an equal net as settled, so each day here has a net no other scenario uses. They run after the clearing
-// scenarios (file order) and before the treasury ones, and the off-ledger outflow, which recon sees as an asset break
-// on the date it reconciles, is undone before the subtest ends.
+// unpaid day with an equal net as settled, so each day here has a net no other scenario uses. The fault days, which a
+// failed run leaves unpaid on a stack that stays up, get a random net, so a rerun's payment is not matched to them. They
+// run after the clearing scenarios (file order) and before the treasury ones, and the off-ledger outflow, which recon
+// sees as an asset break on the date it reconciles, is undone before the subtest ends.
 
 // settledDay closes the open day and fails unless pour paid and posted its net.
 func settledDay(t *testing.T) harness.Day {
@@ -263,8 +265,9 @@ func TestScenario_ReconFaults(t *testing.T) {
 
 	t.Run("bad control total", func(t *testing.T) {
 		cust, c := funded(t, 10000)
-		tap := tapped(t, c, 1337)
-		stack.Capture(t, tap.LifecycleID, 1337, true)
+		amount := 1000 + rand.Int64N(4000) //nolint:gosec // a test amount, not a secret
+		tap := tapped(t, c, amount)
+		stack.Capture(t, tap.LifecycleID, amount, true)
 		stack.SetFaults(t, map[string]any{"bad_control_total": true})
 		d := stack.CloseDay(t)
 		badFileDate = d.BusinessDate
@@ -274,7 +277,7 @@ func TestScenario_ReconFaults(t *testing.T) {
 		if recs := stack.Records(t, d.BusinessDate); len(recs) != 0 {
 			t.Errorf("%d records stored from a rejected file, want none", len(recs))
 		}
-		wantBalance(t, cust, 10000, 1337)
+		wantBalance(t, cust, 10000, amount)
 		ex := awaitException(t, d.BusinessDate, "bad_file")
 		if out := stack.DrizzleCtl(t, "exceptions", "--date", d.BusinessDate); !strings.Contains(out, ex.GetId()+" "+d.BusinessDate+" bad_file open") {
 			t.Errorf("drizzlectl exceptions printed %q, want the open bad_file", out)
@@ -284,19 +287,20 @@ func TestScenario_ReconFaults(t *testing.T) {
 		if b := stack.ReSettle(t, d.BusinessDate); b.GetStatus() != "settled" {
 			t.Fatalf("the corrected file for %s is %s, want settled", d.BusinessDate, b.GetStatus())
 		}
-		wantBalance(t, cust, 10000-1337, 0)
+		wantBalance(t, cust, 10000-amount, 0)
 		resolveAll(t, d.BusinessDate, "e2e: the network resent a correct file")
 	})
 
 	t.Run("advice offset", func(t *testing.T) {
 		_, c := funded(t, 10000)
-		tap := tapped(t, c, 1459)
-		stack.Capture(t, tap.LifecycleID, 1459, true)
+		amount := 5000 + rand.Int64N(4000) //nolint:gosec // a test amount, not a secret
+		tap := tapped(t, c, amount)
+		stack.Capture(t, tap.LifecycleID, amount, true)
 		stack.SetFaults(t, map[string]any{"advice_offset_minor": 100})
 		d := stack.CloseDay(t)
 		adviceDate = d.BusinessDate
-		if d.Batch.GetStatus() != "blocked" || d.Batch.GetBlockReason() != "advice_mismatch" || d.Batch.GetAdviceNetMinor() != 1559 {
-			t.Fatalf("%s is %s (%s) with advice %d, want blocked by advice_mismatch with advice 1559", d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetBlockReason(), d.Batch.GetAdviceNetMinor())
+		if d.Batch.GetStatus() != "blocked" || d.Batch.GetBlockReason() != "advice_mismatch" || d.Batch.GetAdviceNetMinor() != amount+100 {
+			t.Fatalf("%s is %s (%s) with advice %d, want blocked by advice_mismatch with advice %d", d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetBlockReason(), d.Batch.GetAdviceNetMinor(), amount+100)
 		}
 		if tr, ok := transfer(t, "settlement:"+d.BusinessDate); ok {
 			t.Fatalf("transfer %+v requested on a mismatched advice, want none", tr)
