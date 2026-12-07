@@ -113,3 +113,17 @@ func TestAnviltest_DeployToken_AtComposeAddress(t *testing.T) {
 		t.Fatalf("balance = %d, want 10004999", got)
 	}
 }
+
+func TestAttach_SharesTheChainAndTokenOfAnotherClient(t *testing.T) {
+	owner := anviltest.Start(t)
+	token := owner.DeployToken()
+	other := anviltest.Attach(t, owner.URL, token)
+	if len(other.Accounts) < 2 || other.Deployer != other.Accounts[0] || other.Deployer != owner.Deployer {
+		t.Fatalf("attached accounts %v, deployer %s: want the node's unlocked accounts, the first being the deployer %s", other.Accounts, other.Deployer, owner.Deployer)
+	}
+	holder := crypto.PubkeyToAddress(mustKey(t).PublicKey)
+	other.Mint(holder, 12_345)
+	if got := owner.BalanceOf(holder); got != 12_345 {
+		t.Fatalf("balance seen by the starter = %d, want the 12345 minted through the attached client", got)
+	}
+}
