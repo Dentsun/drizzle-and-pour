@@ -160,6 +160,8 @@ services:
       DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR: card-auth:8583
       # Empty means Shop3's public development key; make test-e2e sets a random one.
       DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:-}
+      # The pages whose browsers may call the payment-token route: Shop3's local page, which its browser tests use too.
+      DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS: ${DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS:-SHOP30000000001=http://localhost:8082}
       # The settlement watcher reads Anvil's token logs; inside the container 127.0.0.1 is not Anvil.
       DRIZZLE_NETWORK_SIM_RPC_URL: ${DRIZZLE_NETWORK_SIM_RPC_URL:-http://anvil:8545}
       DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS: ${DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS:-0x5FbDB2315678afecb367f032d93F642f64180aa3}

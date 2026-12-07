@@ -158,3 +158,15 @@ where s.id = @id and s.business_date is null;
 select f.net_minor, coalesce(s.tx_hash, '')::text as tx_hash
 from clearing_files f left join settlements s on s.business_date = f.business_date
 where f.business_date = @business_date;
+
+-- name: ClearMerchantOrigins :exec
+update merchants set allowed_origins = '{}' where allowed_origins <> '{}';
+
+-- name: SetMerchantOrigins :execrows
+update merchants set allowed_origins = @origins::text[] where merchant_id = @merchant_id;
+
+-- name: MerchantAllowsOrigin :one
+select exists (select 1 from merchants where merchant_id = @merchant_id and allowed_origins @> array[@origin::text]);
+
+-- name: AnyMerchantAllowsOrigin :one
+select exists (select 1 from merchants where allowed_origins @> array[@origin::text]);
