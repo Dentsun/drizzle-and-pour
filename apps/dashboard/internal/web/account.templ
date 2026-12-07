@@ -32,36 +32,36 @@ templ shelfPanel(p accountPage) {
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
 		}
-		if len(p.Shelf) == 0 {
-			<p class="empty">No sub-accounts yet.</p>
-		} else {
-			<div class="shelf">
-				for _, a := range p.Shelf {
-					<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
-						<div class="head">
-							<span class="name">{ a.Name }</span>
-							@statusWord(a.Status)
-						</div>
-						<div class="figure">
-							<span class="caption">Available</span>
-							if a.Balance != nil {
-								<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
-							} else {
-								<span class="muted">Balance unavailable</span>
+		<div id="shelf" class="shelf">
+			if len(p.Shelf) == 0 {
+				<p class="empty">No sub-accounts yet.</p>
+			} else {
+					for _, a := range p.Shelf {
+						<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
+							<div class="head">
+								<span class="name">{ a.Name }</span>
+								@statusWord(a.Status)
+							</div>
+							<div class="figure">
+								<span class="caption">Available</span>
+								if a.Balance != nil {
+									<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
+								} else {
+									<span class="muted">Balance unavailable</span>
+								}
+							</div>
+							if a.Card != nil {
+								<span class="t-code">{ cardMask(a.Card) }</span>
 							}
-						</div>
-						if a.Card != nil {
-							<span class="t-code">{ cardMask(a.Card) }</span>
-						}
-						<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
+							<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
+						</a>
+					}
+					<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
+						<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
+						<span class="caption">Search and filter every sub-account</span>
 					</a>
-				}
-				<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
-					<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
-					<span class="caption">Search and filter every sub-account</span>
-				</a>
-			</div>
-		}
+			}
+		</div>
 	</section>
 }
 

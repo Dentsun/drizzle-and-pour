@@ -454,7 +454,7 @@ func TestAccount_PollRefreshesTheBalanceAndActivityButNotTheShelf(t *testing.T) 
 	g := newRig(t)
 	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
 	body := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true").Body.String()
-	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity" hx-disinherit="*"`,
+	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity,#shelf:innerHTML" hx-disinherit="*"`,
 		`<section id="hero"`, `<section id="activity"`)
 	before(t, body, `<section id="hero"`, `class="shelf`)
 	before(t, body, `class="shelf`, `<section id="activity"`)

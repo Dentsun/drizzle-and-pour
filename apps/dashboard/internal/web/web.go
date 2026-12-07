@@ -95,8 +95,8 @@ func New(d Deps) (http.Handler, error) {
 	page("GET "+loginPath, s.loginForm)
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
-	// A poll of the account page leaves the sub-account shelf alone, so its sideways scroll survives.
-	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity",
+	// A poll of the account page swaps the shelf's cards into the same #shelf element, so its sideways scroll survives.
+	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity,#shelf:innerHTML",
 		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
 	page("POST "+addFundsPath, s.addFunds)
 	page("POST "+modePath, s.setMode)
