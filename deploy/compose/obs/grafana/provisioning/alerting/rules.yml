@@ -1,0 +1,530 @@
+apiVersion: 1
+# Grafana-managed alert rules, provisioned from this file. Read-only in the UI. See ../../README.md.
+# Each rule is query (A), reduce (B), threshold (C). Thresholds are in the metric's own units: base units for the
+# treasury balances (USDC 6 decimals, ETH in wei), seconds for ages.
+groups:
+  - orgId: 1
+    name: drizzle
+    folder: Drizzle
+    interval: 1m
+    rules:
+      - uid: drizzle-ledger-invariant
+        title: 'Ledger invariant broken'
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The ledger replay found a transaction that does not balance, or a trial balance that is not zero.'
+          description: 'ledger_invariant_ok has been 0 for 1 minute: a ledger transaction does not balance (INV-1) or the trial balance is not zero (INV-2). Stop moving money and read the ledger service log.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'min(ledger_invariant_ok)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 1
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-auth-latency
+        title: 'Authorization latency high'
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'card-auth p99 is above 100 ms.'
+          description: 'p99 of receipt-to-reply time has been above 0.1 s for 5 minutes. The Authorization dashboard splits it by stage.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'histogram_quantile(0.99, sum by (le) (rate(drizzle_auth_duration_seconds_bucket[5m])))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0.1
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-outbox-stuck
+        title: 'Outbox stuck'
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'The oldest unpublished outbox row is older than 60 seconds.'
+          description: 'outbox_lag_seconds is above 60: events are not reaching Kafka. Check the Debezium connector. No service exports this series yet, so the rule stays quiet until one does.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'max(outbox_lag_seconds)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 60
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-replication-slot-lag
+        title: 'Replication slot lag'
+        condition: C
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'A Debezium slot retains more than 1 GiB of WAL.'
+          description: 'replication_slot_lag_bytes has been above 1073741824 for 10 minutes: a slot whose connector is down retains WAL without limit. No service exports this series yet, so the rule stays quiet until one does.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'max(replication_slot_lag_bytes)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1073741824
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-settlement-late
+        title: 'Settlement late'
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'A business day is not settled 30 minutes after its close.'
+          description: 'drizzle_settlement_pending_seconds is above 1800. Open the Pour dashboard and the ops view: the day is blocked or the transfer has not confirmed.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'max(drizzle_settlement_pending_seconds)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1800
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-low-liquidity
+        title: 'Low liquidity'
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Treasury USDC is below the buffer.'
+          description: 'Treasury USDC is below 50000000 base units ($50.00, the default buffer) for 1 minute. If DRIZZLE_TREASURY_BUFFER_MINOR is not the default, edit this threshold to buffer cents times 10000.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'min(drizzle_treasury_balance_base{asset="usdc"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 50000000
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-low-gas
+        title: 'Low gas'
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Treasury ETH is below 0.005.'
+          description: 'Treasury ETH is below 5000000000000000 wei (0.005 ETH) for 1 minute. Transfers will start to fail for gas; top up the treasury address.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'min(drizzle_treasury_balance_base{asset="eth"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 5000000000000000
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-recon-exception
+        title: 'Recon exception open over 1 hour'
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A reconciliation exception has been open for more than an hour.'
+          description: 'drizzle_recon_exception_max_age_seconds is above 3600. Resolve it in the ops view or with drizzlectl.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'max(drizzle_recon_exception_max_age_seconds)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 3600
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-inv8-broken
+        title: 'Invariant INV-8 broken'
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Customer balances are not fully backed.'
+          description: 'drizzle_invariant_ok{invariant="INV-8"} has been 0 for 1 minute: customer liabilities exceed USDC, dust, bank cash and funds in transit. Recon opens a backing_shortfall exception.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'min(drizzle_invariant_ok{invariant="INV-8"})'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 1
+              datasource:
+                type: __expr__
+                uid: __expr__
+      - uid: drizzle-transfer-unverified
+        title: 'Transfer unverified'
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: 'A transfer ended unverified in the last 10 minutes.'
+          description: 'Treasury could not check a transfer''s result, so its day is blocked. Resolve it with ResolveUnverified from the ops view or drizzlectl.'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              refId: A
+              datasource:
+                type: prometheus
+                uid: prometheus
+              expr: 'sum(increase(drizzle_transfers_unverified_total[10m]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+              settings:
+                mode: dropNN
+              datasource:
+                type: __expr__
+                uid: __expr__
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+              datasource:
+                type: __expr__
+                uid: __expr__
