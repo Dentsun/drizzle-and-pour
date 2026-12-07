@@ -1,6 +1,6 @@
 // Package treasurytest is treasury's test harness: Postgres over platform/pgtest (one container per test binary, a
-// migrated treasury database per test), a private Anvil per test with the token deployed (platform/anviltest), and a
-// fake signer. Import it only from integration tests: it starts containers.
+// migrated treasury database per test), a private Anvil per test with the token deployed (platform/anviltest), a
+// fake signer and a fake ledger. Import it only from integration tests: it starts containers.
 package treasurytest
 
 import (
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
@@ -51,6 +52,7 @@ type Env struct {
 	Pool     *pgxpool.Pool
 	Anvil    *anviltest.Anvil
 	Signer   *FakeSigner
+	Ledger   *FakeLedger
 	Chain    *chain.EVM
 	Clock    *clock.Fake
 	Treasury common.Address
@@ -64,7 +66,7 @@ func Start(t *testing.T) *Env {
 	d := New(t)
 	a := anviltest.Start(t)
 	token := a.DeployToken()
-	s := NewFakeSigner(anviltest.ChainID)
+	s := NewFakeSigner(anviltest.ChainID, token)
 	k, err := s.CreateKey(context.Background(), &signerv1.CreateKeyRequest{Label: transfer.KeyLabel, Purpose: signerv1.KeyPurpose_KEY_PURPOSE_TREASURY})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +76,7 @@ func Start(t *testing.T) *Env {
 	a.Mint(treasury, usdc.BaseFromCents(StartCents))
 	a.SetAutomine(false)
 	e := &Env{
-		DB: d, Pool: d.AppPool(8), Anvil: a, Signer: s, Chain: chain.NewEVM(a.Client, token),
+		DB: d, Pool: d.AppPool(8), Anvil: a, Signer: s, Ledger: NewFakeLedger(), Chain: chain.NewEVM(a.Client, token),
 		Clock: clock.NewFake(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)), Treasury: treasury,
 	}
 	e.Acts = &transfer.Activities{
@@ -127,6 +129,36 @@ func (e *Env) AwaitConfirm(t *testing.T, key string) transfer.Outcome {
 	return o
 }
 
+// Deposit mints base units of the token to to and mines the block; it returns the mint's hash. It works with mining
+// off, unlike anviltest's Mint.
+func (e *Env) Deposit(t *testing.T, to common.Address, base int64) common.Hash {
+	t.Helper()
+	data, err := usdc.PackMint(to, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := e.Anvil.Send(ethereum.CallMsg{From: e.Anvil.Deployer, To: &e.Anvil.Token, Data: data})
+	e.Anvil.Mine(1)
+	return hash
+}
+
+// SendToken sends base units of the token from from to to and mines the block; it returns the transfer's hash. A
+// sender other than the deployer is impersonated and given ether for the gas.
+func (e *Env) SendToken(t *testing.T, from, to common.Address, base int64) common.Hash {
+	t.Helper()
+	if from != e.Anvil.Deployer {
+		e.Anvil.Impersonate(from)
+		e.Anvil.SetBalance(from, new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	}
+	data, err := usdc.PackTransfer(to, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := e.Anvil.Send(ethereum.CallMsg{From: from, To: &e.Anvil.Token, Data: data})
+	e.Anvil.Mine(1)
+	return hash
+}
+
 // Transfer reads the stored transfer.
 func (e *Env) Transfer(t *testing.T, key string) db.Transfer {
 	t.Helper()
@@ -159,9 +191,10 @@ func (e *Env) ChainNonce(t *testing.T) uint64 {
 
 // Event is one outbox row, its payload unwrapped from the envelope.
 type Event struct {
-	AggregateID string
-	Type        string
-	Payload     proto.Message
+	AggregateType string
+	AggregateID   string
+	Type          string
+	Payload       proto.Message
 }
 
 // Events reads the outbox in insertion order.
@@ -179,9 +212,6 @@ func (e *Env) Events(t *testing.T) []Event {
 		if err := rows.Scan(&aggType, &id, &typ, &raw); err != nil {
 			t.Fatal(err)
 		}
-		if aggType != "transfer" {
-			t.Fatalf("outbox aggregate type %q, want transfer", aggType)
-		}
 		var env eventsv1.Envelope
 		if err := proto.Unmarshal(raw, &env); err != nil {
 			t.Fatal(err)
@@ -190,7 +220,7 @@ func (e *Env) Events(t *testing.T) []Event {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out = append(out, Event{AggregateID: id, Type: typ, Payload: msg})
+		out = append(out, Event{AggregateType: aggType, AggregateID: id, Type: typ, Payload: msg})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
