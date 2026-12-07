@@ -1,8 +1,10 @@
 package transfer
 
 import (
-	"strings"
+	"slices"
 	"time"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/settlementkey"
 )
 
 // fees are one attempt's EIP-1559 fee cap and tip, in wei.
@@ -85,18 +87,80 @@ func waitExhausted(v verdict, o observation, confirmTimeout time.Duration, maxAt
 	return o.Now.Sub(o.FirstSubmittedAt) >= confirmTimeout || (v == verdictStuck && o.Attempts >= maxAttempts)
 }
 
+// minedHash is a stored hash that has a receipt. LogOK is whether checkTransferLog passes; it is read for the transfer's
+// own attempts only.
+type minedHash struct {
+	Hash             string
+	Block            uint64
+	Succeeded, LogOK bool
+}
+
+// rechecked is one read-only look at an unverified transfer: the receipts of its signed attempts (Original) and of its
+// cancel's (Cancel, on the same nonce), whether a cancel row exists, and the transfer's nonce against the sender's
+// nonce at the newest block and at the confirmed height.
+type rechecked struct {
+	Need                      int
+	Head                      uint64
+	Nonce                     uint64
+	HeadNonce, ConfirmedNonce uint64
+	Original, Cancel          []minedHash
+	CancelExists              bool
+}
+
+type resolution string
+
+const (
+	resolveStillPending     resolution = "still_pending"
+	resolveConfirm          resolution = "confirm"
+	resolveBadReceipt       resolution = "bad_receipt"
+	resolveFail             resolution = "fail"
+	resolveCancelled        resolution = "cancelled"
+	resolveNonceUsed        resolution = "nonce_used"
+	resolveCancelUnverified resolution = "cancel_unverified"
+	resolveSendCancel       resolution = "cancel"
+)
+
+// decide is what an operator's CancelUnverified does with one recheck; the first rule that matches wins, and the
+// returned hash is the final one the resolution rests on. The transfer and its cancel share a nonce, so at most one of
+// their hashes is ever final. A transaction in the node's pool is not pending here: nothing can see it, and the
+// cancel's higher fees replace it.
+func decide(r rechecked) (resolution, minedHash) {
+	for _, m := range slices.Concat(r.Original, r.Cancel) {
+		if confirmations(m.Block, r.Head) < r.Need {
+			return resolveStillPending, minedHash{}
+		}
+	}
+	if len(r.Original) > 0 {
+		m := r.Original[0]
+		switch {
+		case m.Succeeded && m.LogOK:
+			return resolveConfirm, m
+		case m.Succeeded:
+			return resolveBadReceipt, minedHash{}
+		default:
+			return resolveFail, m
+		}
+	}
+	switch {
+	case len(r.Cancel) > 0:
+		return resolveCancelled, r.Cancel[0]
+	case r.ConfirmedNonce > r.Nonce:
+		return resolveNonceUsed, minedHash{}
+	case r.HeadNonce > r.Nonce:
+		return resolveStillPending, minedHash{}
+	case r.CancelExists:
+		return resolveCancelUnverified, minedHash{}
+	}
+	return resolveSendCancel, minedHash{}
+}
+
 const dateLayout = "2006-01-02"
 
-// SettlementDate is the business date of a "settlement:<YYYY-MM-DD>" key, and false for any other key.
+// SettlementDate is the business date of a settlement key, "settlement:<YYYY-MM-DD>" or an operator's retry
+// "settlement:<YYYY-MM-DD>:<n>", and false for any other key.
 func SettlementDate(key string) (string, bool) {
-	date, ok := strings.CutPrefix(key, "settlement:")
-	if !ok {
-		return "", false
-	}
-	if _, err := time.Parse(dateLayout, date); err != nil {
-		return "", false
-	}
-	return date, true
+	date, _, ok := settlementkey.Parse(key)
+	return date, ok
 }
 
 // businessDate is the date a transfer.failed event carries: a settlement's own date, otherwise the UTC day of now.

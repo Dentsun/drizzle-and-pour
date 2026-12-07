@@ -114,6 +114,7 @@ func run(ctx context.Context) error {
 	clk := clock.System()
 	w := worker.New(tc, transfer.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(transfer.Transfer)
+	w.RegisterWorkflow(transfer.Resolve)
 	acts := &transfer.Activities{
 		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID,
 		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter, ConfirmTimeout: cfg.ConfirmTimeout, MaxAttempts: cfg.MaxAttempts,

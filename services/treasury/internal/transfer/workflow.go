@@ -90,6 +90,26 @@ func Transfer(ctx workflow.Context, intentKey string) error {
 	}
 }
 
+// Resolve runs the operator's cancel of an unverified transfer: the zero-value self-transfer "cancel:<intent_key>" on
+// the transfer's nonce, then FinishResolve with how the cancel ended (confirmed, reverted or unverified). The workflow
+// ID is "cancel:<intent_key>" under WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, so one transfer gets one cancel.
+// FinishResolve moves the transfer out of cancelling on every path.
+func Resolve(ctx workflow.Context, intentKey string) error {
+	cancelEnd := Confirmed
+	if err := Transfer(ctx, cancelPrefix+intentKey); err != nil {
+		cancelEnd = Unverified
+		if isType(err, ErrTypeReverted) {
+			cancelEnd = Reverted
+		}
+	}
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+	})
+	var a *Activities
+	return workflow.ExecuteActivity(ctx, a.FinishResolve, intentKey, cancelEnd).Get(ctx, nil)
+}
+
 // unverified marks the transfer unverified, with its event, and returns the run's final error.
 func unverified(ctx workflow.Context, key, cause string) error {
 	var a *Activities

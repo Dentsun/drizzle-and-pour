@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/settlementkey"
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/db"
@@ -23,6 +24,10 @@ const (
 
 // ErrIntentMismatch is a known intent key asked for with another kind, recipient or amount.
 var ErrIntentMismatch = errors.New("transfer: the intent key was used for another transfer")
+
+// ErrSettlementOpen is a new settlement intent for a business date while another of its intents can still confirm
+// (any status but failed or cancelled): at most one settlement per business day confirms.
+var ErrSettlementOpen = errors.New("transfer: another settlement intent of this business date can still confirm")
 
 // ErrChain wraps a failed chain read, so a caller can answer Unavailable.
 var ErrChain = errors.New("transfer: chain unavailable")
@@ -98,6 +103,17 @@ func Plan(ctx context.Context, pool *pgxpool.Pool, c chain.Adapter, in Intent) (
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		// LockNonce serialises every plan of this sender, so no two intents of one date pass this check together.
+		// Pour retries only after a failed or cancelled transfer, so only a bug reaches it.
+		if date, ok := SettlementDate(in.Key); ok && in.Kind == "settlement" {
+			open, err := q.CountOpenSettlements(ctx, settlementkey.Key(date, 1))
+			if err != nil {
+				return err
+			}
+			if open > 0 {
+				return ErrSettlementOpen
+			}
 		}
 		row, err = q.InsertTransfer(ctx, db.InsertTransferParams{
 			IntentKey: in.Key, Kind: in.Kind, FromAddress: from, ToAddress: in.To.Hex(), AmountBase: in.AmountBase,

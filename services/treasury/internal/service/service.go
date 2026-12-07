@@ -65,11 +65,12 @@ func New(pool *pgxpool.Pool, c chain.Adapter, wf Starter, o Options) *Service {
 
 // SendSettlement stores the settlement intent with its nonce, starts its Transfer workflow and returns the stored row
 // without waiting for the chain. The intent key is the workflow ID under REJECT_DUPLICATE, so a repeat, even a
-// concurrent one or one after a start that failed, makes no second intent, nonce or run (INV-7).
+// concurrent one or one after a start that failed, makes no second intent, nonce or run (INV-7). A retry key is
+// refused while another intent of its date can still confirm.
 func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettlementRequest) (*treasuryv1.SendSettlementResponse, error) {
 	key := req.GetIntentKey()
 	if _, ok := transfer.SettlementDate(key); !ok {
-		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>"`)
+		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>" or "settlement:<YYYY-MM-DD>:<n>"`)
 	}
 	if !common.IsHexAddress(req.GetToAddress()) {
 		return nil, status.Error(codes.InvalidArgument, "to_address must be a 0x-prefixed hex address")
@@ -89,6 +90,8 @@ func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettle
 	switch {
 	case errors.Is(err, transfer.ErrIntentMismatch):
 		return nil, status.Error(codes.FailedPrecondition, "this intent key was used with another amount or recipient")
+	case errors.Is(err, transfer.ErrSettlementOpen):
+		return nil, status.Error(codes.FailedPrecondition, "another settlement intent of this business date can still confirm")
 	case errors.Is(err, transfer.ErrChain):
 		slog.Warn("treasury: plan settlement", "intent_key", key, "err", err)
 		return nil, status.Error(codes.Unavailable, "the chain cannot be reached; retry")
@@ -105,6 +108,47 @@ func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettle
 		return nil, status.Error(codes.Unavailable, "the transfer is stored but could not be started; retry")
 	}
 	return &treasuryv1.SendSettlementResponse{Transfer: transferOf(row)}, nil
+}
+
+// CancelUnverified runs the operator's recovery of an unverified settlement transfer (transfer.CancelUnverified) and,
+// whenever the transfer is cancelling, starts its Resolve workflow under "cancel:<intent_key>" with REJECT_DUPLICATE,
+// so a repeat sends no second cancel. A refusal is FailedPrecondition whose message starts with its reason.
+func (s *Service) CancelUnverified(ctx context.Context, req *treasuryv1.CancelUnverifiedRequest) (*treasuryv1.CancelUnverifiedResponse, error) {
+	key := req.GetIntentKey()
+	if _, ok := transfer.SettlementDate(key); !ok {
+		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>" or "settlement:<YYYY-MM-DD>:<n>"`)
+	}
+	row, err := transfer.CancelUnverified(ctx, s.pool, s.chain, s.o.Clock, s.o.Confirmations, key)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, status.Error(codes.NotFound, "no transfer has this intent key")
+	case errors.Is(err, transfer.ErrNotUnverified), errors.Is(err, transfer.ErrStillPending), errors.Is(err, transfer.ErrNonceUsed),
+		errors.Is(err, transfer.ErrBadReceipt), errors.Is(err, transfer.ErrCancelUnverified):
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, transfer.ErrChain):
+		slog.Warn("treasury: cancel unverified", "intent_key", key, "err", err)
+		return nil, status.Error(codes.Unavailable, "the chain cannot be reached; retry")
+	case err != nil:
+		return nil, internal("cancel unverified", err)
+	}
+	cancelKey := "cancel:" + key
+	if row.Status == transfer.Cancelling {
+		_, err = s.wf.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+			ID: cancelKey, TaskQueue: s.o.TaskQueue, WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		}, transfer.Resolve, key)
+		var done *serviceerror.WorkflowExecutionAlreadyStarted
+		if err != nil && !errors.As(err, &done) {
+			slog.Warn("treasury: start resolve", "intent_key", key, "err", err)
+			return nil, status.Error(codes.Unavailable, "the cancel is stored but could not be started; retry")
+		}
+	}
+	resp := &treasuryv1.CancelUnverifiedResponse{Transfer: transferOf(row)}
+	if _, err := db.New(s.pool).GetTransfer(ctx, cancelKey); err == nil {
+		resp.CancelIntentKey = cancelKey
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, internal("cancel unverified", err)
+	}
+	return resp, nil
 }
 
 // GetTransfer returns the stored transfer; NotFound for an unknown key.

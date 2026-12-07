@@ -146,6 +146,18 @@ func (a *Activities) storeAttempt(ctx context.Context, q *db.Queries, intentKey 
 		}
 		maxFee, tip = nextFees(fees{MaxFee: prev.MaxFeePerGas, Tip: prev.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
 	}
+	// An operator's cancel replaces the transfer's signed attempts on the same nonce, which a node allows only for
+	// higher fees. A refusal's cancel follows an attempt that was never signed, so it pays the node's fees.
+	if original, ok := strings.CutPrefix(intentKey, cancelPrefix); ok && n == 1 {
+		signed, err := q.ListAttempts(ctx, original)
+		if err != nil {
+			return db.TransferAttempt{}, err
+		}
+		if len(signed) > 0 {
+			last := signed[len(signed)-1]
+			maxFee, tip = nextFees(fees{MaxFee: last.MaxFeePerGas, Tip: last.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
+		}
+	}
 	if err := q.InsertAttempt(ctx, db.InsertAttemptParams{
 		IntentKey: intentKey, Attempt: n, MaxFeePerGas: maxFee, MaxPriorityFeePerGas: tip, Now: a.Clock.Now(),
 	}); err != nil {
@@ -333,11 +345,16 @@ func (a *Activities) Confirm(ctx context.Context, intentKey string, o Outcome) e
 		if err != nil {
 			return err
 		}
-		return publish(ctx, tx, intentKey, "transfer.confirmed", now, &eventsv1.TransferConfirmed{
-			IntentKey: intentKey, Kind: t.Kind, From: t.FromAddress, To: t.ToAddress, AmountBase: t.AmountBase,
-			Nonce: uint64(t.Nonce), TxHash: o.TxHash, BlockNumber: o.BlockNumber, //nolint:gosec // G115: checked non-negative by the schema
-		})
+		return publish(ctx, tx, intentKey, "transfer.confirmed", now, confirmedEvent(t, o.TxHash, o.BlockNumber))
 	})
+}
+
+// confirmedEvent is the transfer.confirmed payload of t, mined as txHash in block.
+func confirmedEvent(t db.Transfer, txHash string, block uint64) *eventsv1.TransferConfirmed {
+	return &eventsv1.TransferConfirmed{
+		IntentKey: t.IntentKey, Kind: t.Kind, From: t.FromAddress, To: t.ToAddress, AmountBase: t.AmountBase,
+		Nonce: uint64(t.Nonce), TxHash: txHash, BlockNumber: block, //nolint:gosec // G115: checked non-negative by the schema
+	}
 }
 
 // Fail marks a reverted transfer failed and writes transfer.failed{reverted}. Its nonce was used by the reverted
