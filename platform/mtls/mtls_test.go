@@ -14,12 +14,14 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/devca"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 )
 
-var now = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+// The handshakes check validity against the wall clock, so the certificates are issued from it too.
+var now = clock.System().Now()
 
 // pki is a CA, a second CA nobody trusts, and the files each side reads.
 type pki struct {
