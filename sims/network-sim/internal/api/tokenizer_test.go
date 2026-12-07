@@ -1,6 +1,7 @@
 package api
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -40,5 +41,23 @@ func TestLimiter_BurstOf10Then20AMinute(t *testing.T) {
 	}
 	if total != 20 {
 		t.Errorf("%d calls over a minute once the burst is spent, want 20", total)
+	}
+}
+
+func TestLimiter_FullMapRefusesNewKeysAndServesKnownOnes(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	l := newLimiter(clk)
+	for i := range maxBuckets {
+		l.full[strconv.Itoa(i)] = clk.Now().Add(tokenInterval)
+	}
+	if wait, ok := l.allow("new"); ok || wait != tokenInterval || len(l.full) != maxBuckets {
+		t.Errorf("a new key at the cap: allowed %v, wait %v, %d buckets", ok, wait, len(l.full))
+	}
+	if _, ok := l.allow("7"); !ok {
+		t.Error("a known key at the cap was refused")
+	}
+	clk.Advance(tokenInterval)
+	if _, ok := l.allow("new"); !ok || len(l.full) != 2 {
+		t.Errorf("once the buckets refill, a new key: allowed %v with %d buckets, want the refilled ones dropped", ok, len(l.full))
 	}
 }

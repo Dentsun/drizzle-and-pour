@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 )
 
 func (a *acq) preflight(t *testing.T, origin string) *httptest.ResponseRecorder {
@@ -54,6 +56,23 @@ func TestPreflight_AllowedOrigin_Answers204WithOrigin(t *testing.T) {
 			}
 		}
 	}
+}
+
+func preflightResult(rec *httptest.ResponseRecorder) (string, error) {
+	if rec.Code != http.StatusNoContent {
+		return "", fmt.Errorf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	return rec.Header().Get("Access-Control-Allow-Origin") + " " + rec.Header().Get("Access-Control-Allow-Headers"), nil
+}
+
+func TestPreflight_Duplicate(t *testing.T) {
+	a := newAcq(t)
+	idempotencytest.Duplicate(t, func() (string, error) { return preflightResult(a.preflight(t, shopOrigin)) })
+}
+
+func TestPreflight_Concurrent(t *testing.T) {
+	a := newAcq(t)
+	idempotencytest.Concurrent(t, 8, func() (string, error) { return preflightResult(a.preflight(t, shopOrigin)) })
 }
 
 func TestPreflight_UnknownOrigin_NoCORSHeaders(t *testing.T) {

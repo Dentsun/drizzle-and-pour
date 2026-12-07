@@ -16,13 +16,14 @@ import (
 
 // The browser tokenizer (ADR 0087): a payer's browser on a merchant's page calls the payment-token route directly, so
 // the merchant only ever receives the token. Each merchant allows its own page origins; there is no wildcard and no
-// credentials, and every caller, browser or server, is rate limited per client and merchant.
+// credentials, and every call that passes the origin check, browser or server, is rate limited per client and merchant.
 
 const (
 	// tokenBurst and tokenInterval are the payment-token limit per client and merchant: a burst of 10, then 20 a minute.
 	tokenBurst    = 10
 	tokenInterval = 3 * time.Second
-	// maxBuckets bounds the limiter's memory: past it, buckets that have refilled are dropped.
+	// maxBuckets bounds the limiter's memory. At the cap, buckets that have refilled are dropped; if none has, a new
+	// key waits, since merchant IDs only need to be well formed and one client could otherwise make keys at will.
 	maxBuckets = 100_000
 )
 
@@ -49,11 +50,14 @@ func (l *limiter) allow(key string) (time.Duration, bool) {
 	if wait := at.Sub(now) - (tokenBurst-1)*tokenInterval; wait > 0 {
 		return wait, false
 	}
-	if len(l.full) >= maxBuckets {
+	if _, known := l.full[key]; !known && len(l.full) >= maxBuckets {
 		for k, t := range l.full {
 			if !t.After(now) {
 				delete(l.full, k)
 			}
+		}
+		if len(l.full) >= maxBuckets {
+			return tokenInterval, false
 		}
 	}
 	l.full[key] = at.Add(tokenInterval)

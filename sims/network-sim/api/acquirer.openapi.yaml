@@ -74,8 +74,9 @@ paths:
         `Vary: Origin`. A call with no `Origin` header (server to server) is not checked against
         the origins.
 
-        Every call, browser or server, is rate-limited per client address and merchant: a burst
-        of 10, then 20 a minute (429 with `Retry-After`).
+        Every call that passes the origin check, browser or server, is rate-limited per client
+        address and merchant: a burst of 10, then 20 a minute (429 with `Retry-After`). A request
+        without a usable `Idempotency-Key` is refused (400) before either check.
 
         The token is bound to one merchant, one checkout session, a maximum amount, a currency and
         an expiry time that is at most five minutes after the call. It is random and spent by the
