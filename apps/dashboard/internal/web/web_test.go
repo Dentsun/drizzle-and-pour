@@ -43,6 +43,8 @@ type fakeAccounts struct {
 	subaccounts map[string]string
 	activity    map[string]string // GET /v1/accounts/{id}/transactions by cursor
 	email       string            // the JSON fragment /v1/me adds after account_ids
+	address     string            // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
+	patches     []string          // bodies of PATCH /v1/accounts/{id}
 }
 
 func newFake() *fakeAccounts {
@@ -130,6 +132,25 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.account)
 		}
 	})
+	mux.HandleFunc("PATCH /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			body, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.patches = append(f.patches, string(body))
+			f.mu.Unlock()
+			reply(w, 200, f.account)
+		}
+	})
+	mux.HandleFunc("GET /v1/accounts/{id}/deposit-address", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r) {
+			return
+		}
+		if f.address == "" {
+			reply(w, 404, `{"reason":"not_found","message":"no such account"}`)
+			return
+		}
+		reply(w, 200, `{"address":"`+f.address+`"}`)
+	})
 	mux.HandleFunc("GET /v1/accounts/{id}/sub-accounts", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
 			reply(w, 200, f.subaccounts[r.URL.Query().Get("cursor")])
@@ -146,19 +167,22 @@ func (f *fakeAccounts) handler() http.Handler {
 type rig struct {
 	t    *testing.T
 	fake *fakeAccounts
+	bank *fakeBank
 	web  http.Handler
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	f := newFake()
+	f, b := newFake(), newFakeBank()
 	api := httptest.NewServer(f.handler())
 	t.Cleanup(api.Close)
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
+	bank := httptest.NewServer(b.handler())
+	t.Cleanup(bank.Close)
+	h, err := web.New(web.Deps{AccountsURL: api.URL, BankSimURL: bank.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rig{t: t, fake: f, web: h}
+	return &rig{t: t, fake: f, bank: b, web: h}
 }
 
 func (g *rig) do(method, path string, form url.Values, bearer string, hdr ...string) *httptest.ResponseRecorder {
@@ -481,7 +505,7 @@ func TestPages_ExpiredSession_PollingRequestIsToldToRedirect(t *testing.T) {
 func TestPages_AccountsAPIDown_ShowsANoticeAndKeepsPolling(t *testing.T) {
 	f := newFake()
 	api := httptest.NewServer(f.handler())
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	h, err := web.New(web.Deps{AccountsURL: api.URL, BankSimURL: "http://127.0.0.1:9161", HTTP: api.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

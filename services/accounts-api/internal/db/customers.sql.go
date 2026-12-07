@@ -105,3 +105,39 @@ func (q *Queries) GetCustomerEmail(ctx context.Context, id uuid.UUID) (string, e
 	err := row.Scan(&email)
 	return email, err
 }
+
+const setAccountMode = `-- name: SetAccountMode :one
+update accounts set mode = $1
+ where id = $2 and customer_id = $3
+returning id, customer_id, ledger_account_id, funding_source, mode, status
+`
+
+type SetAccountModeParams struct {
+	Mode       string
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type SetAccountModeRow struct {
+	ID              uuid.UUID
+	CustomerID      uuid.UUID
+	LedgerAccountID uuid.UUID
+	FundingSource   string
+	Mode            string
+	Status          string
+}
+
+// Scoped by the token's customer like GetAccountForCustomer: a foreign account is no row, and nothing changes.
+func (q *Queries) SetAccountMode(ctx context.Context, arg SetAccountModeParams) (SetAccountModeRow, error) {
+	row := q.db.QueryRow(ctx, setAccountMode, arg.Mode, arg.ID, arg.CustomerID)
+	var i SetAccountModeRow
+	err := row.Scan(
+		&i.ID,
+		&i.CustomerID,
+		&i.LedgerAccountID,
+		&i.FundingSource,
+		&i.Mode,
+		&i.Status,
+	)
+	return i, err
+}

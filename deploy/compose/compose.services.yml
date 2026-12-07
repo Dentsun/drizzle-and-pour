@@ -109,6 +109,8 @@ services:
       DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
+      # Only the deposit address calls treasury, and the client dials lazily, so treasury is not a depends_on.
+      DRIZZLE_TREASURY_TARGET: treasury:9131
       # The same variable and placeholder as bank-sim's below, so the two always agree.
       DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
     ports:
@@ -348,7 +350,8 @@ services:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9151"]
 
-  # Reads only accounts-api, over REST (ADR 0058); no database, no keys.
+  # Reads accounts-api over REST (ADR 0058) and sends Add funds to bank-sim; no database, no keys. bank-sim is not a
+  # depends_on: only that button needs it.
   dashboard:
     <<: *service
     build:
@@ -360,6 +363,7 @@ services:
     environment:
       DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
       DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
+      DRIZZLE_DASHBOARD_BANK_SIM_URL: http://bank-sim:9161
     ports:
       - "127.0.0.1:${DRIZZLE_DASHBOARD_PORT:-8092}:8092"
     healthcheck:

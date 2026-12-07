@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -60,15 +61,23 @@ func run(ctx context.Context) error {
 	}
 	defer pool.Close()
 
-	// Plaintext gRPC: the ledger is on the same host or network in v1.
+	// Plaintext gRPC: the ledger and treasury are on the same host or network in v1. Both clients connect lazily, so
+	// treasury need not be up for accounts-api to start.
 	conn, err := grpc.NewClient(cfg.LedgerTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
 	if err != nil {
 		return fmt.Errorf("ledger client %s: %w", cfg.LedgerTarget, err)
 	}
 	defer func() { _ = conn.Close() }()
+	treasuryConn, err := grpc.NewClient(cfg.TreasuryTarget, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+	if err != nil {
+		return fmt.Errorf("treasury client %s: %w", cfg.TreasuryTarget, err)
+	}
+	defer func() { _ = treasuryConn.Close() }()
 
-	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System())
+	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), treasuryv1.NewTreasuryServiceClient(treasuryConn),
+		cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System())
 	if err != nil {
 		return err
 	}
@@ -101,7 +110,7 @@ func run(ctx context.Context) error {
 			slog.Error("accounts-api shutdown", "err", err)
 		}
 	}()
-	slog.Info("accounts-api listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "ledger", cfg.LedgerTarget)
+	slog.Info("accounts-api listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "ledger", cfg.LedgerTarget, "treasury", cfg.TreasuryTarget)
 	if err := httpSrv.Serve(lis); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

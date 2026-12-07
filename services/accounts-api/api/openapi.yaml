@@ -1028,7 +1028,8 @@ components:
           type: string
           description: >-
             The posting type, such as adjustment, capture or clearing. A move between the main balance and a
-            sub-account is subaccount_allocate or subaccount_return.
+            sub-account is subaccount_allocate or subaccount_return. A deposit from the chain is deposit_usdc in
+            usdc_visible mode and deposit in usd mode, which names no USDC.
         business_date:
           type: string
           description: YYYY-MM-DD.

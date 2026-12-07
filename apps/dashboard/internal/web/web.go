@@ -1,9 +1,10 @@
-// Package web serves the dashboard's pages: sign up and log in, the account, its sub-accounts and its holds and postings. The
-// pages are a thin client of accounts-api over REST and keep no state: the session is the API's JWT in an HTTP-only
-// cookie, and every poll asks the API again.
+// Package web serves the dashboard's pages: sign up and log in, the account (with Add funds and the account mode), its
+// sub-accounts and its holds and postings. The pages are a thin client of accounts-api over REST and keep no state: the
+// session is the API's JWT in an HTTP-only cookie, and every poll asks the API again. Add funds asks bank-sim for a
+// simulated inbound transfer; the balance moves only when bank-sim's webhook reaches accounts-api.
 //
-// shortcut: v0 has no Kafka consumer or payment timeline, no buttons that drive the simulators, no operations view and no
-// "Connect Allowance". They need data accounts-api does not expose; add them with the live dashboard (M7).
+// shortcut: v0 has no Kafka consumer or payment timeline, no operations view and no "Connect Allowance". They need data
+// accounts-api does not expose; add them with the live dashboard (M7).
 package web
 
 import (
@@ -41,20 +42,24 @@ var static embed.FS
 // Deps are what the pages need. HTTP defaults to a client with a timeout and Now to the wall clock.
 type Deps struct {
 	AccountsURL string
-	HTTP        *http.Client
-	Now         func() time.Time
+	// BankSimURL is where Add funds sends its simulated bank transfer.
+	BankSimURL string
+	HTTP       *http.Client
+	Now        func() time.Time
 }
 
 type server struct {
-	api *client
-	now func() time.Time
+	api  *client
+	bank *client
+	now  func() time.Time
 }
 
-// New returns the dashboard's routes. It fails when AccountsURL is not an http or https URL.
+// New returns the dashboard's routes. It fails when AccountsURL or BankSimURL is not an http or https URL.
 func New(d Deps) (http.Handler, error) {
-	u, err := url.Parse(d.AccountsURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("web: the accounts-api URL %q is not an http(s) URL", d.AccountsURL)
+	for name, raw := range map[string]string{"accounts-api": d.AccountsURL, "bank-sim": d.BankSimURL} {
+		if u, err := url.Parse(raw); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("web: the %s URL %q is not an http(s) URL", name, raw)
+		}
 	}
 	hc := d.HTTP
 	if hc == nil {
@@ -64,7 +69,11 @@ func New(d Deps) (http.Handler, error) {
 	if now == nil {
 		now = time.Now
 	}
-	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}, now: now}
+	s := &server{
+		api:  &client{name: "accounts-api", base: strings.TrimRight(d.AccountsURL, "/"), http: hc},
+		bank: &client{name: "bank-sim", base: strings.TrimRight(d.BankSimURL, "/"), http: hc},
+		now:  now,
+	}
 
 	mux := http.NewServeMux()
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST from
@@ -80,6 +89,8 @@ func New(d Deps) (http.Handler, error) {
 	// A poll of the account page leaves the sub-account shelf alone, so its sideways scroll survives.
 	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity",
 		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
+	page("POST "+addFundsPath, s.addFunds)
+	page("POST "+modePath, s.setMode)
 	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
 		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",

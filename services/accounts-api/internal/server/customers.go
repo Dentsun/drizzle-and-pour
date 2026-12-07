@@ -48,14 +48,19 @@ func internalFailure(op string, err error) *refusal {
 }
 
 // ledgerFailure answers a failed ledger call: a ledger that cannot be reached is 503, anything else a bug here.
-func ledgerFailure(op string, err error) *refusal {
+func ledgerFailure(op string, err error) *refusal { return upstreamFailure("ledger", op, err) }
+
+// upstreamFailure answers a failed gRPC call to service: one that cannot be reached is 503 <service>_unavailable,
+// anything else a bug here.
+func upstreamFailure(service, op string, err error) *refusal {
+	reason := service + "_unavailable"
 	switch status.Code(err) {
 	case codes.Canceled:
-		slog.Info("ledger call cancelled, the client left", "op", op)
-		return &refusal{http.StatusServiceUnavailable, "ledger_unavailable", "the request was cancelled"}
+		slog.Info(service+" call cancelled, the client left", "op", op)
+		return &refusal{http.StatusServiceUnavailable, reason, "the request was cancelled"}
 	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted:
-		slog.Warn("ledger unavailable", "op", op, "code", status.Code(err).String())
-		return &refusal{http.StatusServiceUnavailable, "ledger_unavailable", "the ledger is unavailable, retry"}
+		slog.Warn(service+" unavailable", "op", op, "code", status.Code(err).String())
+		return &refusal{http.StatusServiceUnavailable, reason, "the " + service + " is unavailable, retry"}
 	}
 	return internalFailure(op, err)
 }

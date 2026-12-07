@@ -14,14 +14,15 @@ import (
 
 const maxReply = 1 << 20
 
-// apiError is a refusal from accounts-api ({"reason","message"}).
+// apiError is a refusal from accounts-api ({"reason","message"}) or bank-sim, which names no reason the pages read.
 type apiError struct {
+	from   string
 	status int
 	reason string
 }
 
 func (e *apiError) Error() string {
-	return fmt.Sprintf("accounts-api: %s (HTTP %d)", e.reason, e.status)
+	return fmt.Sprintf("%s: %s (HTTP %d)", e.from, e.reason, e.status)
 }
 
 func isStatus(err error, status int) bool {
@@ -55,6 +56,7 @@ type (
 	account struct {
 		ID       string `json:"id"`
 		Currency string `json:"currency"`
+		Mode     string `json:"mode"`
 		balance
 	}
 	subaccount struct {
@@ -92,8 +94,9 @@ type credentials struct {
 	Password string `json:"password"`
 }
 
-// client is the dashboard's only dependency: accounts-api over REST.
+// client is one REST dependency: accounts-api, or bank-sim for Add funds. name says which in errors.
 type client struct {
+	name string
 	base string
 	http *http.Client
 }
@@ -132,7 +135,7 @@ func (c *client) call(ctx context.Context, method, path, bearer, idemKey string,
 	if resp.StatusCode/100 != 2 {
 		var refusal struct{ Reason string }
 		_ = json.Unmarshal(raw, &refusal)
-		return &apiError{status: resp.StatusCode, reason: refusal.Reason}
+		return &apiError{from: c.name, status: resp.StatusCode, reason: refusal.Reason}
 	}
 	if out == nil {
 		return nil
@@ -172,6 +175,38 @@ func (c *client) account(ctx context.Context, bearer, id string) (account, error
 	var a account
 	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id), bearer, "", nil, &a)
 	return a, err
+}
+
+// setMode sets the account mode, usd or usdc_visible.
+func (c *client) setMode(ctx context.Context, bearer, id, mode string) error {
+	return c.call(ctx, http.MethodPatch, "/v1/accounts/"+url.PathEscape(id), bearer, "", map[string]string{"mode": mode}, nil)
+}
+
+// depositAddress is the account's deposit address; accounts-api answers it in usdc_visible mode only.
+func (c *client) depositAddress(ctx context.Context, bearer, id string) (string, error) {
+	var a struct {
+		Address string `json:"address"`
+	}
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id)+"/deposit-address", bearer, "", nil, &a)
+	return a.Address, err
+}
+
+// bankTransfer is bank-sim's record of an inbound transfer; its webhook to accounts-api is what moves the balance.
+type bankTransfer struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// sendBankTransfer asks bank-sim (c is the bank-sim client) for an inbound transfer to the account. The same key and
+// body return the same transfer.
+func (c *client) sendBankTransfer(ctx context.Context, key, accountID string, cents int64) (bankTransfer, error) {
+	in := struct {
+		AccountID string `json:"account_id"`
+		Amount    int64  `json:"amount_minor"`
+	}{accountID, cents}
+	var t bankTransfer
+	err := c.call(ctx, http.MethodPost, "/v1/transfers", "", key, in, &t)
+	return t, err
 }
 
 // maxSubaccountPages bounds one page view; more sub-accounts than this many pages hold are cut off and the page says so.

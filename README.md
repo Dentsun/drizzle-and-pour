@@ -79,7 +79,7 @@ flowchart TB
 Not drawn, to keep the picture readable:
 
 - **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard will use them for live updates (from M7; v0 polls `accounts-api`, ADR 0058).
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` only for now (v0, ADR 0058); its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` (v0, ADR 0058) and sends its Add funds transfers to `bank-sim`; its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
 - **Internal links:** treasury to signer is the one mutual-TLS link (ADR 0083): the signer, which holds the keys, answers only a client with treasury's certificate. Every other internal link is plaintext inside the private network.
 - **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts and `pour` runs `recon`.
 
@@ -155,7 +155,7 @@ platform/        shared Go packages, no business rules
 proto/, gen/     gRPC and event contracts, generated code
 contracts/       Foundry project for the mock USDC token
 deploy/          Docker Compose and k3s manifests
-test/            end-to-end, chaos and load suites
+test/            end-to-end, chaos, load and browser (ui) suites
 docs/adr/        architecture decision records
 ```
 

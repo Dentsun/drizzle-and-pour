@@ -32,6 +32,9 @@ type Config struct {
 	PANKey []byte
 	// LedgerTarget is the ledger's gRPC address (DRIZZLE_LEDGER_TARGET, default localhost:9101).
 	LedgerTarget string
+	// TreasuryTarget is treasury's gRPC address, for the deposit address in usdc_visible mode (DRIZZLE_TREASURY_TARGET,
+	// default localhost:9131).
+	TreasuryTarget string
 	// BankWebhookSecret verifies the bank webhook's signature (DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET, required, at least
 	// 16 bytes). bank-sim signs with the same value.
 	BankWebhookSecret []byte
@@ -67,7 +70,8 @@ func Load() (Config, error) {
 	}
 	return Config{
 		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
-		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), BankWebhookSecret: webhookSecret,
+		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
+		BankWebhookSecret: webhookSecret,
 	}, nil
 }
 

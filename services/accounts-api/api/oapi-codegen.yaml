@@ -4,12 +4,8 @@ generate:
   models: true
   chi-server: true
 output: ../internal/api/api.gen.go
-# Contract-only operations (M6 contracts): no handler exists yet, and a generated route without one would break
-# `var _ api.ServerInterface = (*Server)(nil)`. The task that serves each one removes its id from this list.
-# receiveBankWebhook stays here although it is served: its body is a oneOf, and oapi-codegen v2.9.0 writes union helpers
-# that need oapi-codegen/runtime v1.9 (Go 1.26). server.go routes it by hand and internal/bank reads the body.
+# receiveBankWebhook is served but not generated: its body is a oneOf, and oapi-codegen v2.9.0 writes union helpers that
+# need oapi-codegen/runtime v1.9 (Go 1.26). server.go routes it by hand and internal/bank reads the body.
 output-options:
   exclude-operation-ids:
     - receiveBankWebhook
-    - updateAccount
-    - getDepositAddress
