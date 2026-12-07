@@ -133,7 +133,7 @@ sequenceDiagram
   CH-->>N: payment seen at 10 confirmations
   PR->>N: GET /v1/settlements/date until settled (bounded wait)
   PR->>R: Run (recon:date): records, transfer, advice, assets
-  Note over O,R: an unknown card, an advice mismatch, a failed transfer or an unverified transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks
+  Note over O,R: an unknown card, an advice mismatch, a failed, cancelled or unverified transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks. After transfer_failed or transfer_cancelled, drizzlectl retry-settlement (RetrySettlement) pays the day once more under settlement:date:n. After transfer_unverified, drizzlectl resolve-unverified (ResolveUnverified) has treasury confirm the transfer or spend its nonce
 ```
 
 ## Repository layout
