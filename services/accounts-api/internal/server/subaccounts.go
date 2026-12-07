@@ -38,9 +38,8 @@ func ledgerReason(err error) commonv1.Reason {
 	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
-// moveBetween posts an agent_allocate or agent_return (the ledger keeps those names) of minor from one account code to the
-// other under key and returns
-// the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
+// moveBetween posts a two-entry transaction of type typ (such as agent_allocate, whose name the ledger keeps) of minor
+// from one account code to the other under key and returns the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
 func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (*ledgerv1.Transaction, error) {
 	ref, err := structpb.NewStruct(reference)
 	if err != nil {

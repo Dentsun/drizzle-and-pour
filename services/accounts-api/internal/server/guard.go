@@ -11,11 +11,12 @@ import (
 
 // publicRoutes are the only routes served without a bearer token ("METHOD pattern"). Everything else is denied by
 // default: oapi-codegen v2.9.0 leaves no security marker in its chi output, so the list lives here. The token exchange
-// is public because it authenticates the client itself, with HTTP Basic.
+// is public because it authenticates the client itself, with HTTP Basic, and the bank webhook because its body is signed.
 var publicRoutes = map[string]bool{
-	"POST /v1/customers":   true,
-	"POST /v1/sessions":    true,
-	"POST /v1/oauth/token": true,
+	"POST /v1/customers":     true,
+	"POST /v1/sessions":      true,
+	"POST /v1/oauth/token":   true,
+	"POST /v1/webhooks/bank": true,
 }
 
 // subaccountsScope is the one client scope (ADR 0051).

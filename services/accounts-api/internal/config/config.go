@@ -15,6 +15,9 @@ const MinJWTKeyBytes = 32
 // MinPANKeyBytes is the shortest card number HMAC key accepted: the size of the hash output.
 const MinPANKeyBytes = 32
 
+// MinWebhookSecretBytes is the shortest bank webhook secret accepted, the same floor bank-sim applies.
+const MinWebhookSecretBytes = 16
+
 // Config is accounts-api's runtime configuration.
 type Config struct {
 	// Addr is the HTTP listen address (DRIZZLE_ACCOUNTS_ADDR, default 127.0.0.1:8090).
@@ -29,9 +32,13 @@ type Config struct {
 	PANKey []byte
 	// LedgerTarget is the ledger's gRPC address (DRIZZLE_LEDGER_TARGET, default localhost:9101).
 	LedgerTarget string
+	// BankWebhookSecret verifies the bank webhook's signature (DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET, required, at least
+	// 16 bytes). bank-sim signs with the same value.
+	BankWebhookSecret []byte
 }
 
-// Load reads the configuration; empty or unset variables mean the default, except the JWT key, which has none.
+// Load reads the configuration; empty or unset variables mean the default, except the keys and the webhook secret, which
+// have none.
 func Load() (Config, error) {
 	cfg, err := pg.LoadConfig()
 	if err != nil {
@@ -54,9 +61,13 @@ func Load() (Config, error) {
 	case len(panKey) < MinPANKeyBytes:
 		return Config{}, fmt.Errorf("config: DRIZZLE_PAN_HMAC_KEY must be at least %d bytes", MinPANKeyBytes)
 	}
+	webhookSecret := []byte(os.Getenv("DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET"))
+	if len(webhookSecret) < MinWebhookSecretBytes {
+		return Config{}, fmt.Errorf("config: DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET is required and must be at least %d bytes; bank-sim signs with the same value", MinWebhookSecretBytes)
+	}
 	return Config{
 		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
-		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), BankWebhookSecret: webhookSecret,
 	}, nil
 }
 

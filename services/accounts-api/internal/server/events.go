@@ -14,12 +14,14 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
 
-// Outbox aggregate types, which pick the topics drizzle.account.v1, drizzle.card.v1 and drizzle.subaccount.v1. Account and
-// sub-account events are keyed by the account ID and card events by the card ID, so each stream stays in order.
+// Outbox aggregate types, which pick the topics drizzle.account.v1, drizzle.card.v1, drizzle.subaccount.v1 and
+// drizzle.bank.v1. Account and sub-account events are keyed by the account ID, card events by the card ID and bank events
+// by the bank's ID, so each stream stays in order.
 const (
 	aggregateAccount    = "account"
 	aggregateCard       = "card"
 	aggregateSubaccount = "subaccount"
+	aggregateBank       = "bank"
 )
 
 // publish writes one event to the outbox in tx, so it commits or rolls back with the state change. The trace is the
