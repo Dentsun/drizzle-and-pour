@@ -158,7 +158,8 @@ func TestGetOnChainBalances_CountsDustAndPending(t *testing.T) {
 	for _, p := range resp.GetPending() {
 		pending[p.GetRef()] = p
 	}
-	pendingRef := sweep.Ref(e.DepositOf(t, pendingTx).TxHash, 0)
+	pd := e.DepositOf(t, pendingTx)
+	pendingRef := sweep.Ref(pd.TxHash, pd.LogIndex)
 	if len(pending) != 2 || pending[pendingRef].GetKind() != "deposit" || pending[pendingRef].GetAmountBase() != 2_500_000 ||
 		pending[settlement].GetKind() != "settlement" || pending[settlement].GetAmountBase() != usdc.BaseFromCents(100) {
 		t.Fatalf("pending %v, want the detected deposit and the unconfirmed settlement only (no sweep leg)", resp.GetPending())

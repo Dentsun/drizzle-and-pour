@@ -27,12 +27,14 @@ type fixture struct {
 	starter *treasurytest.FakeStarter
 }
 
-// setup starts an Env and seeds the scanner's cursor at the head, before any deposit is made.
+// setup starts an Env and seeds the scanner's cursor at the head, before any deposit is made. The seed is ten blocks
+// past the StartCents mint, so a reorg step-back (at most ten blocks) never reaches it and posts it as capital.
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	e := treasurytest.Start(t)
 	f := &fixture{Env: e, starter: &treasurytest.FakeStarter{}}
 	f.scan = e.Scanner(f.starter)
+	e.Anvil.Mine(10)
 	f.tick(t)
 	return f
 }
