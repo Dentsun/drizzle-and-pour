@@ -12,15 +12,23 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/ethclient"
+
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/watcher"
 )
 
-const shutdownGrace = 10 * time.Second
+const (
+	shutdownGrace = 10 * time.Second
+	// settlementPoll is shorter than two Anvil blocks and far under a public chain's, so a payment is noticed within a block or two of its tenth confirmation.
+	settlementPoll = 2 * time.Second
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -60,6 +68,13 @@ func run(ctx context.Context) error {
 	if err := sim.SetMerchantKeys(ctx, pool, cfg.MerchantKeys); err != nil {
 		return err
 	}
+	// Dialing over HTTP connects on the first call, so the chain can come up after network-sim.
+	chain, err := ethclient.DialContext(ctx, cfg.RPCURL)
+	if err != nil {
+		return err
+	}
+	defer chain.Close()
+	go watcher.New(pool, chain, common.HexToAddress(cfg.TokenAddress), common.HexToAddress(cfg.SettlementAddress), clk).Run(ctx, settlementPoll)
 	handler := api.New(s, pool, clk)
 	go handler.RunSweep(ctx, time.Minute)
 	srv := &http.Server{Addr: cfg.Addr, Handler: handler.Routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}

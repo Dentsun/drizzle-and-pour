@@ -128,3 +128,33 @@ select * from clearing_files where business_date = @business_date;
 
 -- name: GetClearingFileBySource :one
 select * from clearing_files where source = @source;
+
+-- name: LockSettlementScan :one
+-- Takes the cursor's row lock, so one poller scans at a time.
+select next_block from settlement_scan for update;
+
+-- name: SetSettlementScan :exec
+update settlement_scan set next_block = @next_block;
+
+-- name: InsertSettlement :exec
+insert into settlements (tx_hash, log_index, block_number, amount_base, created_at)
+values (@tx_hash, @log_index, @block_number, @amount_base, @now)
+on conflict (tx_hash, log_index) do nothing;
+
+-- name: ListUnmatchedSettlements :many
+select id from settlements where business_date is null order by id;
+
+-- name: MatchSettlement :exec
+-- Marks the oldest closed day with no payment yet whose net, in base units, is this log's amount. A zero net is never
+-- matched: a zero log would pay every empty day.
+update settlements s set business_date = (
+  select f.business_date from clearing_files f
+  where f.net_minor > 0 and f.net_minor * 10000 = s.amount_base
+    and not exists (select 1 from settlements o where o.business_date = f.business_date)
+  order by f.business_date limit 1)
+where s.id = @id and s.business_date is null;
+
+-- name: GetSettlementStatus :one
+select f.net_minor, coalesce(s.tx_hash, '')::text as tx_hash
+from clearing_files f left join settlements s on s.business_date = f.business_date
+where f.business_date = @business_date;
