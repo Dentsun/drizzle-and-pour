@@ -14,7 +14,10 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -518,4 +521,43 @@ func TestTransfer_SignerRefused_CancelsNonce_NextTransferConfirms(t *testing.T) 
 			Nonce: uint64(b.Nonce), TxHash: ob.TxHash, BlockNumber: ob.BlockNumber, //nolint:gosec // G115: as above
 		}},
 	)
+}
+
+// runTransfer runs the whole Transfer workflow on e's real activities, mining ten blocks whenever Await starts, and
+// returns the workflow's error.
+func runTransfer(t *testing.T, e *treasurytest.Env, key string) error {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterActivity(e.Acts)
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "Await" {
+			e.Anvil.Mine(10)
+		}
+	})
+	env.ExecuteWorkflow(transfer.Transfer, key)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	return env.GetWorkflowError()
+}
+
+func TestTransfer_BadReceipt_NeverLeftSubmitted(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 400)
+	// The signed call data still moves the planned amount, so the mined Transfer log no longer matches the row.
+	if _, err := e.DB.Owner.Exec(context.Background(), `update transfers set amount_base = amount_base + 1 where intent_key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runTransfer(t, e, key)
+	if err == nil {
+		t.Fatal("workflow succeeded, want it to end unverified")
+	}
+	if s := e.Transfer(t, key).Status; s != "unverified" {
+		t.Fatalf("status %s after %v, want unverified, never left submitted", s, err)
+	}
+	requireEvents(t, e, treasurytest.Event{AggregateID: key, Type: "transfer.failed", Payload: &eventsv1.TransferFailed{
+		IntentKey: key, Reason: "unverified", Kind: "settlement", BusinessDate: "2026-12-05",
+	}})
 }
