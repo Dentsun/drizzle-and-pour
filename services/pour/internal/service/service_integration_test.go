@@ -74,7 +74,7 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() {
 		_ = tc.TerminateWorkflow(context.Background(), dayclose.WorkflowID(e.date), "", "test ended")
 	})
-	e.svc = service.New(pool, tc, queue, clk)
+	e.svc = service.New(pool, tc, queue, clk, e.treasury)
 	return e
 }
 
@@ -415,7 +415,7 @@ func insertBatch(t *testing.T, db *pourtest.DB, date, status string, reason any)
 
 func TestResumeDay_NotBlocked_FailedPrecondition(t *testing.T) {
 	db := pourtest.New(t)
-	svc := service.New(db.AppPool(2), nil, "unused", clock.System())
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System(), nil)
 	if _, err := svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: "2026-12-04"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("ResumeDay of a date never closed: %v, want NotFound", err)
 	}
@@ -427,7 +427,7 @@ func TestResumeDay_NotBlocked_FailedPrecondition(t *testing.T) {
 
 func TestResumeDay_BadFile_FailedPrecondition(t *testing.T) {
 	db := pourtest.New(t)
-	svc := service.New(db.AppPool(2), nil, "unused", clock.System())
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System(), nil)
 	insertBatch(t, db, "2026-12-05", "blocked", "bad_file")
 	if _, err := svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: "2026-12-05"}); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("ResumeDay of a bad_file block: %v, want FailedPrecondition", err)
@@ -435,7 +435,7 @@ func TestResumeDay_BadFile_FailedPrecondition(t *testing.T) {
 }
 
 func TestGetBatch_Unknown_NotFound(t *testing.T) {
-	svc := service.New(pourtest.New(t).AppPool(2), nil, "unused", clock.System())
+	svc := service.New(pourtest.New(t).AppPool(2), nil, "unused", clock.System(), nil)
 	_, err := svc.GetBatch(t.Context(), &pourv1.GetBatchRequest{BusinessDate: "2026-12-05"})
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("GetBatch: %v, want NotFound", err)

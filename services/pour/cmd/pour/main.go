@@ -119,7 +119,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
 	srv := grpcx.NewServer()
-	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk))
+	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk, treasuryv1.NewTreasuryServiceClient(treasuryConn)))
 	slog.Info("pour listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "temporal", cfg.TemporalTarget)
 	return srv.Serve(ctx, lis)
 }

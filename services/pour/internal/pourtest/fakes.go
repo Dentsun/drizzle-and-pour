@@ -295,12 +295,13 @@ type FakeTreasury struct {
 	transfers    map[string]*treasuryv1.Transfer
 	effects      map[string]int
 	loseOnce     map[string]bool
+	startAs      map[string]string
 	calls        []*treasuryv1.SendSettlementRequest
 }
 
 // NewFakeTreasury returns a FakeTreasury holding nothing, with no buffer.
 func NewFakeTreasury() *FakeTreasury {
-	return &FakeTreasury{transfers: map[string]*treasuryv1.Transfer{}, effects: map[string]int{}, loseOnce: map[string]bool{}}
+	return &FakeTreasury{transfers: map[string]*treasuryv1.Transfer{}, effects: map[string]int{}, loseOnce: map[string]bool{}, startAs: map[string]string{}}
 }
 
 // SetBalance sets treasury's USDC in cents.
@@ -329,6 +330,13 @@ func (f *FakeTreasury) AutoUnverify() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.autoUnverify = true
+}
+
+// StartAs makes the transfer stored under key start with status; it wins over AutoConfirm and AutoUnverify.
+func (f *FakeTreasury) StartAs(key, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startAs[key] = status
 }
 
 // LoseReplyOnce makes the first SendSettlement under key store its transfer, then fail with Unavailable.
@@ -363,6 +371,8 @@ func (f *FakeTreasury) SendSettlement(_ context.Context, in *treasuryv1.SendSett
 		t = &treasuryv1.Transfer{IntentKey: in.GetIntentKey(), Kind: "settlement", To: in.GetToAddress(), AmountBase: base,
 			TxHash: "0x" + hex.EncodeToString(sum[:]), Status: "submitted"}
 		switch {
+		case f.startAs[in.GetIntentKey()] != "":
+			t.Status = f.startAs[in.GetIntentKey()]
 		case f.autoUnverify:
 			t.Status = "unverified"
 		case f.autoConfirm:
