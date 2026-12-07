@@ -47,7 +47,10 @@ type Scanner struct {
 	ChainID        uint64
 	Treasury       common.Address
 	CapitalSources []common.Address
-	Confirmations  int
+	// RampProvider is the mock ramp provider; its transfers to treasury are stored as kind ramp and never posted (the
+	// Ramp workflow posts ramp_in). The zero address means the ramp is off.
+	RampProvider  common.Address
+	Confirmations int
 }
 
 // Run ticks every interval until ctx is done. A failed or timed-out tick is logged and the next one tries again.
@@ -185,7 +188,7 @@ func (s *Scanner) store(ctx context.Context, tx pgx.Tx, q *db.Queries, l types.L
 	}
 	toAddr, toIsDeposit := addrs[to.Hex()]
 	_, fromIsDeposit := addrs[from.Hex()]
-	kind, ok := Classify(to, from, s.Treasury, toIsDeposit, fromIsDeposit, s.CapitalSources)
+	kind, ok := Classify(to, from, s.Treasury, toIsDeposit, fromIsDeposit, s.CapitalSources, s.RampProvider)
 	if !ok {
 		return nil
 	}
@@ -213,8 +216,8 @@ func (s *Scanner) store(ctx context.Context, tx pgx.Tx, q *db.Queries, l types.L
 }
 
 // confirm checks every detected row against the canonical chain: a block hash that changed means the log is orphaned;
-// the same hash at the confirmation count makes it final, with its block time stored. The sweep leg is only recorded,
-// a deposit under one cent ends as dust, and the rest wait to be posted. deposit.confirmed goes out in the same
+// the same hash at the confirmation count makes it final, with its block time stored. The sweep and ramp legs are only
+// recorded (never dust), a deposit under one cent ends as dust, and the rest wait to be posted. deposit.confirmed goes out in the same
 // transaction, for customer deposits only.
 func (s *Scanner) confirm(ctx context.Context, head uint64, addrs map[string]db.DepositAddress) error {
 	q := db.New(s.Pool)
@@ -246,7 +249,7 @@ func (s *Scanner) confirm(ctx context.Context, head uint64, addrs map[string]db.
 			continue
 		}
 		next := "confirmed"
-		if r.Kind != KindSweep && r.CreditedMinor == 0 {
+		if r.Kind != KindSweep && r.Kind != KindRamp && r.CreditedMinor == 0 {
 			next = "dust"
 		}
 		blockTime := time.Unix(int64(h.Time), 0).UTC() //nolint:gosec // G115: a block timestamp fits int64
