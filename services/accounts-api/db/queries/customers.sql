@@ -7,6 +7,9 @@ returning id;
 -- name: GetCustomerByEmail :one
 select id, password_hash from customers where email = @email;
 
+-- name: GetCustomerEmail :one
+select email from customers where id = @id;
+
 -- name: CreateAccount :exec
 insert into accounts (id, customer_id, ledger_account_id) values (@id, @customer_id, @ledger_account_id);
 

@@ -174,12 +174,12 @@ func TestOAuthToken_ClientTokenReachesSubaccountRoutesAndNamesTheClient(t *testi
 	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", token, "", "")), &me); err != nil {
 		t.Fatal(err)
 	}
-	if me.ClientId == nil || *me.ClientId != cl.Id || me.Scopes == nil || (*me.Scopes)[0] != "sub-accounts" || len(me.AccountIds) != 1 || me.AccountIds[0] != c.AccountID {
-		t.Errorf("me = %+v, want the client, its scope and the customer's account", me)
+	if me.ClientId == nil || *me.ClientId != cl.Id || me.Scopes == nil || (*me.Scopes)[0] != "sub-accounts" || len(me.AccountIds) != 1 || me.AccountIds[0] != c.AccountID || me.Email != nil {
+		t.Errorf("me = %+v, want the client, its scope, the customer's account and no email", me)
 	}
 	var own api.Me
-	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", c.Token, "", "")), &own); err != nil || own.ClientId != nil || own.Scopes != nil {
-		t.Errorf("a customer's own me = %+v (%v), want no client", own, err)
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", "/v1/me", c.Token, "", "")), &own); err != nil || own.ClientId != nil || own.Scopes != nil || own.Email == nil || *own.Email != "alice@example.com" {
+		t.Errorf("a customer's own me = %+v (%v), want no client and the customer's email", own, err)
 	}
 	e.mustDo(t, http.StatusOK, "GET", "/v1/accounts/"+c.AccountID.String(), token, "", "")
 	var used api.ApiClientList

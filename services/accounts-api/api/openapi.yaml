@@ -1023,6 +1023,9 @@ components:
           description: Present when the token is an API client's.
           items:
             type: string
+        email:
+          type: string
+          description: The customer's email. Present only when the token is the customer's own, never an API client's.
     ApiClientRequest:
       type: object
       required: [name, scopes]
