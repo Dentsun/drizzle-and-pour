@@ -51,17 +51,17 @@ func (c Config) Transaction(key *Key, req *signerv1.SignTransactionRequest) (*ty
 	if key == nil || key.Purpose != signerv1.KeyPurpose_KEY_PURPOSE_TREASURY {
 		return nil, unknownKey
 	}
-	if req.GetChainId() != uint64(c.Domain.ChainID) || !isAddress(req.GetTo()) ||
+	if new(big.Int).SetUint64(req.GetChainId()).Cmp(big.NewInt(c.Domain.ChainID)) != 0 || !isAddress(req.GetTo()) ||
 		req.GetValueWei() < 0 || req.GetMaxFeePerGas() < 0 || req.GetMaxPriorityFeePerGas() < 0 {
 		return nil, malformed
 	}
 	to := common.HexToAddress(req.GetTo())
-	switch {
-	case to == key.Address:
+	switch to {
+	case key.Address:
 		if req.GetValueWei() != 0 || len(req.GetData()) != 0 {
 			return nil, tokenNotAllowed
 		}
-	case to == c.Domain.Token:
+	case c.Domain.Token:
 		if req.GetValueWei() != 0 {
 			return nil, tokenNotAllowed
 		}
