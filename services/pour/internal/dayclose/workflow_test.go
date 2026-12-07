@@ -47,7 +47,7 @@ type standIns struct {
 	liquidityShort     int  // EnsureLiquidity fails retryably this many times
 	rampFailed         int  // EnsureLiquidity then answers ramp_failed (non-retryable) this many times
 	rearms             []int32
-	sendFails          int  // SendSettlement fails this many times after treasury stored the intent
+	sendFails          int // SendSettlement fails this many times after treasury stored the intent
 	sends              []dayclose.SendInput
 	transferPending    int                                // WaitTransfer fails retryably this many times
 	transferFailed     bool                               // WaitTransfer answers failed while set
