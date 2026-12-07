@@ -4,3 +4,10 @@ generate:
   models: true
   chi-server: true
 output: ../internal/api/api.gen.go
+# Contract-only operations (M6 contracts): no handler exists yet, and a generated route without one would break
+# `var _ api.ServerInterface = (*Server)(nil)`. The task that serves each one removes its id from this list.
+output-options:
+  exclude-operation-ids:
+    - receiveBankWebhook
+    - updateAccount
+    - getDepositAddress

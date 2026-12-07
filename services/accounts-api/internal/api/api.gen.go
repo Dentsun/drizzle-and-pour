@@ -241,6 +241,7 @@ func (e SubaccountPatchStatus) Valid() bool {
 
 // Account defines model for Account.
 type Account struct {
+	// AvailableMinor Can be negative after an ACH return, as clearing can also leave it.
 	AvailableMinor int64                `json:"available_minor"`
 	Currency       string               `json:"currency"`
 	CustomerId     openapi_types.UUID   `json:"customer_id"`
@@ -248,8 +249,11 @@ type Account struct {
 	HeldMinor      int64                `json:"held_minor"`
 	Id             openapi_types.UUID   `json:"id"`
 	Mode           AccountMode          `json:"mode"`
-	PostedMinor    int64                `json:"posted_minor"`
-	Status         AccountStatus        `json:"status"`
+
+	// Overdrawn True when available_minor is below zero. Computed at read time, never stored.
+	Overdrawn   bool          `json:"overdrawn"`
+	PostedMinor int64         `json:"posted_minor"`
+	Status      AccountStatus `json:"status"`
 }
 
 // AccountFundingSource defines model for Account.FundingSource.
