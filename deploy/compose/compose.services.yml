@@ -344,6 +344,8 @@ services:
       DRIZZLE_POUR_TARGET: pour:9121
       DRIZZLE_TREASURY_TARGET: treasury:9131
       DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+      # The bank leg reads bank-sim's statement; no depends_on: a run that cannot reach it answers Unavailable.
+      DRIZZLE_RECON_BANK_SIM_TARGET: http://bank-sim:9161
     ports:
       - "127.0.0.1:${DRIZZLE_RECON_PORT:-9151}:9151"
     healthcheck:
