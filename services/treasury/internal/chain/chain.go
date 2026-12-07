@@ -1,0 +1,135 @@
+// Package chain is treasury's only way to the chain: the Adapter interface and its EVM implementation over ethclient.
+package chain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+
+	"github.com/ethereum/go-ethereum"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
+)
+
+// Adapter is what treasury needs from the chain. Block numbers are absolute heights; amounts are token base units.
+type Adapter interface {
+	// PendingNonce is the address's next nonce counting the pool; it seeds the nonces table on first use.
+	PendingNonce(ctx context.Context, addr common.Address) (uint64, error)
+	// NonceAt is the address's nonce after the given block.
+	NonceAt(ctx context.Context, addr common.Address, block uint64) (uint64, error)
+	// SuggestFees is the node's EIP-1559 fee cap and tip: maxFee = 2*baseFee + tip.
+	SuggestFees(ctx context.Context) (maxFee, tip int64, err error)
+	// Send submits a signed transaction. A transaction the node already has, or whose nonce is already used, counts as
+	// sent and returns nil: the receipt lookup tells which one was mined.
+	Send(ctx context.Context, raw []byte) error
+	// Receipt is the transaction's receipt, or nil when it is not mined or its block is no longer canonical.
+	Receipt(ctx context.Context, hash common.Hash) (*types.Receipt, error)
+	// Head is the newest block number.
+	Head(ctx context.Context) (uint64, error)
+	// TokenBalance is the owner's token balance after the given block.
+	TokenBalance(ctx context.Context, owner common.Address, block uint64) (int64, error)
+}
+
+// EVM implements Adapter over a JSON-RPC client.
+type EVM struct {
+	c     *ethclient.Client
+	token common.Address
+}
+
+// NewEVM returns the adapter for the token at token.
+func NewEVM(c *ethclient.Client, token common.Address) *EVM { return &EVM{c: c, token: token} }
+
+var _ Adapter = (*EVM)(nil)
+
+func height(block uint64) *big.Int { return new(big.Int).SetUint64(block) }
+
+// PendingNonce implements Adapter.
+func (e *EVM) PendingNonce(ctx context.Context, addr common.Address) (uint64, error) {
+	return e.c.PendingNonceAt(ctx, addr)
+}
+
+// NonceAt implements Adapter.
+func (e *EVM) NonceAt(ctx context.Context, addr common.Address, block uint64) (uint64, error) {
+	return e.c.NonceAt(ctx, addr, height(block))
+}
+
+// SuggestFees implements Adapter.
+func (e *EVM) SuggestFees(ctx context.Context) (maxFee, tip int64, err error) {
+	head, err := e.c.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	if head.BaseFee == nil {
+		return 0, 0, errors.New("chain: the newest block has no base fee (not EIP-1559)")
+	}
+	tipWei, err := e.c.SuggestGasTipCap(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	fee := new(big.Int).Add(new(big.Int).Mul(head.BaseFee, big.NewInt(2)), tipWei)
+	if !fee.IsInt64() {
+		return 0, 0, fmt.Errorf("chain: fee cap %s wei does not fit int64", fee)
+	}
+	return fee.Int64(), tipWei.Int64(), nil
+}
+
+// Send implements Adapter.
+func (e *EVM) Send(ctx context.Context, raw []byte) error {
+	tx := new(types.Transaction)
+	if err := tx.UnmarshalBinary(raw); err != nil {
+		return fmt.Errorf("chain: decode raw transaction: %w", err)
+	}
+	if err := e.c.SendTransaction(ctx, tx); err != nil && !isSubmitted(err) {
+		return err
+	}
+	return nil
+}
+
+// isSubmitted reports a send error that means the node has, or has mined, a transaction on this nonce already.
+// "replacement transaction underpriced" is not one: the node holds another transaction and refused this one.
+func isSubmitted(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "already known") || strings.Contains(text, "nonce too low")
+}
+
+// Receipt implements Adapter.
+func (e *EVM) Receipt(ctx context.Context, hash common.Hash) (*types.Receipt, error) {
+	r, err := e.c.TransactionReceipt(ctx, hash)
+	if errors.Is(err, ethereum.NotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	h, err := e.c.HeaderByNumber(ctx, r.BlockNumber)
+	if errors.Is(err, ethereum.NotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if h.Hash() != r.BlockHash { // a reorg replaced the block; the node may still serve the stale receipt
+		return nil, nil
+	}
+	return r, nil
+}
+
+// Head implements Adapter.
+func (e *EVM) Head(ctx context.Context) (uint64, error) { return e.c.BlockNumber(ctx) }
+
+// TokenBalance implements Adapter.
+func (e *EVM) TokenBalance(ctx context.Context, owner common.Address, block uint64) (int64, error) {
+	out, err := e.c.CallContract(ctx, ethereum.CallMsg{To: &e.token, Data: usdc.PackBalanceOf(owner)}, height(block))
+	if err != nil {
+		return 0, err
+	}
+	return usdc.UnpackBalance(out)
+}

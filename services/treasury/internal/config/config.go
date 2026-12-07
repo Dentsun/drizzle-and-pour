@@ -1,0 +1,83 @@
+// Package config reads treasury's DRIZZLE_ environment variables.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+)
+
+// Config is treasury's runtime configuration. A malformed value is an error, never a silent default.
+type Config struct {
+	// PG connects as the treasury_app role. Host and port come from DRIZZLE_PG_HOST and _PORT; the user, password and
+	// database come only from DRIZZLE_TREASURY_PG_*, because DRIZZLE_PG_USER is the table owner.
+	PG pg.Config
+	// Addr is the gRPC listen address (DRIZZLE_TREASURY_ADDR, default 127.0.0.1:9131).
+	Addr string
+	// TemporalTarget is the Temporal frontend (DRIZZLE_TEMPORAL_TARGET, default localhost:7233).
+	TemporalTarget string
+	// SignerTarget is the signer's gRPC address (DRIZZLE_SIGNER_TARGET, default localhost:9141).
+	SignerTarget string
+	// ChainID is the chain transactions are signed for (DRIZZLE_CHAIN_ID, default 31337, Anvil).
+	ChainID uint64
+	// ChainRPCURL is the chain's JSON-RPC endpoint (DRIZZLE_CHAIN_RPC_URL, default http://127.0.0.1:8545). It may carry
+	// a provider key, so it is never logged.
+	ChainRPCURL string
+	// USDC is the token contract (DRIZZLE_USDC_ADDRESS, default the first deployment from Anvil's first account).
+	USDC common.Address
+	// Confirmations is how many blocks make a transfer final (DRIZZLE_TREASURY_CONFIRMATIONS, default 10, at least 1).
+	Confirmations int
+	// StuckAfter is how long a sent transaction may go without a receipt before it is signed again with higher fees
+	// (DRIZZLE_TREASURY_STUCK_AFTER, a Go duration, default 2m).
+	StuckAfter time.Duration
+	// BufferMinor is the cents EnsureLiquidity wants on top of the net (DRIZZLE_TREASURY_BUFFER_MINOR, default 5000).
+	BufferMinor int64
+}
+
+// Load reads the configuration; empty or unset variables mean the default.
+func Load() (Config, error) {
+	pgCfg, err := pg.LoadConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	pgCfg.User = env("DRIZZLE_TREASURY_PG_USER", "treasury_app")
+	pgCfg.Password = env("DRIZZLE_TREASURY_PG_PASSWORD", "treasury_app")
+	pgCfg.Database = env("DRIZZLE_TREASURY_PG_DATABASE", "treasury")
+	cfg := Config{
+		PG:             pgCfg,
+		Addr:           env("DRIZZLE_TREASURY_ADDR", "127.0.0.1:9131"),
+		TemporalTarget: env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
+		SignerTarget:   env("DRIZZLE_SIGNER_TARGET", "localhost:9141"),
+		ChainRPCURL:    env("DRIZZLE_CHAIN_RPC_URL", "http://127.0.0.1:8545"),
+	}
+	if cfg.ChainID, err = strconv.ParseUint(env("DRIZZLE_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID == 0 {
+		return Config{}, fmt.Errorf("DRIZZLE_CHAIN_ID must be a positive integer")
+	}
+	token := env("DRIZZLE_USDC_ADDRESS", "0x5FbDB2315678afecb367f032d93F642f64180aa3")
+	if !common.IsHexAddress(token) {
+		return Config{}, fmt.Errorf("DRIZZLE_USDC_ADDRESS %q is not a hex address", token)
+	}
+	cfg.USDC = common.HexToAddress(token)
+	if cfg.Confirmations, err = strconv.Atoi(env("DRIZZLE_TREASURY_CONFIRMATIONS", "10")); err != nil || cfg.Confirmations < 1 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CONFIRMATIONS must be an integer of at least 1")
+	}
+	if cfg.StuckAfter, err = time.ParseDuration(env("DRIZZLE_TREASURY_STUCK_AFTER", "2m")); err != nil || cfg.StuckAfter <= 0 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_STUCK_AFTER must be a positive Go duration, like 2m")
+	}
+	if cfg.BufferMinor, err = strconv.ParseInt(env("DRIZZLE_TREASURY_BUFFER_MINOR", "5000"), 10, 64); err != nil || cfg.BufferMinor < 0 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_BUFFER_MINOR must be an integer of at least 0")
+	}
+	return cfg, nil
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
