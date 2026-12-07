@@ -233,13 +233,19 @@ services:
       DRIZZLE_SIGNER_CAP_MINOR: ${DRIZZLE_SIGNER_CAP_MINOR:-}
       DRIZZLE_SIGNER_EIP712_NAME: ${DRIZZLE_SIGNER_EIP712_NAME:-}
       DRIZZLE_SIGNER_EIP712_VERSION: ${DRIZZLE_SIGNER_EIP712_VERSION:-}
+      # mTLS only (ADR 0083): `make certs` writes these, and `make up` runs it first.
+      DRIZZLE_SIGNER_TLS_CERT: /certs/signer.pem
+      DRIZZLE_SIGNER_TLS_KEY: /certs/signer-key.pem
+      DRIZZLE_SIGNER_TLS_CLIENT_CA: /certs/ca.pem
     ports:
       - "127.0.0.1:${DRIZZLE_SIGNER_PORT:-9141}:9141"
     volumes:
       - signer-tokens:/var/lib/signer-tokens
+      - ../certs/dev:/certs:ro
+    # The signer answers only treasury, so its health check presents treasury's certificate.
     healthcheck:
       <<: *probe
-      test: ["CMD", "/probe", "127.0.0.1:9141"]
+      test: ["CMD", "/probe", "-cert", "/certs/treasury.pem", "-key", "/certs/treasury-key.pem", "-ca", "/certs/ca.pem", "127.0.0.1:9141"]
 
   # The only chain client: the gRPC server, the Transfer and Sweep worker and the block scanner in one binary. It does not
   # depend on the chain stack, so a run against a testnet needs no Anvil; `make` starts `chain` first instead, because
@@ -278,8 +284,14 @@ services:
       DRIZZLE_TREASURY_CAPITAL_SOURCES: ${DRIZZLE_TREASURY_CAPITAL_SOURCES:-}
       DRIZZLE_TREASURY_EIP712_NAME: ${DRIZZLE_TREASURY_EIP712_NAME:-}
       DRIZZLE_TREASURY_EIP712_VERSION: ${DRIZZLE_TREASURY_EIP712_VERSION:-}
+      # The signer link is the one mTLS link; ledger stays plaintext inside the private network.
+      DRIZZLE_TREASURY_TLS_CERT: /certs/treasury.pem
+      DRIZZLE_TREASURY_TLS_KEY: /certs/treasury-key.pem
+      DRIZZLE_TREASURY_TLS_CA: /certs/ca.pem
     ports:
       - "127.0.0.1:${DRIZZLE_TREASURY_PORT:-9131}:9131"
+    volumes:
+      - ../certs/dev:/certs:ro
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9131"]

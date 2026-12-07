@@ -48,8 +48,8 @@ const (
 	pourAddr       = "127.0.0.1:9121"
 	treasuryAddr   = "127.0.0.1:9131"
 	reconAddr      = "127.0.0.1:9151"
-	// signerAddr is always a container: no host process listens here.
-	signerAddr = "127.0.0.1:9141"
+	// SignerAddr is always a container: no host process listens here. It serves only mTLS clients named treasury.
+	SignerAddr = "127.0.0.1:9141"
 )
 
 // chainURL is the Compose Anvil, which the host-process treasury and the tests share; DRIZZLE_ANVIL_PORT moves it like Compose.
@@ -162,8 +162,12 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		// The chain URL is set here, not inherited: a testnet URL in the developer's environment must not reach the e2e run.
 		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
-			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + signerAddr,
+			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + SignerAddr,
 			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
+			// The same dev certificates the signer container mounts (make certs, run by host-stack).
+			"DRIZZLE_TREASURY_TLS_CERT=" + filepath.Join(root, "deploy", "certs", "dev", "treasury.pem"),
+			"DRIZZLE_TREASURY_TLS_KEY=" + filepath.Join(root, "deploy", "certs", "dev", "treasury-key.pem"),
+			"DRIZZLE_TREASURY_TLS_CA=" + filepath.Join(root, "deploy", "certs", "dev", "ca.pem"),
 		}},
 		{"recon", "./services/recon/cmd/recon", reconAddr, []string{
 			"DRIZZLE_RECON_ADDR=" + reconAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POUR_TARGET=" + pourAddr, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
@@ -207,7 +211,7 @@ func attach(ctx context.Context) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr, signerAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr, SignerAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
 			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
 		}
@@ -409,7 +413,7 @@ func checkInfra() error {
 		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
 		{"localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")},
 		{"127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545")},
-		{"127.0.0.1", strings.TrimPrefix(signerAddr, "127.0.0.1:")},
+		{"127.0.0.1", strings.TrimPrefix(SignerAddr, "127.0.0.1:")},
 	} {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
 		if err != nil {

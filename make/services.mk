@@ -8,7 +8,8 @@ COMPOSE_ENV = $(if $(filter services,$(STACKS)),--env-file $(SERVICE_KEYS))
 # and the chain stack's token-deploy): what runs is what ships. Layer caching keeps an unchanged rebuild fast.
 COMPOSE_UP_FLAGS = --build
 
-up: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
+# The services stack also mounts the dev mTLS certificates (certs.mk).
+up: $(if $(COMPOSE_ENV),$(SERVICE_KEYS) certs)
 
 # Compose only needs the variables to be set to read the file, so down takes placeholders and writes no key file.
 down: COMPOSE_ENV =
@@ -28,7 +29,7 @@ SIGNER_STACKS = postgres kafka temporal chain services
 SIGNER_FILES = $(addprefix -f deploy/compose/compose.,$(addsuffix .yml,$(SIGNER_STACKS)))
 
 .PHONY: host-stack
-host-stack: $(SERVICE_KEYS)
+host-stack: $(SERVICE_KEYS) certs
 	$(MAKE) up STACKS="$(HOST_STACKS)"
 	$(MAKE) migrate
 	$(MAKE) connectors
