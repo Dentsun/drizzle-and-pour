@@ -4,8 +4,9 @@
 SERVICE_KEYS := deploy/compose/.env.services
 COMPOSE_ENV = $(if $(filter services,$(STACKS)),--env-file $(SERVICE_KEYS))
 
-# Compose builds an image only when it is missing, so naming the services stack rebuilds: what runs is what ships.
-COMPOSE_UP_FLAGS = $(if $(filter services,$(STACKS)),--build)
+# Compose builds an image only when it is missing, so up always rebuilds the images of the files it joins (the services,
+# and the chain stack's token-deploy): what runs is what ships. Layer caching keeps an unchanged rebuild fast.
+COMPOSE_UP_FLAGS = --build
 
 up: $(if $(COMPOSE_ENV),$(SERVICE_KEYS))
 
