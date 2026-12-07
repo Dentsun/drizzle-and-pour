@@ -104,7 +104,7 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, date time.Time, key str
 	if day.Chain.GetBlockNumber() > math.MaxInt64 {
 		return nil, fmt.Errorf("block number %d out of range", day.Chain.GetBlockNumber())
 	}
-	block := int64(day.Chain.GetBlockNumber())
+	block := int64(day.Chain.GetBlockNumber()) //nolint:gosec // G115: checked just above
 	prevID, err := q.LastRunID(ctx)
 	if err != nil {
 		return nil, err
