@@ -53,12 +53,14 @@ type Server struct {
 	panKey []byte
 	// fingerprintKey keys the HMAC that fingerprints a sign-up body, which holds the password.
 	fingerprintKey []byte
+	// webhookSecret keys the bank webhook's signature (DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET, ADR 0089).
+	webhookSecret []byte
 }
 
 var _ api.ServerInterface = (*Server)(nil)
 
-// New returns a Server. jwtKey and panKey must already be checked for length (config does).
-func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey []byte, clk clock.Clock) (*Server, error) {
+// New returns a Server. jwtKey, panKey and webhookSecret must already be checked for length (config does).
+func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey, webhookSecret []byte, clk clock.Clock) (*Server, error) {
 	hasher, err := auth.NewHasher()
 	if err != nil {
 		return nil, err
@@ -66,7 +68,7 @@ func New(pool *pgxpool.Pool, ledger Ledger, jwtKey, panKey []byte, clk clock.Clo
 	// A separate key, so the signing key never keys anything else.
 	mac := hmac.New(sha256.New, jwtKey)
 	mac.Write([]byte("accounts-api idempotency fingerprint"))
-	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil)}, nil
+	return &Server{pool: pool, ledger: ledger, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil), webhookSecret: webhookSecret}, nil
 }
 
 // Handler returns the router: /healthz and /readyz are open; every /v1 route runs the auth guard before the generated
@@ -90,6 +92,8 @@ func (s *Server) Handler(ready func(context.Context) error) http.Handler {
 	r.Group(func(v1 chi.Router) {
 		v1.Use(limitBody, noStore, s.guard, trace)
 		api.HandlerWithOptions(s, api.ChiServerOptions{BaseRouter: v1, ErrorHandlerFunc: badParameter})
+		// Not generated: api/oapi-codegen.yaml says why.
+		v1.Post("/v1/webhooks/bank", s.ReceiveBankWebhook)
 	})
 	return r
 }

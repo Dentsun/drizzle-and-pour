@@ -55,6 +55,7 @@ func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.Accou
 		Id: account.ID, CustomerId: account.CustomerID, Currency: b.GetCurrency(),
 		Mode: api.AccountMode(account.Mode), Status: api.AccountStatus(account.Status), FundingSource: api.AccountFundingSource(account.FundingSource),
 		PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor(),
+		Overdrawn: b.GetAvailableMinor() < 0,
 	})
 }
 

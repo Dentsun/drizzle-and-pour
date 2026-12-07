@@ -45,7 +45,7 @@ func newEnvWithPool(t *testing.T, conns int32) *env {
 	db := accountstest.New(t)
 	fake, client := accountstest.StartFakeLedger(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
-	srv, err := server.New(db.AppPool(conns), client, bytes.Repeat([]byte("k"), 32), testPANKey, clk)
+	srv, err := server.New(db.AppPool(conns), client, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clk)
 	if err != nil {
 		t.Fatal(err)
 	}

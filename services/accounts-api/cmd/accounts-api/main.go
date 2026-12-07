@@ -68,7 +68,7 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = conn.Close() }()
 
-	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, cfg.PANKey, clock.System())
+	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System())
 	if err != nil {
 		return err
 	}

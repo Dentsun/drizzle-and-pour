@@ -31,6 +31,16 @@ type ApiClient struct {
 	CreatedAt  time.Time
 }
 
+type BankTransfer struct {
+	BankTransferID string
+	Kind           string
+	AccountID      uuid.UUID
+	AmountMinor    int64
+	ReturnOf       *string
+	Status         string
+	CreatedAt      time.Time
+}
+
 type Card struct {
 	ID               uuid.UUID
 	AccountID        uuid.UUID
