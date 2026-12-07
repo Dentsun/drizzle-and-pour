@@ -19,6 +19,8 @@ Shared Go packages used by every service. A package belongs here only if two or 
 | `grpcx` | gRPC server with the health service, graceful shutdown and OpenTelemetry tracing (health checks are not traced); client setup comes later | built |
 | `otel` | `Setup` installs OTLP HTTP trace and metric exporters, the W3C propagator and a JSON `slog` default with `trace_id` and `span_id`; `Traceparent` and `ContextWithTraceparent` carry a span through the outbox row and the Kafka header (ADR 0024) | built |
 | `settlementkey` | A day's settlement intent keys: `Key(date, n)` builds `settlement:<date>` (n = 1) or `settlement:<date>:<n>` (an operator's retry), and `Parse` accepts only the canonical form; `treasury`, `pour` and `drizzlectl` parse keys with it | built |
+| `mtls` | `ServerConfig` (requires a client certificate from the given CA that names one DNS SAN) and `ClientConfig` (trusts only the given CA), TLS 1.3 only; the treasury-to-signer link (ADR 0083) | built |
+| `devca` | A CA held in memory (its key is never encoded) and `Issue` for server or client leaves; `tools/devca` (`make certs`) and the mTLS tests use it | built |
 | `ids` | Dropped: call `uuid.NewV7()` from `github.com/google/uuid`, or let Postgres 18 generate `uuidv7()` (ADR 0024) | dropped |
 | `config` | Dropped: each service loads its own `DRIZZLE_` variables as `pg.LoadConfig` does; add a package if that gets repetitive (ADR 0024) | dropped |
 
