@@ -25,25 +25,25 @@ const (
 // fakeAccounts is an accounts-api stand-in. It checks the bearer, counts the customers it creates by Idempotency-Key and
 // serves whatever pages the test sets.
 type fakeAccounts struct {
-	mu       sync.Mutex
-	bearer   string // the one token it accepts
-	expired  bool   // answers every authenticated call 401
-	logInErr bool   // answers log-in 503
-	created  int    // customers created
-	keys     map[string]bool
-	calls    []string
-	account  string // JSON of GET /v1/accounts/{id}
-	agents   map[string]string
-	activity string
+	mu          sync.Mutex
+	bearer      string // the one token it accepts
+	expired     bool   // answers every authenticated call 401
+	logInErr    bool   // answers log-in 503
+	created     int    // customers created
+	keys        map[string]bool
+	calls       []string
+	account     string // JSON of GET /v1/accounts/{id}
+	subaccounts map[string]string
+	activity    string
 }
 
 func newFake() *fakeAccounts {
 	return &fakeAccounts{ //nolint:gosec // G101: a made-up token for the fake
-		bearer:   "jwt-for-ada",
-		keys:     map[string]bool{},
-		account:  `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
-		agents:   map[string]string{"": `{"agents":[]}`},
-		activity: `{"holds":[],"transactions":[]}`,
+		bearer:      "jwt-for-ada",
+		keys:        map[string]bool{},
+		account:     `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
+		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
+		activity:    `{"holds":[],"transactions":[]}`,
 	}
 }
 
@@ -117,9 +117,9 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.account)
 		}
 	})
-	mux.HandleFunc("GET /v1/accounts/{id}/agents", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/accounts/{id}/sub-accounts", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.agents[r.URL.Query().Get("cursor")])
+			reply(w, 200, f.subaccounts[r.URL.Query().Get("cursor")])
 		}
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
@@ -283,39 +283,42 @@ func TestLogin_SetsTheSessionAndGoesToTheAccount(t *testing.T) {
 
 func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	g := newRig(t)
-	g.fake.agents[""] = `{"agents":[
+	g.fake.subaccounts[""] = `{"subaccounts":[
 		{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}},
 		{"id":"a2","name":"Booker","status":"frozen","balance":{"posted_minor":900,"held_minor":701,"available_minor":199}}]}`
 	rec := g.get("/account")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d", rec.Code)
 	}
-	// posted 123.45, held 25.00, available 98.45, held by the two agents 3.00 + 7.01
+	// posted 123.45, held 25.00, available 98.45, held by the two sub-accounts 3.00 + 7.01
 	mustContain(t, rec.Body.String(), "123.45 USD", "25.00 USD", "98.45 USD", "10.01 USD", `hx-get="/account"`, `hx-trigger="every 2s"`)
 }
 
-func TestAccount_AgentListCutOff_SaysTheTotalIsShort(t *testing.T) {
+func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
 	g := newRig(t)
-	g.fake.agents[""] = `{"agents":[],"next_cursor":"p2"}`
-	g.fake.agents["p2"] = `{"agents":[],"next_cursor":"p3"}`
-	g.fake.agents["p3"] = `{"agents":[],"next_cursor":"p4"}`
-	g.fake.agents["p4"] = `{"agents":[],"next_cursor":"p5"}`
-	mustContain(t, g.get("/account").Body.String(), "Held by agents covers the newest agents only")
+	g.fake.subaccounts[""] = `{"subaccounts":[],"next_cursor":"p2"}`
+	g.fake.subaccounts["p2"] = `{"subaccounts":[],"next_cursor":"p3"}`
+	g.fake.subaccounts["p3"] = `{"subaccounts":[],"next_cursor":"p4"}`
+	g.fake.subaccounts["p4"] = `{"subaccounts":[],"next_cursor":"p5"}`
+	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts covers the newest sub-accounts only")
 }
 
-func TestAccount_NoAgents_ShowsZeroHeldByAgents(t *testing.T) {
+func TestAccount_NoSubaccounts_ShowsZeroHeldBySubaccounts(t *testing.T) {
 	g := newRig(t)
-	mustContain(t, g.get("/account").Body.String(), "Held by agents", "0.00 USD")
+	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts", "0.00 USD")
 }
 
-func TestAgents_RendersEachSubAccountAcrossPages(t *testing.T) {
+func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
 	g := newRig(t)
-	g.fake.agents[""] = `{"agents":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
-	g.fake.agents["page2"] = `{"agents":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
-	body := g.get("/agents").Body.String()
+	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
+	g.fake.subaccounts["page2"] = `{"subaccounts":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
+	body := g.get("/sub-accounts").Body.String()
 	mustContain(t, body, "Shopper", "active", "50.00 USD", "47.00 USD", "Booker &lt;b&gt;", "closing", "-0.05 USD")
 	if strings.Contains(body, "<b>") {
-		t.Error("an agent name must be escaped")
+		t.Error("a sub-account name must be escaped")
+	}
+	if rec := g.get("/agents"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET /agents = %d, want 404: the old page is gone", rec.Code)
 	}
 }
 
@@ -355,7 +358,7 @@ func TestPage_PollingRequest_GetsTheFragmentOnly(t *testing.T) {
 
 func TestPages_NoSession_RedirectToLogin(t *testing.T) {
 	g := newRig(t)
-	for _, p := range []string{"/account", "/agents", "/transactions"} {
+	for _, p := range []string{"/account", "/sub-accounts", "/transactions"} {
 		rec := g.do("GET", p, nil, "")
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
 			t.Errorf("GET %s without a session = %d to %q, want 303 to /login", p, rec.Code, rec.Header().Get("Location"))
@@ -376,7 +379,7 @@ func TestPages_NoSession_DoNotTouchTheCookie(t *testing.T) {
 func TestPages_ExpiredSession_RedirectToLoginAndClearTheCookie(t *testing.T) {
 	g := newRig(t)
 	g.fake.expired = true
-	for _, p := range []string{"/account", "/agents", "/transactions"} {
+	for _, p := range []string{"/account", "/sub-accounts", "/transactions"} {
 		rec := g.get(p)
 		c := sessionCookie(rec)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" || c == nil || c.MaxAge >= 0 {
@@ -438,7 +441,7 @@ func TestSignup_LogInFails_ShowsTheLogInFormWithANote(t *testing.T) {
 
 func TestPages_NeverShowTheToken(t *testing.T) {
 	g := newRig(t)
-	for _, p := range []string{"/account", "/agents", "/transactions"} {
+	for _, p := range []string{"/account", "/sub-accounts", "/transactions"} {
 		if strings.Contains(g.get(p).Body.String(), g.fake.bearer) {
 			t.Errorf("%s shows the session token", p)
 		}

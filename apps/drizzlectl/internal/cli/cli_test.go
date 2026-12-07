@@ -95,10 +95,10 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 		reply(201, map[string]any{"id": "card-1", "number": number, "expiry": "2912", "status": "active"})
 	case r.Method == "PATCH":
 		reply(200, map[string]any{"id": "card-1"})
-	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/agents"):
+	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/sub-accounts"):
 		reply(201, map[string]any{
-			"agent": map[string]any{"id": "agent-1", "status": "active", "allocation": map[string]any{"requested_minor": body["opening_allocation_minor"], "status": "allocated"}},
-			"card":  map[string]any{"id": "card-2", "number": "4000000000000002", "expiry": "2912"},
+			"subaccount": map[string]any{"id": "sub-1", "status": "active", "allocation": map[string]any{"requested_minor": body["opening_allocation_minor"], "status": "allocated"}},
+			"card":       map[string]any{"id": "card-2", "number": "4000000000000002", "expiry": "2912"},
 		})
 	case strings.HasSuffix(r.URL.Path, "/transactions"):
 		reply(200, map[string]any{"holds": []map[string]any{{"lifecycle_id": "000000000000001", "held_minor": 450}}, "transactions": []any{}})
@@ -252,21 +252,24 @@ func TestCommands_NeedALogin(t *testing.T) {
 	}
 }
 
-func TestAgentCreate_SendsTheAllocationInCents(t *testing.T) {
+func TestSubaccountCreate_SendsTheAllocationInCents(t *testing.T) {
 	e := newEnv(t)
 	e.login()
-	if code := e.run("agent", "create", "--account", "acct-1", "--name", "shopper", "--ref", "agent-ref-1", "--allocate", "20.00"); code != 0 {
+	if code := e.run("sub-account", "create", "--account", "acct-1", "--name", "shopper", "--ref", "sub-ref-1", "--allocate", "20.00"); code != 0 {
 		t.Fatalf("exit %d: %s", code, e.err.String())
 	}
-	body := e.calls("POST", "/v1/accounts/acct-1/agents")[0].body
-	if body["name"] != "shopper" || body["external_ref"] != "agent-ref-1" || body["opening_allocation_minor"] != float64(2000) {
-		t.Errorf("body %v, want name, external_ref and 2000 cents", body)
+	body := e.calls("POST", "/v1/accounts/acct-1/sub-accounts")[0].body
+	if body["name"] != "shopper" || body["reference"] != "sub-ref-1" || body["opening_allocation_minor"] != float64(2000) {
+		t.Errorf("body %v, want name, reference and 2000 cents", body)
 	}
-	if out := e.out.String(); !strings.Contains(out, "agent-1") || !strings.Contains(out, "4000000000000002") {
-		t.Errorf("output %q, want the agent id and card number", out)
+	if out := e.out.String(); !strings.Contains(out, "subaccount_id sub-1") || !strings.Contains(out, "4000000000000002") {
+		t.Errorf("output %q, want the sub-account id and card number", out)
 	}
-	if code := e.run("agent", "create", "--account", "acct-1", "--name", "n", "--ref", "r", "--allocate", "1.005"); code == 0 {
+	if code := e.run("sub-account", "create", "--account", "acct-1", "--name", "n", "--ref", "r", "--allocate", "1.005"); code == 0 {
 		t.Error("an allocation of 1.005 was accepted")
+	}
+	if code := e.run("agent", "create", "--account", "acct-1", "--name", "n", "--ref", "r"); code == 0 {
+		t.Error("the removed agent command still runs")
 	}
 }
 

@@ -1,4 +1,4 @@
-// Command drizzlectl is the operator CLI: sign up, log in, issue cards and agents, fund an account, tap a card, play the
+// Command drizzlectl is the operator CLI: sign up, log in, issue cards and sub-accounts, fund an account, tap a card, play the
 // card scenarios and read a balance. Run it with no arguments for the commands.
 package main
 
