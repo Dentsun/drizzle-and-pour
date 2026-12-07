@@ -59,6 +59,7 @@ services:
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
     volumes:
       - ./obs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./obs/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "127.0.0.1:${DRIZZLE_GRAFANA_PORT:-3000}:3000"
     mem_limit: 270m
