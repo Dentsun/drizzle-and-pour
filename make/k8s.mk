@@ -54,7 +54,9 @@ k8s-apply:
 	$(KUBECTL) -n $(K8S_NS) delete job --all --ignore-not-found
 	$(KUBECTL) apply -k deploy/k8s/overlays/local
 
-# A Job's pod completes and is never Ready, so the Jobs are waited for separately and their pods left out.
+# A Job's pod completes and is never Ready, so the Jobs are waited for separately and their pods left out (both the
+# legacy and the current Job label). Then no pod in the cluster may be stuck in a crash or image pull loop.
 k8s-check:
 	$(KUBECTL) -n $(K8S_NS) wait --for=condition=complete job --all --timeout=600s
-	$(KUBECTL) -n $(K8S_NS) wait --for=condition=Ready pod -l '!job-name' --timeout=600s
+	$(KUBECTL) -n $(K8S_NS) wait --for=condition=Ready pod -l '!job-name,!batch.kubernetes.io/job-name' --timeout=600s
+	@if $(KUBECTL) get pods -A --no-headers | grep -E 'CrashLoopBackOff|ImagePullBackOff|ErrImagePull'; then echo "k8s-check: pods above are failing"; exit 1; fi
