@@ -34,6 +34,14 @@ type Adapter interface {
 	Head(ctx context.Context) (uint64, error)
 	// TokenBalance is the owner's token balance after the given block.
 	TokenBalance(ctx context.Context, owner common.Address, block uint64) (int64, error)
+	// BlockHeader is the canonical header at the given height.
+	BlockHeader(ctx context.Context, block uint64) (*types.Header, error)
+	// TransferLogs are the token's Transfer logs to any of recipients in blocks from..to, inclusive.
+	TransferLogs(ctx context.Context, from, to uint64, recipients []common.Address) ([]types.Log, error)
+	// AuthorizationUsed reports whether the authorizer's EIP-3009 nonce is used after the given block.
+	AuthorizationUsed(ctx context.Context, authorizer common.Address, nonce common.Hash, block uint64) (bool, error)
+	// TokenDomain is the token's EIP-712 name and version.
+	TokenDomain(ctx context.Context) (name, version string, err error)
 }
 
 // EVM implements Adapter over a JSON-RPC client.
@@ -150,4 +158,73 @@ func (e *EVM) TokenBalance(ctx context.Context, owner common.Address, block uint
 		return 0, redact(err)
 	}
 	return usdc.UnpackBalance(out)
+}
+
+// BlockHeader implements Adapter.
+func (e *EVM) BlockHeader(ctx context.Context, block uint64) (*types.Header, error) {
+	h, err := e.c.HeaderByNumber(ctx, height(block))
+	return h, redact(err)
+}
+
+// TransferLogs implements Adapter. recipients must not be empty: an empty topic matches every recipient.
+func (e *EVM) TransferLogs(ctx context.Context, from, to uint64, recipients []common.Address) ([]types.Log, error) {
+	if len(recipients) == 0 {
+		return nil, errors.New("chain: TransferLogs needs at least one recipient")
+	}
+	topics := make([]common.Hash, len(recipients))
+	for i, r := range recipients {
+		topics[i] = common.BytesToHash(r.Bytes())
+	}
+	logs, err := e.c.FilterLogs(ctx, ethereum.FilterQuery{
+		FromBlock: height(from), ToBlock: height(to), Addresses: []common.Address{e.token},
+		Topics: [][]common.Hash{{usdc.TransferTopic()}, nil, topics},
+	})
+	return logs, redact(err)
+}
+
+// AuthorizationUsed implements Adapter.
+func (e *EVM) AuthorizationUsed(ctx context.Context, authorizer common.Address, nonce common.Hash, block uint64) (bool, error) {
+	out, err := e.c.CallContract(ctx, ethereum.CallMsg{To: &e.token, Data: usdc.PackAuthorizationState(authorizer, nonce)}, height(block))
+	if err != nil {
+		return false, redact(err)
+	}
+	return usdc.UnpackAuthorizationState(out)
+}
+
+// TokenDomain implements Adapter.
+func (e *EVM) TokenDomain(ctx context.Context) (name, version string, err error) {
+	if name, err = e.callString(ctx, "name"); err != nil {
+		return "", "", err
+	}
+	version, err = e.callString(ctx, "version")
+	return name, version, err
+}
+
+func (e *EVM) callString(ctx context.Context, method string) (string, error) {
+	data, err := usdc.ABI().Pack(method)
+	if err != nil {
+		return "", err
+	}
+	out, err := e.c.CallContract(ctx, ethereum.CallMsg{To: &e.token, Data: data}, nil)
+	if err != nil {
+		return "", redact(err)
+	}
+	vals, err := usdc.ABI().Unpack(method, out)
+	if err != nil {
+		return "", fmt.Errorf("chain: token %s(): %w", method, err)
+	}
+	return vals[0].(string), nil
+}
+
+// CheckTokenDomain fails unless the token's EIP-712 name and version are the configured ones: authorizations signed for
+// another domain would all revert.
+func CheckTokenDomain(ctx context.Context, a Adapter, name, version string) error {
+	gotName, gotVersion, err := a.TokenDomain(ctx)
+	if err != nil {
+		return fmt.Errorf("chain: read the token's EIP-712 domain: %w", err)
+	}
+	if gotName != name || gotVersion != version {
+		return fmt.Errorf("chain: the token's EIP-712 domain is %q version %q, configured %q version %q", gotName, gotVersion, name, version)
+	}
+	return nil
 }

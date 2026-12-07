@@ -50,6 +50,18 @@ func Settlement(key string, treasury, token, to common.Address, base int64, at t
 		GasLimit: tokenCallGas, PlannedAt: at}, nil
 }
 
+// SweepIntent is the intent of a sweep: treasury sends, and pays the gas for, transferWithAuthorization moving the
+// authorization's value from the deposit address to treasury. From is treasury because treasury signs the transaction
+// and its nonce is the one allocated; the deposit address appears only in the call data.
+func SweepIntent(key string, treasury, token common.Address, auth usdc.Authorization, sig usdc.Signature, at time.Time) (Intent, error) {
+	data, err := usdc.PackTransferWithAuthorization(auth, sig)
+	if err != nil {
+		return Intent{}, err
+	}
+	return Intent{Key: key, Kind: "sweep", From: treasury, To: treasury, AmountBase: auth.Value, CallTo: token, CallData: data,
+		GasLimit: tokenCallGas, PlannedAt: at}, nil
+}
+
 // Plan stores the intent with the next nonce of its sender and returns its row; a repeat of the same intent returns
 // the stored row and uses no nonce. The nonce row is locked in the same transaction as the insert, so concurrent
 // plans get consecutive nonces with no gap and no reuse. The chain's pending nonce is read first, outside the

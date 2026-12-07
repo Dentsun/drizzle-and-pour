@@ -251,7 +251,7 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	case verdictReverted:
 		return Outcome{Verdict: Reverted, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
 	}
-	if t.Kind == "settlement" {
+	if t.Kind == "settlement" || t.Kind == "sweep" {
 		if err := checkTransferLog(t, receipt); err != nil {
 			return Outcome{}, temporal.NewNonRetryableApplicationError(err.Error(), "bad_receipt", nil)
 		}
@@ -260,8 +260,17 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 }
 
 // checkTransferLog requires exactly one token Transfer log, and that it moves the intent's amount from its sender to
-// its recipient. It must always hold; a mismatch stops the transfer without an event.
+// its recipient. A sweep's tokens leave the deposit address its authorization names, not the transaction's sender. It
+// must always hold; a mismatch stops the transfer without an event.
 func checkTransferLog(t db.Transfer, r *types.Receipt) error {
+	sender := t.FromAddress
+	if t.Kind == "sweep" {
+		auth, _, err := usdc.UnpackTransferWithAuthorization(t.CallData)
+		if err != nil {
+			return fmt.Errorf("transfer: %s has call data that is not transferWithAuthorization: %w", t.IntentKey, err)
+		}
+		sender = auth.From.Hex()
+	}
 	var found int
 	for _, l := range r.Logs {
 		if l.Address.Hex() != t.CallTo || len(l.Topics) == 0 || l.Topics[0] != usdc.TransferTopic() {
@@ -269,7 +278,7 @@ func checkTransferLog(t db.Transfer, r *types.Receipt) error {
 		}
 		found++
 		from, to, base, err := usdc.UnpackTransferLog(*l)
-		if err != nil || from.Hex() != t.FromAddress || to.Hex() != t.ToAddress || base != t.AmountBase {
+		if err != nil || from.Hex() != sender || to.Hex() != t.ToAddress || base != t.AmountBase {
 			return fmt.Errorf("transfer: %s mined a Transfer log that does not match the intent", t.IntentKey)
 		}
 	}
