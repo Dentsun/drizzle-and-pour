@@ -75,7 +75,9 @@ test('a double submit moves the money once', async ({ page }) => {
 
 test('more than the main balance holds is refused with its reason and moves nothing', async ({ page }) => {
   await fundedSubaccount(page);
-  await move(page, '100.00', 'Move to sub-account');
+  // Enter submits with the form's first button, Move to sub-account.
+  await page.getByLabel('Amount in dollars').fill('100.00');
+  await page.getByLabel('Amount in dollars').press('Enter');
   await expect(page.getByRole('alert')).toContainText('insufficient_funds');
   // The form stays with what was typed, ready for a smaller amount.
   await expect(page.getByLabel('Amount in dollars')).toHaveValue('100.00');
