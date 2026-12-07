@@ -408,12 +408,16 @@ func (x *TransferConfirmed) GetBlockNumber() uint64 {
 
 // TransferFailed (transfer.failed): a transfer will not happen. reason is reverted (mined and reverted) or refused (the
 // signer refused it). cancel_intent_key names the zero-value self-transfer that used its nonce ("cancel:<intent_key>");
-// empty when nothing was signed and no nonce is left to cancel.
+// empty when nothing was signed and no nonce is left to cancel. kind is the transfer's (settlement, sweep or cancel).
+// business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
+// recon files its exception under it.
 type TransferFailed struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	IntentKey       string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
 	Reason          string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	CancelIntentKey string                 `protobuf:"bytes,3,opt,name=cancel_intent_key,json=cancelIntentKey,proto3" json:"cancel_intent_key,omitempty"`
+	Kind            string                 `protobuf:"bytes,4,opt,name=kind,proto3" json:"kind,omitempty"`
+	BusinessDate    string                 `protobuf:"bytes,5,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -469,6 +473,20 @@ func (x *TransferFailed) GetCancelIntentKey() string {
 	return ""
 }
 
+func (x *TransferFailed) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TransferFailed) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
 var File_drizzle_events_v1_treasury_proto protoreflect.FileDescriptor
 
 const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
@@ -515,12 +533,14 @@ const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
 	"amountBase\x12\x14\n" +
 	"\x05nonce\x18\x06 \x01(\x04R\x05nonce\x12\x17\n" +
 	"\atx_hash\x18\a \x01(\tR\x06txHash\x12!\n" +
-	"\fblock_number\x18\b \x01(\x04R\vblockNumber\"s\n" +
+	"\fblock_number\x18\b \x01(\x04R\vblockNumber\"\xac\x01\n" +
 	"\x0eTransferFailed\x12\x1d\n" +
 	"\n" +
 	"intent_key\x18\x01 \x01(\tR\tintentKey\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12*\n" +
-	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKeyBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
+	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey\x12\x12\n" +
+	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
+	"\rbusiness_date\x18\x05 \x01(\tR\fbusinessDateBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
 
 var (
 	file_drizzle_events_v1_treasury_proto_rawDescOnce sync.Once

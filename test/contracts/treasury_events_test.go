@@ -36,7 +36,8 @@ func TestEnvelope_TreasurySettlementReconPayloadsRoundTrip(t *testing.T) {
 			IntentKey: "settlement:2026-12-04", Kind: "settlement", From: from, To: to, AmountBase: 123_450_000, Nonce: 7,
 			TxHash: hash, BlockNumber: 140,
 		},
-		"transfer.failed": &eventsv1.TransferFailed{IntentKey: "settlement:2026-12-04", Reason: "refused", CancelIntentKey: cancel},
+		"transfer.failed": &eventsv1.TransferFailed{IntentKey: "settlement:2026-12-04", Reason: "refused", CancelIntentKey: cancel,
+			Kind: "settlement", BusinessDate: "2026-12-04"},
 		"settlement.confirmed": &eventsv1.SettlementConfirmed{
 			BusinessDate: "2026-12-04", NetMinor: 12_345, TransferIntentKey: "settlement:2026-12-04", TxHash: hash,
 		},

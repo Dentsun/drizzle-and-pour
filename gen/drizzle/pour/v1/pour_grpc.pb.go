@@ -45,8 +45,9 @@ type PourServiceClient interface {
 	// ResumeDay wakes a blocked run: it signals the date's DailyClose, which re-runs the blocked step's checks and goes on
 	// when they pass, or stays blocked. It never forces a payment. The reply is the batch as it stands, without waiting
 	// for the run. InvalidArgument for a malformed date; NotFound when the date was never closed; FailedPrecondition when
-	// the batch is not blocked; Unavailable when Temporal cannot find the run, so the caller retries. A repeat while the
-	// run is still blocked sends another signal and changes nothing more.
+	// the batch is not blocked, or is blocked by bad_file (that run failed and nothing waits: a new CloseDay with a
+	// corrected file is the way out); Unavailable when Temporal does not answer, so the caller retries. A repeat while
+	// the run is still blocked sends another signal and changes nothing more.
 	ResumeDay(ctx context.Context, in *ResumeDayRequest, opts ...grpc.CallOption) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(ctx context.Context, in *ListClearingRecordsRequest, opts ...grpc.CallOption) (*ListClearingRecordsResponse, error)
@@ -120,8 +121,9 @@ type PourServiceServer interface {
 	// ResumeDay wakes a blocked run: it signals the date's DailyClose, which re-runs the blocked step's checks and goes on
 	// when they pass, or stays blocked. It never forces a payment. The reply is the batch as it stands, without waiting
 	// for the run. InvalidArgument for a malformed date; NotFound when the date was never closed; FailedPrecondition when
-	// the batch is not blocked; Unavailable when Temporal cannot find the run, so the caller retries. A repeat while the
-	// run is still blocked sends another signal and changes nothing more.
+	// the batch is not blocked, or is blocked by bad_file (that run failed and nothing waits: a new CloseDay with a
+	// corrected file is the way out); Unavailable when Temporal does not answer, so the caller retries. A repeat while
+	// the run is still blocked sends another signal and changes nothing more.
 	ResumeDay(context.Context, *ResumeDayRequest) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error)

@@ -61,9 +61,13 @@ message TransferConfirmed {
 
 // TransferFailed (transfer.failed): a transfer will not happen. reason is reverted (mined and reverted) or refused (the
 // signer refused it). cancel_intent_key names the zero-value self-transfer that used its nonce ("cancel:<intent_key>");
-// empty when nothing was signed and no nonce is left to cancel.
+// empty when nothing was signed and no nonce is left to cancel. kind is the transfer's (settlement, sweep or cancel).
+// business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
+// recon files its exception under it.
 message TransferFailed {
   string intent_key = 1;
   string reason = 2;
   string cancel_intent_key = 3;
+  string kind = 4;
+  string business_date = 5;
 }
