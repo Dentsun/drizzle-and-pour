@@ -38,3 +38,6 @@ A failed test keeps a trace in `test-results/`; open it with `npx playwright sho
 | File | Checks |
 | --- | --- |
 | `tests/smoke.spec.ts` | The sign-in page renders, logs no console error and shows no chain address or hash (`0x` followed by 8 or more hex digits). |
+| `tests/account.spec.ts` | A new customer in `usd` mode sees no USDC word and no chain address or hash on the account and transactions pages, and the "Show deposit address" switch. Showing it shows a `0x` address (the same one after a reload); hiding it removes it. Needs treasury and the signer (the chain and services stacks). |
+| `tests/add-funds.spec.ts` | Add funds: a double click shows one Pending transfer, the balance rises by the amount once when bank-sim's webhook is applied, and stays there; "Add another transfer" gives a fresh form that adds again; a bad amount is refused and sends nothing. Needs bank-sim. |
+| `tests/signup.ts` | Not a spec: signs up a customer with a unique email, and collects console errors. |
