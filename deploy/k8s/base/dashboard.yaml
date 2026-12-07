@@ -1,0 +1,64 @@
+# Reads accounts-api over REST and, under /ops, ledger, pour and recon over gRPC (ADR 0095). The ops pages are open
+# unless the drizzle-app Secret holds DRIZZLE_DASHBOARD_OPS_AUTH (user:password); `make k8s-secrets` adds it when the
+# variable is set.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dashboard
+  template:
+    metadata:
+      labels:
+        app: dashboard
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: dashboard
+          image: drizzle-and-pour-dashboard:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_DASHBOARD_ADDR
+              value: 0.0.0.0:8092
+            - name: DRIZZLE_ACCOUNTS_URL
+              value: http://accounts-api:8090
+            - name: DRIZZLE_DASHBOARD_BANK_SIM_URL
+              value: http://bank-sim:9161
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_POUR_TARGET
+              value: pour:9121
+            - name: DRIZZLE_RECON_TARGET
+              value: recon:9151
+            - name: DRIZZLE_DASHBOARD_OPS_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_DASHBOARD_OPS_AUTH
+                  optional: true
+          ports:
+            - containerPort: 8092
+          readinessProbe:
+            exec:
+              command: ["/probe", "http://127.0.0.1:8092/healthz"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+spec:
+  selector:
+    app: dashboard
+  ports:
+    - port: 8092

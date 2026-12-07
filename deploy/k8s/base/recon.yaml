@@ -1,0 +1,67 @@
+# The three-way match, the bank leg and the exception queue: gRPC plus the Kafka consumer of the exception events.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recon
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: recon
+  template:
+    metadata:
+      labels:
+        app: recon
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: recon
+          image: drizzle-and-pour-recon:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_RECON_ADDR
+              value: 0.0.0.0:9151
+            - name: DRIZZLE_RECON_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_RECON_PG_PASSWORD
+            - name: DRIZZLE_KAFKA_BROKERS
+              value: kafka:9092
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_POUR_TARGET
+              value: pour:9121
+            - name: DRIZZLE_TREASURY_TARGET
+              value: treasury:9131
+            - name: DRIZZLE_NETWORK_SIM_URL
+              value: http://network-sim:8091
+            - name: DRIZZLE_RECON_BANK_SIM_TARGET
+              value: http://bank-sim:9161
+          ports:
+            - containerPort: 9151
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9151"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recon
+spec:
+  selector:
+    app: recon
+  ports:
+    - port: 9151

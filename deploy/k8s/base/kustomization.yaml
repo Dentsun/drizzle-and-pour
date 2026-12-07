@@ -1,0 +1,29 @@
+# Every workload the hosted demo and the local check share (ADR 0094), with the images and settings of Compose. The
+# overlays add what differs: the chain. Secrets are not here: `make k8s-secrets` creates drizzle-pg, drizzle-app and
+# mtls-certs from the environment and the dev certificates.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: drizzle
+resources:
+  - namespace.yaml
+  - ../../compose
+  - postgres.yaml
+  - kafka.yaml
+  - temporal.yaml
+  - obs.yaml
+  - setup.yaml
+  - ledger.yaml
+  - policy.yaml
+  - accounts-api.yaml
+  - card-auth.yaml
+  - network-sim.yaml
+  - bank-sim.yaml
+  - pour.yaml
+  - signer.yaml
+  - treasury.yaml
+  - recon.yaml
+  - dashboard.yaml
+configMapGenerator:
+  - name: prometheus
+    files:
+      - prometheus.yml

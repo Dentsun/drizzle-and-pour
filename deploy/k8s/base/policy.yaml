@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: policy
+  template:
+    metadata:
+      labels:
+        app: policy
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: policy
+          image: drizzle-and-pour-policy:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_POLICY_ADDR
+              value: 0.0.0.0:9111
+            - name: DRIZZLE_POLICY_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_POLICY_PG_PASSWORD
+            - name: DRIZZLE_KAFKA_BROKERS
+              value: kafka:9092
+          ports:
+            - containerPort: 9111
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9111"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: policy
+spec:
+  selector:
+    app: policy
+  ports:
+    - port: 9111

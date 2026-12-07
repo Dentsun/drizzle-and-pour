@@ -1,0 +1,72 @@
+# The gRPC server and the DailyClose worker in one binary.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pour
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pour
+  template:
+    metadata:
+      labels:
+        app: pour
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: pour
+          image: drizzle-and-pour-pour:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_POUR_ADDR
+              value: 0.0.0.0:9121
+            - name: DRIZZLE_POUR_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_POUR_PG_PASSWORD
+            - name: DRIZZLE_PAN_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_PAN_HMAC_KEY
+            - name: DRIZZLE_TEMPORAL_TARGET
+              value: temporal:7233
+            - name: DRIZZLE_NETWORK_SIM_URL
+              value: http://network-sim:8091
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_POLICY_TARGET
+              value: policy:9111
+            - name: DRIZZLE_POUR_TREASURY_TARGET
+              value: treasury:9131
+            - name: DRIZZLE_POUR_RECON_TARGET
+              value: recon:9151
+          ports:
+            - containerPort: 9121
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9121"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pour
+spec:
+  selector:
+    app: pour
+  ports:
+    - port: 9121

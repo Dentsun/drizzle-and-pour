@@ -1,0 +1,99 @@
+# Holds the keys in SoftHSM2 and answers only treasury, over mutual TLS (ADR 0083). The token sits on a volume: a pod
+# that loses it loses every key its database still lists. The PINs and the certificates come from Secrets.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: signer-tokens
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: signer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: signer
+  template:
+    metadata:
+      labels:
+        app: signer
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: signer
+          image: drizzle-and-pour-signer:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_SIGNER_ADDR
+              value: 0.0.0.0:9141
+            - name: DRIZZLE_SIGNER_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_SIGNER_PG_PASSWORD
+            - name: DRIZZLE_HSM_PIN
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_HSM_PIN
+            - name: DRIZZLE_HSM_SO_PIN
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_HSM_SO_PIN
+            - name: DRIZZLE_SIGNER_TLS_CERT
+              value: /certs/signer.pem
+            - name: DRIZZLE_SIGNER_TLS_KEY
+              value: /certs/signer-key.pem
+            - name: DRIZZLE_SIGNER_TLS_CLIENT_CA
+              value: /certs/ca.pem
+          ports:
+            - containerPort: 9141
+          # The signer answers only treasury, so its probe presents treasury's certificate, as the Compose health check does.
+          readinessProbe:
+            exec:
+              command: ["/probe", "-cert", "/certs/treasury.pem", "-key", "/certs/treasury-key.pem", "-ca", "/certs/ca.pem", "127.0.0.1:9141"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: tokens
+              mountPath: /var/lib/signer-tokens
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: tokens
+          persistentVolumeClaim:
+            claimName: signer-tokens
+        - name: certs
+          secret:
+            secretName: mtls-certs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: signer
+spec:
+  selector:
+    app: signer
+  ports:
+    - port: 9141

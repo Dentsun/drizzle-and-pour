@@ -1,0 +1,9 @@
+# The local cluster on k3d (ADR 0085): the base plus Anvil, the mock token's deployment, and the chain settings that
+# point treasury and network-sim at Anvil. Apply with `make k8s-apply`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - anvil.yaml
+patches:
+  - path: chain.yaml
