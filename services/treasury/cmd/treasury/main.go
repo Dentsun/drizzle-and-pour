@@ -1,4 +1,5 @@
-// Command treasury serves treasury.v1.TreasuryService and runs the Transfer Temporal worker in the same process.
+// Command treasury serves treasury.v1.TreasuryService, runs the Transfer and Sweep Temporal worker and the block
+// scanner, all in the same process.
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
@@ -29,13 +31,16 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/scanner"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/service"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/sweep"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 )
 
 const (
 	telemetryFlushGrace = 10 * time.Second
 	startupCallTimeout  = 30 * time.Second
+	scanEvery           = time.Second
 )
 
 func main() {
@@ -81,6 +86,12 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = signerConn.Close() }()
 	signer := signerv1.NewSignerServiceClient(signerConn)
+	ledgerConn, err := grpc.NewClient(cfg.LedgerTarget, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+	if err != nil {
+		return fmt.Errorf("dial ledger %s: %w", cfg.LedgerTarget, err)
+	}
+	defer func() { _ = ledgerConn.Close() }()
+	ledger := ledgerv1.NewLedgerServiceClient(ledgerConn)
 	eth, err := ethclient.DialContext(ctx, cfg.ChainRPCURL)
 	if err != nil {
 		// Not wrapped: a malformed URL's error repeats the URL, which may carry a provider key.
@@ -90,6 +101,10 @@ func run(ctx context.Context) error {
 
 	callCtx, cancel := context.WithTimeout(ctx, startupCallTimeout)
 	defer cancel()
+	evm := chain.NewEVM(eth, cfg.USDC)
+	if err := chain.CheckTokenDomain(callCtx, evm, cfg.TokenName, cfg.TokenVersion); err != nil {
+		return err
+	}
 	key, err := signer.CreateKey(callCtx, &signerv1.CreateKeyRequest{Label: transfer.KeyLabel, Purpose: signerv1.KeyPurpose_KEY_PURPOSE_TREASURY})
 	if err != nil {
 		return fmt.Errorf("signer CreateKey %q: %w", transfer.KeyLabel, err)
@@ -97,17 +112,27 @@ func run(ctx context.Context) error {
 	treasury := common.HexToAddress(key.GetKey().GetAddress())
 
 	clk := clock.System()
-	evm := chain.NewEVM(eth, cfg.USDC)
 	w := worker.New(tc, transfer.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(transfer.Transfer)
 	w.RegisterActivity(&transfer.Activities{
 		Pool: pool, Chain: evm, Signer: signer, Clock: clk, ChainID: cfg.ChainID,
 		Confirmations: cfg.Confirmations, StuckAfter: cfg.StuckAfter,
 	})
+	w.RegisterWorkflow(sweep.Sweep)
+	w.RegisterActivity(&sweep.Activities{
+		Pool: pool, Chain: evm, Signer: signer, Ledger: ledger, Clock: clk, ChainID: cfg.ChainID,
+		Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
+	})
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("temporal worker: %w", err)
 	}
 	defer w.Stop()
+
+	scan := &scanner.Scanner{
+		Pool: pool, Chain: evm, Ledger: ledger, Sweeps: tc, TaskQueue: transfer.TaskQueue, Clock: clk, ChainID: cfg.ChainID,
+		Treasury: treasury, CapitalSources: cfg.CapitalSources, Confirmations: cfg.Confirmations,
+	}
+	go scan.Run(ctx, scanEvery)
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -116,9 +141,9 @@ func run(ctx context.Context) error {
 	srv := grpcx.NewServer()
 	treasuryv1.RegisterTreasuryServiceServer(srv.Server, service.New(pool, evm, tc, service.Options{
 		TaskQueue: transfer.TaskQueue, Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
-		BufferMinor: cfg.BufferMinor, Clock: clk,
+		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer,
 	}))
 	slog.Info("treasury listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
-		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
+		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "ledger", cfg.LedgerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
 	return srv.Serve(ctx, lis)
 }

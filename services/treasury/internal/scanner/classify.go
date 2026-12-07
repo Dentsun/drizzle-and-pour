@@ -32,9 +32,10 @@ func Classify(to, from, treasury common.Address, toIsDepositAddress, fromIsDepos
 	}
 }
 
-// posting is the ledger posting type and idempotency-key prefix of a kind that is posted.
-var posting = map[string]struct{ typ, prefix string }{
-	KindDeposit:    {"deposit_usdc", "dep:"},
-	KindCapital:    {"capital", "cap:"},
-	KindSuspenseIn: {"suspense_in", "sus:"},
+// posting is the ledger posting type, idempotency-key prefix and accounts of a kind that is posted. A deposit credits
+// its customer's account, named by the deposit address row.
+var posting = map[string]struct{ typ, prefix, debit, credit string }{
+	KindDeposit:    {"deposit_usdc", "dep:", "deposit_usdc", ""},
+	KindCapital:    {"capital", "cap:", "treasury_usdc", "equity_capital"},
+	KindSuspenseIn: {"suspense_in", "sus:", "treasury_usdc", "suspense"},
 }

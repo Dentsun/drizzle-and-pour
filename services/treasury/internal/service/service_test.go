@@ -124,3 +124,19 @@ func TestSendSettlement_BadInput_InvalidArgument(t *testing.T) {
 		}
 	}
 }
+
+func TestGetDepositAddress_BadAccountID_InvalidArgument(t *testing.T) {
+	s := newService(nil) // nil pool and signer: validation must fail before either is used
+	for _, id := range []string{"", "a:b", "a b", "a\tb"} {
+		if _, err := s.GetDepositAddress(context.Background(), &treasuryv1.GetDepositAddressRequest{AccountId: id}); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("account_id %q: %v, want InvalidArgument", id, err)
+		}
+	}
+}
+
+func TestGetOnChainBalances_AheadOfChain_InvalidArgument(t *testing.T) {
+	s := newService(&stubChain{head: 5}) // nil pool: no database read may happen
+	if _, err := s.GetOnChainBalances(context.Background(), &treasuryv1.GetOnChainBalancesRequest{BlockNumber: 6}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("block 6 on a 5-block chain: %v, want InvalidArgument", err)
+	}
+}

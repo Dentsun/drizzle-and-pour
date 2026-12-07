@@ -1,6 +1,6 @@
 // Package service implements treasury.v1.TreasuryService: it stores settlement intents and starts their Transfer
-// workflow, reads transfers from treasury's database, and checks liquidity on chain. GetDepositAddress and
-// GetOnChainBalances are not served yet (Unimplemented).
+// workflow, reads transfers from treasury's database, checks liquidity on chain, gives each customer one deposit
+// address, and reads the on-chain balances recon compares with the ledger.
 package service
 
 import (
@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
@@ -44,6 +45,8 @@ type Options struct {
 	// BufferMinor is the cents EnsureLiquidity wants on top of the net.
 	BufferMinor int64
 	Clock       clock.Clock
+	// Signer creates the deposit keys.
+	Signer signerv1.SignerServiceClient
 }
 
 // Service is the TreasuryService server.
