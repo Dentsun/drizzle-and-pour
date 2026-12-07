@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/policytest"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/service"
@@ -20,10 +21,10 @@ import (
 func TestResolveCard_ByHMAC(t *testing.T) {
 	e := newEnv(t)
 	card := e.d.SeedSpenderWith(policytest.SpenderOpts{})
-	agent := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "agent"})
-	closed := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "agent", Status: "closed"})
+	sub := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "subaccount"})
+	closed := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "subaccount", Status: "closed"})
 
-	for name, s := range map[string]policytest.Spender{"card": card, "agent": agent, "closed agent": closed} {
+	for name, s := range map[string]policytest.Spender{"card": card, "sub-account": sub, "closed sub-account": closed} {
 		resp, err := e.client.ResolveCard(ctxT(t), &policyv1.ResolveCardRequest{PanHmac: s.PanHMAC})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -91,5 +92,31 @@ func TestGetDecision_Unknown_NotFound(t *testing.T) {
 	_, err = e.client.GetDecision(ctxT(t), &policyv1.GetDecisionRequest{DecisionId: "not-a-uuid"})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("bad id: err = %v, want InvalidArgument", err)
+	}
+}
+
+func TestSubAccountEvents_ConsumedByPolicy(t *testing.T) {
+	e := newEnv(t)
+	state := &eventsv1.SubaccountState{
+		SubaccountId: uuid.NewString(), AccountId: uuid.NewString(), LedgerAccountId: uuid.NewString(), Status: "active",
+		PerTxnLimitMinor: 1000, DailyLimitMinor: 5000, Version: 1, CardPanHmac: []byte(strings.Repeat("s", 32)), CardExpiry: "3012",
+	}
+	if err := e.events.Handle(ctxT(t), newEvent(t, "subaccount.created", &eventsv1.SubaccountCreated{Subaccount: state})); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.client.ResolveCard(ctxT(t), &policyv1.ResolveCardRequest{PanHmac: state.CardPanHmac})
+	if err != nil || resp.AccountId != state.AccountId || resp.LedgerAccountId != state.LedgerAccountId {
+		t.Fatalf("ResolveCard = %v, %v; want account %s and ledger account %s", resp, err, state.AccountId, state.LedgerAccountId)
+	}
+
+	leftover := &eventsv1.SubaccountState{
+		SubaccountId: uuid.NewString(), AccountId: state.AccountId, LedgerAccountId: uuid.NewString(), Status: "active",
+		PerTxnLimitMinor: 1000, DailyLimitMinor: 5000, Version: 1, CardPanHmac: []byte(strings.Repeat("o", 32)), CardExpiry: "3012",
+	}
+	if err := e.events.Handle(ctxT(t), newEvent(t, "agent.created", &eventsv1.SubaccountCreated{Subaccount: leftover})); err != nil {
+		t.Fatalf("a leftover agent.created: %v, want it skipped", err)
+	}
+	if n := e.d.Count(`select count(*) from spenders`); n != 1 {
+		t.Fatalf("%d spenders, want 1: the leftover agent.created must add none", n)
 	}
 }

@@ -29,8 +29,8 @@ enum Reason {
   REASON_LIFECYCLE_REVERSED = 12;
   // The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
   REASON_INVALID_POSTING = 13;
-  // The merchant is not on an agent spender's allowed list.
+  // The merchant is not on a sub-account spender's allowed list.
   REASON_MERCHANT_NOT_ALLOWED = 14;
-  // An agent spender is past its expiry time.
+  // A sub-account spender is past its expiry time.
   REASON_SPENDER_EXPIRED = 15;
 }

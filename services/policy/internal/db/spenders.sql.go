@@ -74,55 +74,6 @@ func (q *Queries) InsertCardSpender(ctx context.Context, arg InsertCardSpenderPa
 	return err
 }
 
-const upsertAgentSpender = `-- name: UpsertAgentSpender :exec
-insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor,
-                      blocked_mccs, allowed_merchants, expires_at, version)
-values ('agent', $1, $2, $3, nullif($4::bytea, ''::bytea), nullif($5::text, ''), $6,
-        $7, $8, $9, $10, $11, $12)
-on conflict (kind, source_id) do update
-   set account_id = excluded.account_id, ledger_account_id = excluded.ledger_account_id,
-       pan_hmac = coalesce(excluded.pan_hmac, spenders.pan_hmac), expiry = coalesce(excluded.expiry, spenders.expiry),
-       status = excluded.status, per_txn_limit_minor = excluded.per_txn_limit_minor, daily_limit_minor = excluded.daily_limit_minor,
-       blocked_mccs = excluded.blocked_mccs, allowed_merchants = excluded.allowed_merchants, expires_at = excluded.expires_at,
-       version = excluded.version, updated_at = now()
- where spenders.version < excluded.version
-`
-
-type UpsertAgentSpenderParams struct {
-	SourceID         uuid.UUID
-	AccountID        uuid.UUID
-	LedgerAccountID  uuid.UUID
-	PanHmac          []byte
-	Expiry           string
-	Status           string
-	PerTxnLimitMinor int64
-	DailyLimitMinor  int64
-	BlockedMccs      []string
-	AllowedMerchants []string
-	ExpiresAt        *time.Time
-	Version          int64
-}
-
-// An event that is not newer than the stored version changes nothing. A closed agent's event has no card, so the
-// stored card hash and expiry stay.
-func (q *Queries) UpsertAgentSpender(ctx context.Context, arg UpsertAgentSpenderParams) error {
-	_, err := q.db.Exec(ctx, upsertAgentSpender,
-		arg.SourceID,
-		arg.AccountID,
-		arg.LedgerAccountID,
-		arg.PanHmac,
-		arg.Expiry,
-		arg.Status,
-		arg.PerTxnLimitMinor,
-		arg.DailyLimitMinor,
-		arg.BlockedMccs,
-		arg.AllowedMerchants,
-		arg.ExpiresAt,
-		arg.Version,
-	)
-	return err
-}
-
 const upsertCardSpender = `-- name: UpsertCardSpender :exec
 insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs)
 values ('card', $1, $2, $3, $4::bytea, $5::text, $6, $7, $8, $9)
@@ -155,6 +106,55 @@ func (q *Queries) UpsertCardSpender(ctx context.Context, arg UpsertCardSpenderPa
 		arg.PerTxnLimitMinor,
 		arg.DailyLimitMinor,
 		arg.BlockedMccs,
+	)
+	return err
+}
+
+const upsertSubaccountSpender = `-- name: UpsertSubaccountSpender :exec
+insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor,
+                      blocked_mccs, allowed_merchants, expires_at, version)
+values ('subaccount', $1, $2, $3, nullif($4::bytea, ''::bytea), nullif($5::text, ''), $6,
+        $7, $8, $9, $10, $11, $12)
+on conflict (kind, source_id) do update
+   set account_id = excluded.account_id, ledger_account_id = excluded.ledger_account_id,
+       pan_hmac = coalesce(excluded.pan_hmac, spenders.pan_hmac), expiry = coalesce(excluded.expiry, spenders.expiry),
+       status = excluded.status, per_txn_limit_minor = excluded.per_txn_limit_minor, daily_limit_minor = excluded.daily_limit_minor,
+       blocked_mccs = excluded.blocked_mccs, allowed_merchants = excluded.allowed_merchants, expires_at = excluded.expires_at,
+       version = excluded.version, updated_at = now()
+ where spenders.version < excluded.version
+`
+
+type UpsertSubaccountSpenderParams struct {
+	SourceID         uuid.UUID
+	AccountID        uuid.UUID
+	LedgerAccountID  uuid.UUID
+	PanHmac          []byte
+	Expiry           string
+	Status           string
+	PerTxnLimitMinor int64
+	DailyLimitMinor  int64
+	BlockedMccs      []string
+	AllowedMerchants []string
+	ExpiresAt        *time.Time
+	Version          int64
+}
+
+// An event that is not newer than the stored version changes nothing. A closed sub-account's event has no card, so the
+// stored card hash and expiry stay.
+func (q *Queries) UpsertSubaccountSpender(ctx context.Context, arg UpsertSubaccountSpenderParams) error {
+	_, err := q.db.Exec(ctx, upsertSubaccountSpender,
+		arg.SourceID,
+		arg.AccountID,
+		arg.LedgerAccountID,
+		arg.PanHmac,
+		arg.Expiry,
+		arg.Status,
+		arg.PerTxnLimitMinor,
+		arg.DailyLimitMinor,
+		arg.BlockedMccs,
+		arg.AllowedMerchants,
+		arg.ExpiresAt,
+		arg.Version,
 	)
 	return err
 }

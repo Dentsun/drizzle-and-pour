@@ -40,7 +40,7 @@ message AuthorizeRequest {
   // Six-digit system trace audit number (DE11). Each authorization or incremental message has its own, and
   // (lifecycle_id, stan) is the reservation key; an incremental is just another stan under the same lifecycle.
   string stan = 6;
-  // Compared trimmed and case-sensitive against an agent spender's allowed merchants.
+  // Compared trimmed and case-sensitive against a sub-account spender's allowed merchants.
   string merchant_id = 7;
   // Accepted and not used in v1.
   string merchant_name = 8;
