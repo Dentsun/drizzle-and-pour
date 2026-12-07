@@ -90,7 +90,7 @@ type Day struct {
 	Transfer       *treasuryv1.Transfer
 	Chain          *treasuryv1.GetOnChainBalancesResponse
 	Ledger         Balances
-	// Bank is nil when recon runs without a bank. BankCash holds the ledger's transactions on bank_cash, read after it.
+	// Bank is nil when recon runs without a bank. BankCash holds the ledger's transactions on bank_cash, read before it.
 	Bank     *Statement
 	BankCash []*ledgerv1.Transaction
 }

@@ -190,9 +190,10 @@ func stored(ctx context.Context, q *db.Queries, run db.ReconRun) (*reconv1.Recon
 }
 
 // read takes the chain at the newest block with 10 confirmations first, then the ledger's balances in one trial
-// balance, then the bank, then the rest of the day. The bank records an entry before the ledger posts it, so with the
-// ledger read first anything between the two is in flight on the bank's side, which the bank leg explains. The
-// ledger is read without as_of: the ledger refuses an as_of ahead of its database clock, and recon's clock may be.
+// balance, then the ledger's bank_cash transactions and the bank's statement, then the rest of the day. The bank
+// records an entry before the ledger posts it, so with bank_cash read before the statement every posted entry is on
+// the statement, and anything recorded between the two is in flight on the bank's side, which the bank leg explains.
+// The ledger is read without as_of: the ledger refuses an as_of ahead of its database clock, and recon's clock may be.
 func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	chain, err := s.deps.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
 	if err != nil {
@@ -209,10 +210,14 @@ func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	var bank *match.Statement
 	var bankCash []*ledgerv1.Transaction
 	if s.deps.BankSimURL != "" {
+		var err error
+		if bankCash, err = s.transactions(ctx, ids["bank_cash"]); err != nil {
+			return match.Day{}, unavailable("ledger", err)
+		}
 		// The closing balance is cumulative, like bank_cash, so it is read for today: the business date would miss
 		// the bank's entries since.
-		// shortcut: only today's entries can be in flight, so one still unposted from yesterday is a bank_mismatch;
-		// read the previous day's entries too if webhooks ever lag past midnight.
+		// shortcut: only today's entries can be in flight, so one still unposted from yesterday (or cut by bank-sim's
+		// clock onto the next day) is a bank_mismatch; read the previous day's entries too if webhooks lag past midnight.
 		bank = &match.Statement{}
 		found, err := s.getJSON(ctx, s.deps.BankSimURL+"/v1/statements/"+s.clock.Now().UTC().Format(queue.DateLayout), bank)
 		if err == nil && !found {
@@ -220,9 +225,6 @@ func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 		}
 		if err != nil {
 			return match.Day{}, unavailable("bank-sim", err)
-		}
-		if bankCash, err = s.transactions(ctx, ids["bank_cash"]); err != nil {
-			return match.Day{}, unavailable("ledger", err)
 		}
 	}
 	batch, err := s.deps.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})

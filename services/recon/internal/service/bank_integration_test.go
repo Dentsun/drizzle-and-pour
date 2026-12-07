@@ -88,6 +88,21 @@ func TestRun_AchInFlight_PendingNotException(t *testing.T) {
 	e.only(match.PendingStale, "bt_2")
 }
 
+// Regression: the ledger's bank_cash was read after the statement, so a deposit the bank recorded and the ledger
+// posted between the two reads was in bank_cash but not on the statement, a false bank_mismatch.
+func TestRun_BankEntryPostedMidRun_NoBankMismatch(t *testing.T) {
+	e := newEnv(t)
+	e.bankDay()
+	e.bank.AfterRead(func() {
+		e.bank.SetStatement(match.Statement{ClosingBalanceMinor: 7500, Entries: append(bankEntries(),
+			match.StatementEntry{ID: "bt_2", Kind: "transfer", AmountMinor: 2500, Ref: customer})})
+		e.postBankCash("ach:bt_2", ledgerv1.Direction_DIRECTION_DEBIT, 2500)
+	})
+	if got := e.run("recon:" + date); got.GetExceptionsOpened() != 0 || len(got.GetPending()) != 0 {
+		t.Fatalf("run %v: exceptions %v, want none and nothing pending", got, e.exceptions())
+	}
+}
+
 func TestRun_Rerun_BankLeg_SameResult(t *testing.T) {
 	e := newEnv(t)
 	e.bankDay()

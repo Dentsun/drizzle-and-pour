@@ -275,6 +275,7 @@ type BankSim struct {
 	mu        sync.Mutex
 	statement match.Statement
 	dates     []string
+	afterRead func()
 }
 
 // StartBankSim starts the fake with an empty statement (closing balance 0, no entries); it stops with the test.
@@ -289,8 +290,11 @@ func StartBankSim(t *testing.T) *BankSim {
 		}
 		b.mu.Lock()
 		b.dates = append(b.dates, date)
-		st := b.statement
+		st, after := b.statement, b.afterRead
 		b.mu.Unlock()
+		if after != nil {
+			after()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "closing_balance_minor": st.ClosingBalanceMinor, "entries": st.Entries})
 	}))
@@ -304,6 +308,13 @@ func (b *BankSim) SetStatement(s match.Statement) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.statement = s
+}
+
+// AfterRead sets fn to run on each request once the statement served is taken, as if the bank moved on mid-run.
+func (b *BankSim) AfterRead(fn func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterRead = fn
 }
 
 // Dates are the statement dates asked for, in order.

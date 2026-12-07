@@ -24,7 +24,7 @@ The daily match of the ledger against the chain, the network's advice and the ba
 
 1. The chain at block B, the newest with 10 confirmations (`GetOnChainBalances(0)`): treasury's and the deposit addresses' USDC, the dust and the items in flight.
 2. The ledger's stored balances in one trial balance, read after B, so INV-8 sees customer and asset balances at one instant. No `as_of`: the ledger refuses one ahead of its database clock, and recon's clock may be.
-3. The bank's statement for today (recon's clock, UTC), then the ledger's `bank_cash` transactions. The closing balance is cumulative, like `bank_cash`, so it is read for the run's own day, not the business date. The bank records an entry before the ledger posts it, so reading the ledger first leaves anything between the two in flight on the bank's side.
+3. The ledger's `bank_cash` transactions, then the bank's statement for today (recon's clock, UTC). The closing balance is cumulative, like `bank_cash`, so it is read for the run's own day, not the business date. The bank records an entry before the ledger posts it, so with the ledger read first every posted entry is on the statement, and anything recorded between the two is in flight on the bank's side.
 4. The batch, its clearing records, the `network_payable` transactions, the advice and the batch's settlement transfer, read by the batch's `transfer_intent_key` (`settlement:<date>`, or `settlement:<date>:<n>` after an operator's retry); a batch with no key has no transfer to read.
 
 Then it checks (`internal/match`, pure functions):
