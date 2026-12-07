@@ -51,7 +51,7 @@ type PrepareResult struct{ Transfer bool }
 
 // PrepareSweep stores the sweep's transfer intent, once. An authorization already used on chain, or a sweep already
 // posted, needs no transfer. Otherwise the deposit key signs the authorization: the request is fixed (key
-// "sweep:<ref>:1", value the full amount, valid from 0 to MaxInt64, nonce keccak256 of the intent key), so a retry
+// "auth:sweep:<ref>", value the full amount, valid from 0 to MaxInt64, nonce keccak256 of the intent key), so a retry
 // gets the signer's stored signature and Plan sees the same intent.
 func (a *Activities) PrepareSweep(ctx context.Context, ref string) (PrepareResult, error) {
 	q := db.New(a.Pool)
@@ -85,7 +85,7 @@ func (a *Activities) PrepareSweep(ctx context.Context, ref string) (PrepareResul
 	}
 	auth := usdc.Authorization{From: from, To: a.Treasury, Value: d.AmountBase, ValidAfter: 0, ValidBefore: math.MaxInt64, Nonce: authNonce(ref)}
 	resp, err := a.Signer.SignTransferAuthorization(ctx, &signerv1.SignTransferAuthorizationRequest{
-		IdempotencyKey: key + ":1", KeyLabel: addr.KeyLabel, From: from.Hex(), To: a.Treasury.Hex(), ValueBase: auth.Value,
+		IdempotencyKey: authKey(key), KeyLabel: addr.KeyLabel, From: from.Hex(), To: a.Treasury.Hex(), ValueBase: auth.Value,
 		ValidAfter: 0, ValidBefore: math.MaxInt64, Nonce: auth.Nonce.Bytes(),
 	})
 	if status.Code(err) == codes.PermissionDenied {
@@ -203,6 +203,10 @@ func (a *Activities) FinishSweep(ctx context.Context, ref string) error {
 		return outbox.Insert(ctx, tx, env)
 	})
 }
+
+// authKey is the signer idempotency key of the authorization. It must differ from the transfer's "<intent_key>:<n>"
+// keys: the signer shares one key space across its methods and refuses a key used by another one (KEY_REUSED).
+func authKey(intentKey string) string { return "auth:" + intentKey }
 
 // authNonce is the authorization's EIP-3009 nonce: keccak256 of the intent key, so it is fixed by the deposit.
 func authNonce(ref string) common.Hash { return crypto.Keccak256Hash([]byte(IntentKey(ref))) }

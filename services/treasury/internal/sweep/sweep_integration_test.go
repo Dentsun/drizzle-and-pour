@@ -243,7 +243,7 @@ func TestSweep_PrepareRetried_NoSecondSignatureNoSecondNonce(t *testing.T) {
 	// A crash after the signer answered and before Plan: the retry must ask exactly the same thing.
 	nonce := crypto.Keccak256Hash([]byte(f.key))
 	if _, err := f.Signer.SignTransferAuthorization(context.Background(), &signerv1.SignTransferAuthorizationRequest{
-		IdempotencyKey: f.key + ":1", KeyLabel: "dep:acct-1", From: f.deposit.Hex(), To: f.Treasury.Hex(), ValueBase: amount,
+		IdempotencyKey: "auth:" + f.key, KeyLabel: "dep:acct-1", From: f.deposit.Hex(), To: f.Treasury.Hex(), ValueBase: amount,
 		ValidAfter: 0, ValidBefore: math.MaxInt64, Nonce: nonce.Bytes(),
 	}); err != nil {
 		t.Fatal(err)

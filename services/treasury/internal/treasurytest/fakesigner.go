@@ -115,6 +115,9 @@ func (f *FakeSigner) GetAddress(_ context.Context, in *signerv1.GetAddressReques
 func (f *FakeSigner) SignTransaction(_ context.Context, in *signerv1.SignTransactionRequest, _ ...grpc.CallOption) (*signerv1.SignTransactionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.auths[in.GetIdempotencyKey()]; ok { // the real signer's key space is shared by both methods
+		return nil, refusal(signerv1.SignerReason_SIGNER_REASON_KEY_REUSED, "idempotency key used for another request")
+	}
 	if s, ok := f.signed[in.GetIdempotencyKey()]; ok {
 		if !proto.Equal(s.req, in) {
 			return nil, refusal(signerv1.SignerReason_SIGNER_REASON_KEY_REUSED, "idempotency key used for another request")
@@ -154,6 +157,9 @@ func (f *FakeSigner) SignTransaction(_ context.Context, in *signerv1.SignTransac
 func (f *FakeSigner) SignTransferAuthorization(_ context.Context, in *signerv1.SignTransferAuthorizationRequest, _ ...grpc.CallOption) (*signerv1.SignTransferAuthorizationResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.signed[in.GetIdempotencyKey()]; ok {
+		return nil, refusal(signerv1.SignerReason_SIGNER_REASON_KEY_REUSED, "idempotency key used for another request")
+	}
 	if s, ok := f.auths[in.GetIdempotencyKey()]; ok {
 		if !proto.Equal(s.req, in) {
 			return nil, refusal(signerv1.SignerReason_SIGNER_REASON_KEY_REUSED, "idempotency key used for another request")
