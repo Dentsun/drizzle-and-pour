@@ -157,3 +157,29 @@ func TestUnpackTransferLog(t *testing.T) {
 		t.Error("UnpackTransferLog accepted another event")
 	}
 }
+
+func TestSignatureFromBytes_SplitsAndChecksV(t *testing.T) {
+	raw := make([]byte, 65)
+	for i := range raw[:64] {
+		raw[i] = byte(i + 1)
+	}
+	for _, v := range []byte{27, 28} {
+		raw[64] = v
+		sig, err := SignatureFromBytes(raw)
+		if err != nil {
+			t.Fatalf("v=%d: %v", v, err)
+		}
+		if sig.V != v || sig.R != common.BytesToHash(raw[:32]) || sig.S != common.BytesToHash(raw[32:64]) {
+			t.Fatalf("v=%d: got %+v", v, sig)
+		}
+	}
+	for _, v := range []byte{0, 1, 29} {
+		raw[64] = v
+		if _, err := SignatureFromBytes(raw); err == nil {
+			t.Errorf("v=%d was accepted, want 27 or 28 only", v)
+		}
+	}
+	if _, err := SignatureFromBytes(raw[:64]); err == nil {
+		t.Error("a 64-byte signature was accepted")
+	}
+}

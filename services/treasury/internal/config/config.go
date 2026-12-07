@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -37,6 +38,16 @@ type Config struct {
 	StuckAfter time.Duration
 	// BufferMinor is the cents EnsureLiquidity wants on top of the net (DRIZZLE_TREASURY_BUFFER_MINOR, default 5000).
 	BufferMinor int64
+	// LedgerTarget is the ledger's gRPC address, for posting deposits and sweeps (DRIZZLE_LEDGER_TARGET, default
+	// localhost:9101).
+	LedgerTarget string
+	// CapitalSources are the senders whose transfers to treasury are posted as capital
+	// (DRIZZLE_TREASURY_CAPITAL_SOURCES, comma-separated addresses, default the zero address, so a mint is capital).
+	// Setting it replaces the default.
+	CapitalSources []common.Address
+	// TokenName and TokenVersion are the token's EIP-712 domain; treasury refuses to start when the token reports others
+	// (DRIZZLE_TREASURY_EIP712_NAME and _VERSION, default USDC and 2).
+	TokenName, TokenVersion string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -54,6 +65,9 @@ func Load() (Config, error) {
 		TemporalTarget: env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
 		SignerTarget:   env("DRIZZLE_SIGNER_TARGET", "localhost:9141"),
 		ChainRPCURL:    env("DRIZZLE_CHAIN_RPC_URL", "http://127.0.0.1:8545"),
+		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+		TokenName:      env("DRIZZLE_TREASURY_EIP712_NAME", "USDC"),
+		TokenVersion:   env("DRIZZLE_TREASURY_EIP712_VERSION", "2"),
 	}
 	if cfg.ChainID, err = strconv.ParseUint(env("DRIZZLE_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID == 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_CHAIN_ID must be a positive integer")
@@ -71,6 +85,13 @@ func Load() (Config, error) {
 	}
 	if cfg.BufferMinor, err = strconv.ParseInt(env("DRIZZLE_TREASURY_BUFFER_MINOR", "5000"), 10, 64); err != nil || cfg.BufferMinor < 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_BUFFER_MINOR must be an integer of at least 0")
+	}
+	for _, a := range strings.Split(env("DRIZZLE_TREASURY_CAPITAL_SOURCES", "0x0000000000000000000000000000000000000000"), ",") {
+		a = strings.TrimSpace(a)
+		if !common.IsHexAddress(a) {
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CAPITAL_SOURCES: %q is not a hex address", a)
+		}
+		cfg.CapitalSources = append(cfg.CapitalSources, common.HexToAddress(a))
 	}
 	return cfg, nil
 }
