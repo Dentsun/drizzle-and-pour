@@ -25,6 +25,8 @@ services:
       DRIZZLE_NETWORK_SIM_PG_PASSWORD: ${DRIZZLE_NETWORK_SIM_PG_PASSWORD:-network_sim_app}
       # Read by init/07-pour-role.sh.
       DRIZZLE_POUR_PG_PASSWORD: ${DRIZZLE_POUR_PG_PASSWORD:-pour_app}
+      # Read by init/08-signer-role.sh.
+      DRIZZLE_SIGNER_PG_PASSWORD: ${DRIZZLE_SIGNER_PG_PASSWORD:-signer_app}
     ports:
       - "127.0.0.1:${DRIZZLE_PG_PORT:-5432}:5432"
     volumes:
