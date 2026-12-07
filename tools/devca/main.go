@@ -38,7 +38,7 @@ func generate(dir string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // readable for the containers, see write's shortcut
 		return err
 	}
 	for _, l := range []struct {
