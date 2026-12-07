@@ -1,0 +1,57 @@
+// Package config reads recon's DRIZZLE_ environment variables.
+package config
+
+import (
+	"os"
+	"strings"
+	"unicode"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+)
+
+// Config is recon's runtime configuration.
+type Config struct {
+	// PG connects as the recon_app role. Host and port come from DRIZZLE_PG_HOST and _PORT; the user, password and
+	// database come only from DRIZZLE_RECON_PG_*, because DRIZZLE_PG_USER is the table owner.
+	PG pg.Config
+	// Addr is the gRPC listen address (DRIZZLE_RECON_ADDR, default 127.0.0.1:9151).
+	Addr string
+	// Brokers are the Kafka bootstrap servers (DRIZZLE_KAFKA_BROKERS, comma separated, default localhost:19092).
+	Brokers []string
+	// LedgerTarget is the ledger's gRPC address (DRIZZLE_LEDGER_TARGET, default localhost:9101).
+	LedgerTarget string
+	// PourTarget is pour's gRPC address (DRIZZLE_POUR_TARGET, default localhost:9121).
+	PourTarget string
+	// TreasuryTarget is treasury's gRPC address, recon's only view of the chain (DRIZZLE_TREASURY_TARGET, default
+	// localhost:9131).
+	TreasuryTarget string
+	// NetworkSimURL is where the settlement advice is read (DRIZZLE_NETWORK_SIM_URL, default http://127.0.0.1:8091).
+	NetworkSimURL string
+}
+
+// Load reads the configuration; empty or unset variables mean the default.
+func Load() (Config, error) {
+	pgCfg, err := pg.LoadConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	pgCfg.User = env("DRIZZLE_RECON_PG_USER", "recon_app")
+	pgCfg.Password = env("DRIZZLE_RECON_PG_PASSWORD", "recon_app")
+	pgCfg.Database = env("DRIZZLE_RECON_PG_DATABASE", "recon")
+	return Config{
+		PG:             pgCfg,
+		Addr:           env("DRIZZLE_RECON_ADDR", "127.0.0.1:9151"),
+		Brokers:        strings.FieldsFunc(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }),
+		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
+		PourTarget:     env("DRIZZLE_POUR_TARGET", "localhost:9121"),
+		TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
+		NetworkSimURL:  env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),
+	}, nil
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
