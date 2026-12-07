@@ -10,7 +10,7 @@ The daily three-way match (ledger, clearing, chain, plus bank) and the exception
 
 - **Serves:** gRPC: `Run`, `ListExceptions`, `ResolveException`.
 - **Calls:** `ledger`, `pour`, `treasury`, `bank-sim`: read only, it never writes to them.
-- **Events:** Publishes `recon.completed`, `recon.exception.opened`.
+- **Events:** Publishes `recon.completed`, `recon.exception.opened` on `drizzle.recon.v1`, keyed by the business date. The shapes are frozen in `proto/drizzle/recon/v1` and `proto/drizzle/events/v1/recon.proto`.
 
 ## Data
 

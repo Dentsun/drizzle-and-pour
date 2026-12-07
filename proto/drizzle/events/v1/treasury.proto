@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads treasury publishes. Each travels as the payload of an Envelope (envelope.proto). Deposit events go on topic
+// drizzle.deposit.v1, keyed by the deposit ("<tx_hash>:<log_index>"); transfer events on drizzle.transfer.v1, keyed by
+// intent_key. Chain amounts are int64 base units (USDC has 6 decimals); credited_minor is USD cents. Addresses and
+// hashes are 0x-prefixed hex.
+
+// DepositDetected (deposit.detected): the scanner saw a USDC transfer to a customer's deposit address. Nothing is
+// credited yet.
+message DepositDetected {
+  string account_id = 1;
+  string address = 2;
+  string tx_hash = 3;
+  int32 log_index = 4;
+  int64 amount_base = 5;
+  uint64 block_number = 6;
+}
+
+// DepositConfirmed (deposit.confirmed): the deposit reached 10 confirmations and was credited to the account in whole
+// cents. dust_base is the sub-cent remainder, which stays on the deposit address; a deposit under one cent has
+// credited_minor 0 and is never swept.
+message DepositConfirmed {
+  string account_id = 1;
+  string ledger_account_code = 2;
+  string tx_hash = 3;
+  int32 log_index = 4;
+  int64 amount_base = 5;
+  int64 credited_minor = 6;
+  int64 dust_base = 7;
+  uint64 block_number = 8;
+}
+
+// SweepConfirmed (sweep.confirmed): a deposit's funds reached treasury. intent_key is "sweep:<tx_hash>:<log_index>"
+// of the deposit; tx_hash is the sweep's own transaction.
+message SweepConfirmed {
+  string account_id = 1;
+  string intent_key = 2;
+  string deposit_tx_hash = 3;
+  int32 deposit_log_index = 4;
+  string tx_hash = 5;
+  int64 amount_base = 6;
+  uint64 block_number = 7;
+}
+
+// TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep
+// or cancel.
+message TransferConfirmed {
+  string intent_key = 1;
+  string kind = 2;
+  string from = 3;
+  string to = 4;
+  int64 amount_base = 5;
+  uint64 nonce = 6;
+  string tx_hash = 7;
+  uint64 block_number = 8;
+}
+
+// TransferFailed (transfer.failed): a transfer will not happen. reason is reverted (mined and reverted) or refused (the
+// signer refused it). cancel_intent_key names the zero-value self-transfer that used its nonce ("cancel:<intent_key>");
+// empty when nothing was signed and no nonce is left to cancel. kind is the transfer's (settlement, sweep or cancel).
+// business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
+// recon files its exception under it.
+message TransferFailed {
+  string intent_key = 1;
+  string reason = 2;
+  string cancel_intent_key = 3;
+  string kind = 4;
+  string business_date = 5;
+}
