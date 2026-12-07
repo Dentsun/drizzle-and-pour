@@ -27,6 +27,9 @@ type Config struct {
 	TreasuryTarget string
 	// NetworkSimURL is where the settlement advice is read (DRIZZLE_NETWORK_SIM_URL, default http://127.0.0.1:8091).
 	NetworkSimURL string
+	// BankSimURL is where the bank's statement is read (DRIZZLE_RECON_BANK_SIM_TARGET). Empty, the default, runs
+	// without the bank leg.
+	BankSimURL string
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -46,6 +49,7 @@ func Load() (Config, error) {
 		PourTarget:     env("DRIZZLE_POUR_TARGET", "localhost:9121"),
 		TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
 		NetworkSimURL:  env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),
+		BankSimURL:     os.Getenv("DRIZZLE_RECON_BANK_SIM_TARGET"),
 	}, nil
 }
 

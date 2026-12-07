@@ -1,6 +1,6 @@
 // Package match holds recon's checks as pure functions over what the other services report for one business date:
-// clearing records against ledger transactions, the batch against its transfer and the network's advice, and ledger
-// assets against chain balances.
+// clearing records against ledger transactions, the batch against its transfer and the network's advice, ledger
+// assets against chain balances and the bank's statement, and customer balances against what backs them.
 package match
 
 import (
@@ -23,6 +23,8 @@ const (
 	AdviceMismatch        = "advice_mismatch"
 	AssetBreak            = "asset_break"
 	PendingStale          = "pending_stale"
+	BankMismatch          = "bank_mismatch"
+	BackingShortfall      = "backing_shortfall"
 )
 
 // Advice is the network's settlement advice for the date.
@@ -31,10 +33,50 @@ type Advice struct {
 	SettlementAddress string `json:"settlement_address"`
 }
 
-// Assets are the ledger's posted USDC asset balances, in cents.
-type Assets struct {
-	TreasuryUSDCMinor int64
-	DepositUSDCMinor  int64
+// Balances are the ledger's posted balances the checks use, in cents, from one trial balance.
+type Balances struct {
+	TreasuryUSDCMinor  int64
+	DepositUSDCMinor   int64
+	BankCashMinor      int64
+	RampInTransitMinor int64
+	// CustomerMinor sums the customer accounts' credit balances. An overdrawn account owes Drizzle, so it adds nothing
+	// and never offsets what Drizzle owes the others.
+	CustomerMinor int64
+}
+
+// LedgerBalances picks the balances out of a trial balance's accounts.
+func LedgerBalances(accounts []*ledgerv1.Balance) Balances {
+	var b Balances
+	for _, a := range accounts {
+		posted := a.GetPostedMinor()
+		switch code := a.GetAccountCode(); {
+		case code == "treasury_usdc":
+			b.TreasuryUSDCMinor = posted
+		case code == "deposit_usdc":
+			b.DepositUSDCMinor = posted
+		case code == "bank_cash":
+			b.BankCashMinor = posted
+		case code == "ramp_in_transit":
+			b.RampInTransitMinor = posted
+		case strings.HasPrefix(code, "customer:") && posted > 0:
+			b.CustomerMinor += posted
+		}
+	}
+	return b
+}
+
+// Statement is bank-sim's statement: the balance after every entry so far and the entries of the day asked for.
+type Statement struct {
+	ClosingBalanceMinor int64            `json:"closing_balance_minor"`
+	Entries             []StatementEntry `json:"entries"`
+}
+
+// StatementEntry is one bank entry. AmountMinor is signed: a return and a debit are negative.
+type StatementEntry struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	AmountMinor int64  `json:"amount_minor"`
+	Ref         string `json:"ref"`
 }
 
 // Day is everything one run read. Advice and Transfer are nil when the network or treasury has none.
@@ -47,7 +89,10 @@ type Day struct {
 	Advice         *Advice
 	Transfer       *treasuryv1.Transfer
 	Chain          *treasuryv1.GetOnChainBalancesResponse
-	Ledger         Assets
+	Ledger         Balances
+	// Bank is nil when recon runs without a bank. BankCash holds the ledger's transactions on bank_cash, read after it.
+	Bank     *Statement
+	BankCash []*ledgerv1.Transaction
 }
 
 // Finding is one difference, before it becomes an exception. Ref is "" for one about the whole day.
@@ -65,6 +110,12 @@ func Check(d Day) []Finding {
 		out = append(out, f)
 	}
 	if f, ok := assets(d); ok {
+		out = append(out, f)
+	}
+	if f, ok := bank(d); ok {
+		out = append(out, f)
+	}
+	if f, ok := Backing(d.Ledger, d.Chain.GetDustBase()); ok {
 		out = append(out, f)
 	}
 	return out
@@ -89,17 +140,18 @@ func records(d Day) []Finding {
 			out = append(out, Finding{UnmatchedClearing, ref, "no ledger transaction on network_payable"})
 			continue
 		}
-		if got := networkPayableCredit(tx); got != want {
+		if got := credit(tx, "network_payable"); got != want {
 			out = append(out, Finding{UnmatchedClearing, ref, fmt.Sprintf("network_payable %d minor, record %d minor", got, want)})
 		}
 	}
 	return out
 }
 
-func networkPayableCredit(tx *ledgerv1.Transaction) int64 {
+// credit is what tx credits the account, less what it debits it.
+func credit(tx *ledgerv1.Transaction, code string) int64 {
 	var sum int64
 	for _, e := range tx.GetEntries() {
-		if e.GetAccountCode() != "network_payable" {
+		if e.GetAccountCode() != code {
 			continue
 		}
 		if e.GetDirection() == ledgerv1.Direction_DIRECTION_CREDIT {
@@ -182,4 +234,75 @@ func assets(d Day) (Finding, bool) {
 		return Finding{}, false
 	}
 	return Finding{AssetBreak, "", fmt.Sprintf("ledger %d base, chain %d base, in flight %d base", ledger, chain, inFlight)}, true
+}
+
+// ledgerKey is the ledger idempotency key that posts a bank entry: accounts-api posts the ACH webhook's deposit and
+// return, and the Ramp workflow posts a debit's ramp_out under the debit's Idempotency-Key plus ":out".
+func ledgerKey(e StatementEntry) string {
+	switch e.Kind {
+	case "transfer":
+		return "ach:" + e.ID
+	case "return":
+		return "achr:" + e.ID
+	}
+	return e.Ref + ":out"
+}
+
+// unposted lists the statement's entries the ledger has not posted on bank_cash yet.
+func unposted(d Day) []StatementEntry {
+	if d.Bank == nil {
+		return nil
+	}
+	posted := make(map[string]bool, len(d.BankCash))
+	for _, tx := range d.BankCash {
+		posted[tx.GetIdempotencyKey()] = true
+	}
+	var out []StatementEntry
+	for _, e := range d.Bank.Entries {
+		if !posted[ledgerKey(e)] {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// BankPending is the bank's side of a run's pending items: its entries in flight, in base units.
+func BankPending(d Day) []*treasuryv1.Pending {
+	var out []*treasuryv1.Pending
+	for _, e := range unposted(d) {
+		out = append(out, &treasuryv1.Pending{Kind: "bank_" + e.Kind, Ref: e.ID, AmountBase: e.AmountMinor * BasePerCent})
+	}
+	return out
+}
+
+// bank holds the bank's closing balance against the ledger's bank_cash, exact in cents. The bank records an entry
+// before the ledger posts it (the ACH webhook, a ramp debit before its ramp_out), so the difference must be what is in
+// flight. bank_cash is summed from the same transactions that say what is posted, so a posting that lands mid-run
+// counts on both sides or on neither.
+func bank(d Day) (Finding, bool) {
+	if d.Bank == nil {
+		return Finding{}, false
+	}
+	var ledger, inFlight int64
+	for _, tx := range d.BankCash {
+		ledger -= credit(tx, "bank_cash")
+	}
+	for _, e := range unposted(d) {
+		inFlight += e.AmountMinor
+	}
+	if d.Bank.ClosingBalanceMinor-ledger == inFlight {
+		return Finding{}, false
+	}
+	return Finding{BankMismatch, "", fmt.Sprintf("bank %d minor, ledger bank_cash %d minor, in flight %d minor", d.Bank.ClosingBalanceMinor, ledger, inFlight)}, true
+}
+
+// Backing checks INV-8 in base units: what customers are owed is at most the USDC held (dust included), the bank's
+// cash and the dollars in transit to treasury, all as the ledger books them.
+func Backing(b Balances, dustBase int64) (Finding, bool) {
+	liabilities := b.CustomerMinor * BasePerCent
+	backing := (b.TreasuryUSDCMinor+b.DepositUSDCMinor+b.BankCashMinor+b.RampInTransitMinor)*BasePerCent + dustBase
+	if liabilities <= backing {
+		return Finding{}, false
+	}
+	return Finding{BackingShortfall, "", fmt.Sprintf("customer liabilities %d base, backing %d base", liabilities, backing)}, true
 }

@@ -1,13 +1,16 @@
 // Package recontest is recon's test harness: Postgres over platform/pgtest (one container per test binary, a migrated
-// recon database per test), fake ledger, pour and treasury clients, and a fake network-sim serving settlement
-// advice. Import it only from integration tests: it starts containers.
+// recon database per test), fake ledger, pour and treasury clients, a fake network-sim serving settlement advice and a
+// fake bank-sim serving statements. Main and New start containers, so only integration tests call them; the fakes
+// start none.
 package recontest
 
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,23 +43,31 @@ func New(t *testing.T) *DB {
 	return pgtest.New(t)
 }
 
-// NetworkPayableID is the ledger account ID FakeLedger gives network_payable.
-const NetworkPayableID = "00000000-0000-7000-8000-000000000005"
+// Account IDs FakeLedger gives the accounts recon lists transactions on.
+const (
+	NetworkPayableID = "00000000-0000-7000-8000-000000000005"
+	BankCashID       = "00000000-0000-7000-8000-000000000006"
+)
 
-// FakeLedger answers GetBalance by account code with the posted balance set for it, and ListTransactions on
-// network_payable with the transactions added, two per page. Any other method panics.
+var accountIDs = map[string]string{"network_payable": NetworkPayableID, "bank_cash": BankCashID}
+
+// FakeLedger answers TrialBalance with the posted balances set, and ListTransactions on network_payable and bank_cash
+// with the transactions added to them, two per page. Any other method panics.
 type FakeLedger struct {
 	ledgerv1.LedgerServiceClient
 
 	mu       sync.Mutex
 	balances map[string]int64
-	txs      []*ledgerv1.Transaction
+	txs      map[string][]*ledgerv1.Transaction
 }
 
-// NewFakeLedger returns a FakeLedger whose accounts all hold 0.
-func NewFakeLedger() *FakeLedger { return &FakeLedger{balances: map[string]int64{}} }
+// NewFakeLedger returns a FakeLedger whose accounts all hold 0. Like the ledger's seeded system accounts,
+// network_payable and bank_cash are listed from the start.
+func NewFakeLedger() *FakeLedger {
+	return &FakeLedger{balances: map[string]int64{"network_payable": 0, "bank_cash": 0}, txs: map[string][]*ledgerv1.Transaction{}}
+}
 
-// SetBalance sets the posted balance of the account code.
+// SetBalance sets the posted balance of the account code; an account set to 0 is listed by TrialBalance too.
 func (f *FakeLedger) SetBalance(code string, minor int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -64,47 +75,52 @@ func (f *FakeLedger) SetBalance(code string, minor int64) {
 }
 
 // AddNetworkPayable adds a transaction with an entry on network_payable.
-func (f *FakeLedger) AddNetworkPayable(tx *ledgerv1.Transaction) {
+func (f *FakeLedger) AddNetworkPayable(tx *ledgerv1.Transaction) { f.add(NetworkPayableID, tx) }
+
+// AddBankCash adds a transaction with an entry on bank_cash. It does not change the balance SetBalance set.
+func (f *FakeLedger) AddBankCash(tx *ledgerv1.Transaction) { f.add(BankCashID, tx) }
+
+func (f *FakeLedger) add(accountID string, tx *ledgerv1.Transaction) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.txs = append(f.txs, tx)
+	f.txs[accountID] = append(f.txs[accountID], tx)
 }
 
-// GetBalance answers by account code only.
-func (f *FakeLedger) GetBalance(_ context.Context, in *ledgerv1.GetBalanceRequest, _ ...grpc.CallOption) (*ledgerv1.GetBalanceResponse, error) {
+// TrialBalance lists every account set, in code order, with the IDs of network_payable and bank_cash. The totals
+// are not computed: recon reads the accounts only.
+func (f *FakeLedger) TrialBalance(context.Context, *ledgerv1.TrialBalanceRequest, ...grpc.CallOption) (*ledgerv1.TrialBalanceResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	id := ""
-	if in.GetAccountCode() == "network_payable" {
-		id = NetworkPayableID
+	resp := &ledgerv1.TrialBalanceResponse{Balanced: true}
+	for _, code := range slices.Sorted(maps.Keys(f.balances)) {
+		resp.Accounts = append(resp.Accounts, &ledgerv1.Balance{
+			AccountId: accountIDs[code], AccountCode: code, Currency: "USD", PostedMinor: f.balances[code], AvailableMinor: f.balances[code],
+		})
 	}
-	return &ledgerv1.GetBalanceResponse{Balance: &ledgerv1.Balance{
-		AccountId: id, AccountCode: in.GetAccountCode(), Currency: "USD", PostedMinor: f.balances[in.GetAccountCode()],
-	}}, nil
+	return resp, nil
 }
 
-// ListTransactions pages the added transactions two at a time, so a caller that stops after one page misses some.
+// ListTransactions pages the transactions added to the account two at a time, so a caller that stops after one page
+// misses some.
 func (f *FakeLedger) ListTransactions(_ context.Context, in *ledgerv1.ListTransactionsRequest, _ ...grpc.CallOption) (*ledgerv1.ListTransactionsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if in.GetAccountId() != NetworkPayableID {
-		return &ledgerv1.ListTransactionsResponse{}, nil
-	}
+	txs := f.txs[in.GetAccountId()]
 	start := 0
 	if in.GetPageToken() != "" {
-		for i, tx := range f.txs {
+		for i, tx := range txs {
 			if tx.GetId() == in.GetPageToken() {
 				start = i + 1
 			}
 		}
 	}
-	end := min(start+2, len(f.txs))
+	end := min(start+2, len(txs))
 	resp := &ledgerv1.ListTransactionsResponse{}
-	for _, tx := range f.txs[start:end] {
+	for _, tx := range txs[start:end] {
 		resp.Transactions = append(resp.Transactions, proto.Clone(tx).(*ledgerv1.Transaction))
 	}
-	if end < len(f.txs) {
-		resp.NextPageToken = f.txs[end-1].GetId()
+	if end < len(txs) {
+		resp.NextPageToken = txs[end-1].GetId()
 	}
 	return resp, nil
 }
@@ -249,4 +265,50 @@ func (n *NetworkSim) SetAdvice(date string, a match.Advice) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.advice[date] = a
+}
+
+// BankSim is a fake bank-sim serving GET /v1/statements/{date}: the statement set, whatever the date, and it records
+// the dates asked for.
+type BankSim struct {
+	URL string
+
+	mu        sync.Mutex
+	statement match.Statement
+	dates     []string
+}
+
+// StartBankSim starts the fake with an empty statement (closing balance 0, no entries); it stops with the test.
+func StartBankSim(t *testing.T) *BankSim {
+	t.Helper()
+	b := &BankSim{statement: match.Statement{Entries: []match.StatementEntry{}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		date, ok := strings.CutPrefix(r.URL.Path, "/v1/statements/")
+		if !ok || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		b.mu.Lock()
+		b.dates = append(b.dates, date)
+		st := b.statement
+		b.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "closing_balance_minor": st.ClosingBalanceMinor, "entries": st.Entries})
+	}))
+	t.Cleanup(srv.Close)
+	b.URL = srv.URL
+	return b
+}
+
+// SetStatement sets the statement served.
+func (b *BankSim) SetStatement(s match.Statement) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.statement = s
+}
+
+// Dates are the statement dates asked for, in order.
+func (b *BankSim) Dates() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.dates)
 }

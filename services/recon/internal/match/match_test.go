@@ -40,7 +40,7 @@ func cleanDay() match.Day {
 		Advice:   &match.Advice{NetMinor: 430, SettlementAddress: addr},
 		Transfer: &treasuryv1.Transfer{IntentKey: "settlement:" + date, Kind: "settlement", To: "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65", AmountBase: 4_300_000, Status: "confirmed"},
 		Chain:    &treasuryv1.GetOnChainBalancesResponse{BlockNumber: 90, TreasuryBase: 50_000_000, DepositAddressesBase: 4999, DustBase: 4999},
-		Ledger:   match.Assets{TreasuryUSDCMinor: 4000, DepositUSDCMinor: 1000},
+		Ledger:   match.Balances{TreasuryUSDCMinor: 4000, DepositUSDCMinor: 1000},
 	}
 }
 
