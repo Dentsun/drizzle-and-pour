@@ -360,23 +360,29 @@ func (a *Activities) inTx(ctx context.Context, fn func(pgx.Tx, *db.Queries) erro
 	return tx.Commit(ctx)
 }
 
-// getJSON GETs a network-sim path and decodes a 200 answer into out. Any other answer is an error that names the
-// status, never the body.
+// getJSON GETs a network-sim path and decodes a 200 answer into out.
 func (a *Activities) getJSON(ctx context.Context, path string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.NetworkSimURL+path, nil)
 	if err != nil {
 		return err
 	}
+	return a.doJSON(req, out)
+}
+
+// doJSON sends req to network-sim and decodes a 200 answer into out. Any other answer is an error that names the
+// status, never the body.
+func (a *Activities) doJSON(req *http.Request, out any) error {
+	op := req.Method + " " + req.URL.Path
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", path, err)
+		return fmt.Errorf("%s: %w", op, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: network-sim answered %d", path, resp.StatusCode)
+		return fmt.Errorf("%s: network-sim answered %d", op, resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
-		return fmt.Errorf("GET %s: the reply is not the expected JSON", path)
+		return fmt.Errorf("%s: the reply is not the expected JSON", op)
 	}
 	return nil
 }

@@ -19,6 +19,12 @@ const ResumeSignal = "resume"
 // one failed, which makes the date the close's idempotency key.
 func WorkflowID(businessDate string) string { return "daily-close-" + businessDate }
 
+var closeActivityOptions = workflow.ActivityOptions{
+	StartToCloseTimeout: time.Minute,
+	// shortcut: a close for a date network-sim never cuts retries until an operator terminates the run; give it a blocked state if that happens outside tests.
+	RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
+}
+
 // DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file, validates it, posts each of
 // its records to the ledger, expires the holds that ended by the close of the date and computes the day's net. Then it
 // settles: it checks the network's advice, makes sure treasury holds the net, pays it once under settlement:<date>,
@@ -30,11 +36,7 @@ func WorkflowID(businessDate string) string { return "daily-close-" + businessDa
 // run never completes, because a completed run can never restart. It never continues as new: the batch row matches
 // runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
-	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
-		StartToCloseTimeout: time.Minute,
-		// shortcut: a close for a date network-sim never cuts retries until an operator terminates the run; give it a blocked state if that happens outside tests.
-		RetryPolicy: &temporal.RetryPolicy{InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute},
-	})
+	ctx = workflow.WithActivityOptions(ctx, closeActivityOptions)
 	// Polling steps wait by failing retryably, so the history holds one activity however long the wait.
 	polling := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
