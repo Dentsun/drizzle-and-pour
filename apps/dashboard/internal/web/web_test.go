@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/web"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
@@ -20,7 +21,11 @@ const (
 	testPassword = "correct horse battery"
 	accountID    = "11111111-1111-1111-1111-111111111111"
 	cookieName   = "drizzle_session"
+	minus        = "−"
 )
+
+// testNow is the pages' clock in every test: a Sunday evening, UTC.
+var testNow = time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
 
 // fakeAccounts is an accounts-api stand-in. It checks the bearer, counts the customers it creates by Idempotency-Key and
 // serves whatever pages the test sets.
@@ -34,8 +39,8 @@ type fakeAccounts struct {
 	calls       []string
 	account     string // JSON of GET /v1/accounts/{id}
 	subaccounts map[string]string
-	activity    string
-	email       string // the JSON fragment /v1/me adds after account_ids
+	activity    map[string]string // GET /v1/accounts/{id}/transactions by cursor
+	email       string            // the JSON fragment /v1/me adds after account_ids
 }
 
 func newFake() *fakeAccounts {
@@ -44,7 +49,7 @@ func newFake() *fakeAccounts {
 		keys:        map[string]bool{},
 		account:     `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
-		activity:    `{"holds":[],"transactions":[]}`,
+		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
 		email:       `,"email":"` + testEmail + `"`,
 	}
 }
@@ -126,7 +131,7 @@ func (f *fakeAccounts) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.activity)
+			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
 		}
 	})
 	return mux
@@ -143,7 +148,7 @@ func newRig(t *testing.T) *rig {
 	f := newFake()
 	api := httptest.NewServer(f.handler())
 	t.Cleanup(api.Close)
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +297,15 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d", rec.Code)
 	}
-	// posted 123.45, held 25.00, available 98.45, held by the two sub-accounts 3.00 + 7.01
-	mustContain(t, rec.Body.String(), "$123.45", "$25.00", "$98.45", "$10.01", `hx-get="/account"`, `hx-trigger="every 2s"`)
+	body := rec.Body.String()
+	// One equation: posted 123.45 minus on hold 25.00 is available 98.45. Sub-account money is set aside apart from it:
+	// 47.00 + 1.99 available.
+	mustContain(t, body, `<span class="t-figure-xl">$98.45</span>`, `$123.45 posted <span class="op">&#x2212;</span> $25.00 on hold`,
+		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
+		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
+	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {
+		t.Error("the sub-accounts' holds are inside on hold already; showing them again breaks the one balance equation")
+	}
 }
 
 func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
@@ -302,12 +314,12 @@ func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
 	g.fake.subaccounts["p2"] = `{"subaccounts":[],"next_cursor":"p3"}`
 	g.fake.subaccounts["p3"] = `{"subaccounts":[],"next_cursor":"p4"}`
 	g.fake.subaccounts["p4"] = `{"subaccounts":[],"next_cursor":"p5"}`
-	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts covers the newest sub-accounts only")
+	mustContain(t, g.get("/account").Body.String(), "set aside across the newest 0; the total may be higher")
 }
 
-func TestAccount_NoSubaccounts_ShowsZeroHeldBySubaccounts(t *testing.T) {
+func TestAccount_NoSubaccounts_ShowsZeroSetAside(t *testing.T) {
 	g := newRig(t)
-	mustContain(t, g.get("/account").Body.String(), "Held by sub-accounts", "$0.00")
+	mustContain(t, g.get("/account").Body.String(), "$0.00 set aside across 0.", "No sub-accounts yet.", "No activity in this range.", "Showing 0 of 0")
 }
 
 func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
@@ -326,7 +338,7 @@ func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
 
 func TestTransactions_ListsHoldsAndPostingsNewestFirst(t *testing.T) {
 	g := newRig(t)
-	g.fake.activity = `{"holds":[
+	g.fake.activity[""] = `{"holds":[
 		{"id":"h1","lifecycle_id":"LIFE-OLD","held_minor":450,"expires_at":"2026-12-12T23:59:59Z","created_at":"2026-12-05T10:00:00Z"},
 		{"id":"h2","lifecycle_id":"LIFE-NEW","held_minor":777,"expires_at":"2026-12-13T23:59:59Z","created_at":"2026-12-06T10:00:00Z"}],
 		"transactions":[

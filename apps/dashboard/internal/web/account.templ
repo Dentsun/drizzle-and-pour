@@ -1,0 +1,118 @@
+package web
+
+import "strconv"
+
+templ accountBody(p accountPage) {
+	<div class="stack stack-wide">
+		<h1 class="sr-only">Account</h1>
+		<section class="hero" aria-label="Balance">
+			<div class="hero-glass">
+				<span class="t-label muted">Available</span>
+				<span class="t-figure-xl">{ FormatMoney(p.Balance.Available, p.Currency) }</span>
+				<span class="equation">{ FormatMoney(p.Balance.Posted, p.Currency) } posted <span class="op">&#x2212;</span> { FormatMoney(p.Balance.Held, p.Currency) } on hold</span>
+				<span class="caption">On hold is pending card payments. They post or are released when the merchant completes them.</span>
+			</div>
+		</section>
+		@shelfPanel(p)
+		@activityPanel(p)
+		<p class="testnet">Testnet only. No real cards or money.</p>
+	</div>
+}
+
+templ shelfPanel(p accountPage) {
+	<section class="panel">
+		@band("wallet", "Sub-accounts", p.shelfMeta()) {
+			<nav class="seg" aria-label="Sort sub-accounts">
+				@segLink(p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+				@segLink(p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
+			</nav>
+			<a class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
+		}
+		if len(p.Shelf) == 0 {
+			<p class="empty">No sub-accounts yet.</p>
+		} else {
+			<div class="shelf">
+				for _, a := range p.Shelf {
+					<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
+						<div class="head">
+							<span class="name">{ a.Name }</span>
+							@statusWord(a.Status)
+						</div>
+						<div class="figure">
+							<span class="caption">Available</span>
+							if a.Balance != nil {
+								<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
+							} else {
+								<span class="muted">Balance unavailable</span>
+							}
+						</div>
+					</a>
+				}
+				<a class="shelf-card shelf-more" href="/sub-accounts">
+					<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
+					<span class="caption">Search and filter every sub-account</span>
+				</a>
+			</div>
+		}
+	</section>
+}
+
+templ activityPanel(p accountPage) {
+	<section class="panel">
+		@band("activity", "Recent activity", "Updates live. Times in UTC.") {
+			<nav class="seg" aria-label="Activity range">
+				@segLink(p.State.withRange("today"), "Today", p.State.Range == "today")
+				@segLink(p.State.withRange("7d"), "7 days", p.State.Range == "7d")
+				@segLink(p.State.withRange("30d"), "30 days", p.State.Range == "30d")
+			</nav>
+			<a class="toggle" href={ templ.SafeURL(p.State.flipOrder()) } { swapTo(p.State.flipOrder())... }>
+				if p.State.Order == "oldest" {
+					Oldest first
+				} else {
+					Newest first
+				}
+			</a>
+		}
+		if len(p.Rows) == 0 {
+			<p class="empty">No activity in this range.</p>
+		}
+		for _, r := range p.Rows {
+			<div class={ "row", templ.KV("is-hold", r.Hold) }>
+				<div class="row-main">
+					<span class="name">{ r.Title }</span>
+					<span class="caption">{ r.When }</span>
+				</div>
+				<div class="row-side">
+					<span class={ "amount", moneyClass(r.Amount) }>{ signedMoney(r.Amount, p.Currency) }</span>
+					if r.Hold {
+						<span class="status status-warn">On hold</span>
+					} else {
+						<span class="caption">Completed</span>
+					}
+				</div>
+			</div>
+		}
+		<div class="foot">
+			<span>{ shown(len(p.Rows), p.InRange, p.RangeCut) }</span>
+			<a class="link" href="/transactions">View all transactions</a>
+		</div>
+	</section>
+}
+
+// segLink is one segment of a segmented control; the selected one is marked aria-current.
+templ segLink(href, label string, on bool) {
+	if on {
+		<a href={ templ.SafeURL(href) } aria-current="true" { swapTo(href)... }>{ label }</a>
+	} else {
+		<a href={ templ.SafeURL(href) } { swapTo(href)... }>{ label }</a>
+	}
+}
+
+// statusWord names a state that is not the normal one, as plain text: Frozen in the warning colour, others quiet.
+templ statusWord(status string) {
+	if status == "frozen" {
+		<span class="status status-warn">Frozen</span>
+	} else if label := statusLabel(status); label != "" {
+		<span class="status">{ label }</span>
+	}
+}

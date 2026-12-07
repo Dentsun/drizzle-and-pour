@@ -39,13 +39,17 @@ const (
 //go:embed static
 var static embed.FS
 
-// Deps are what the pages need. HTTP defaults to a client with a timeout.
+// Deps are what the pages need. HTTP defaults to a client with a timeout and Now to the wall clock.
 type Deps struct {
 	AccountsURL string
 	HTTP        *http.Client
+	Now         func() time.Time
 }
 
-type server struct{ api *client }
+type server struct {
+	api *client
+	now func() time.Time
+}
 
 // New returns the dashboard's routes. It fails when AccountsURL is not an http or https URL.
 func New(d Deps) (http.Handler, error) {
@@ -57,7 +61,11 @@ func New(d Deps) (http.Handler, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: callBudget}
 	}
-	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}}
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	s := &server{api: &client{base: strings.TrimRight(d.AccountsURL, "/"), http: hc}, now: now}
 
 	mux := http.NewServeMux()
 	// Every page route goes through the browser cross-origin check; it exempts GET and answers 403 to a POST from
@@ -170,28 +178,6 @@ func failureNotice(err error) string {
 	return "The page could not be loaded. It tries again in 2 seconds."
 }
 
-func (s *server) accountView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
-	id, err := who.accountID()
-	if err != nil {
-		return nil, accountPath, err
-	}
-	acct, err := s.api.account(ctx, bearer, id)
-	if err != nil {
-		return nil, accountPath, err
-	}
-	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
-	if err != nil {
-		return nil, accountPath, err
-	}
-	var held int64
-	for _, a := range subaccounts {
-		if a.Balance != nil {
-			held += a.Balance.Held
-		}
-	}
-	return accountBody(acct, held, more), accountPath, nil
-}
-
 func (s *server) subaccountsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
 	id, err := who.accountID()
 	if err != nil {
@@ -217,7 +203,7 @@ func (s *server) transactionsView(ctx context.Context, bearer string, who me, _ 
 	if err != nil {
 		return nil, transactionsPath, err
 	}
-	act, err := s.api.activity(ctx, bearer, id)
+	act, _, err := s.api.activity(ctx, bearer, id, time.Time{}, 1)
 	if err != nil {
 		return nil, transactionsPath, err
 	}

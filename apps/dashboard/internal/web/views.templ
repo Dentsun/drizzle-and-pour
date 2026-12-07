@@ -6,21 +6,6 @@ templ moreNote(more bool) {
 	}
 }
 
-templ accountBody(a account, subaccountsHeld int64, more bool) {
-	<section class="card">
-		<p class="hint">Account { a.ID }</p>
-		<table>
-			<tr><th>Posted</th><td>{ FormatMoney(a.Posted, a.Currency) }</td></tr>
-			<tr><th>Held</th><td>{ FormatMoney(a.Held, a.Currency) }</td></tr>
-			<tr><th>Available</th><td>{ FormatMoney(a.Available, a.Currency) }</td></tr>
-			<tr><th>Held by sub-accounts</th><td>{ FormatMoney(subaccountsHeld, a.Currency) }</td></tr>
-		</table>
-		if more {
-			<p class="hint">Held by sub-accounts covers the newest sub-accounts only, so the real total may be higher.</p>
-		}
-	</section>
-}
-
 templ subaccountsBody(currency string, subaccounts []subaccount, more bool) {
 	if len(subaccounts) == 0 {
 		<p class="hint">No sub-accounts yet.</p>
