@@ -42,9 +42,9 @@ const (
 	Reason_REASON_LIFECYCLE_REVERSED Reason = 12
 	// The entries do not fit the transaction type's posting rule, or CreateAccount was given a code it does not accept.
 	Reason_REASON_INVALID_POSTING Reason = 13
-	// The merchant is not on an agent spender's allowed list.
+	// The merchant is not on a sub-account spender's allowed list.
 	Reason_REASON_MERCHANT_NOT_ALLOWED Reason = 14
-	// An agent spender is past its expiry time.
+	// A sub-account spender is past its expiry time.
 	Reason_REASON_SPENDER_EXPIRED Reason = 15
 )
 

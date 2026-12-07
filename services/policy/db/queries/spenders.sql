@@ -12,12 +12,12 @@ on conflict (kind, source_id) do update
        expiry = excluded.expiry, status = excluded.status, per_txn_limit_minor = excluded.per_txn_limit_minor,
        daily_limit_minor = excluded.daily_limit_minor, blocked_mccs = excluded.blocked_mccs, updated_at = now();
 
--- name: UpsertAgentSpender :exec
--- An event that is not newer than the stored version changes nothing. A closed agent's event has no card, so the
+-- name: UpsertSubaccountSpender :exec
+-- An event that is not newer than the stored version changes nothing. A closed sub-account's event has no card, so the
 -- stored card hash and expiry stay.
 insert into spenders (kind, source_id, account_id, ledger_account_id, pan_hmac, expiry, status, per_txn_limit_minor, daily_limit_minor,
                       blocked_mccs, allowed_merchants, expires_at, version)
-values ('agent', @source_id, @account_id, @ledger_account_id, nullif(@pan_hmac::bytea, ''::bytea), nullif(@expiry::text, ''), @status,
+values ('subaccount', @source_id, @account_id, @ledger_account_id, nullif(@pan_hmac::bytea, ''::bytea), nullif(@expiry::text, ''), @status,
         @per_txn_limit_minor, @daily_limit_minor, @blocked_mccs, @allowed_merchants, @expires_at, @version)
 on conflict (kind, source_id) do update
    set account_id = excluded.account_id, ledger_account_id = excluded.ledger_account_id,

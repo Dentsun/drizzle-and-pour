@@ -22,8 +22,10 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
 
-func agentLedgerCode(accountID, agentID uuid.UUID) string {
-	return ledgerCode(accountID) + ":agent:" + agentID.String()
+// subaccountLedgerCode is the sub-account's ledger account code.
+func subaccountLedgerCode(accountID, subaccountID uuid.UUID) string {
+	// The ledger keeps its stored code shape: ledger codes are append-only (ADR 0077).
+	return ledgerCode(accountID) + ":agent:" + subaccountID.String()
 }
 
 // ledgerReason is the reason a refused ledger call carries, or unspecified. Callers branch on it, never on the message.
@@ -36,7 +38,8 @@ func ledgerReason(err error) commonv1.Reason {
 	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
-// moveBetween posts an agent_allocate or agent_return of minor from one account code to the other under key and returns
+// moveBetween posts an agent_allocate or agent_return (the ledger keeps those names) of minor from one account code to the
+// other under key and returns
 // the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
 func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (*ledgerv1.Transaction, error) {
 	ref, err := structpb.NewStruct(reference)
@@ -55,9 +58,9 @@ func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, min
 	return resp.GetTransaction(), err
 }
 
-func agentBody(a db.Agent, balance *api.Balance) api.Agent {
-	return api.Agent{
-		Id: a.ID, AccountId: a.AccountID, Name: a.Name, ExternalRef: a.ExternalRef, Status: api.AgentStatus(a.Status),
+func subaccountBody(a db.Subaccount, balance *api.Balance) api.Subaccount {
+	return api.Subaccount{
+		Id: a.ID, AccountId: a.AccountID, Name: a.Name, Reference: a.Reference, Status: api.SubaccountStatus(a.Status),
 		PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
 		BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt, Version: a.Version,
 		Allocation: api.Allocation{RequestedMinor: a.OpeningAllocationMinor, Status: api.AllocationStatus(a.OpeningAllocationStatus)},
@@ -65,10 +68,10 @@ func agentBody(a db.Agent, balance *api.Balance) api.Agent {
 	}
 }
 
-// agentSpec is a create request after validation, in the form that is fingerprinted and stored.
-type agentSpec struct {
+// subaccountSpec is a create request after validation, in the form that is fingerprinted and stored.
+type subaccountSpec struct {
 	Name             string     `json:"name"`
-	ExternalRef      string     `json:"external_ref"`
+	Reference        string     `json:"external_ref"` // stored fingerprints hash this tag
 	PerTxnLimitMinor int64      `json:"per_txn_limit_minor"`
 	DailyLimitMinor  int64      `json:"daily_limit_minor"`
 	BlockedMccs      []string   `json:"blocked_mccs"`
@@ -77,7 +80,7 @@ type agentSpec struct {
 	OpeningMinor     int64      `json:"opening_allocation_minor"`
 }
 
-func (a agentSpec) fingerprint() ([]byte, error) {
+func (a subaccountSpec) fingerprint() ([]byte, error) {
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return nil, err
@@ -86,16 +89,16 @@ func (a agentSpec) fingerprint() ([]byte, error) {
 	return sum[:], nil
 }
 
-// parseAgentSpec validates a create request. The message says what is wrong.
-func (s *Server) parseAgentSpec(req api.AgentRequest) (agentSpec, string) {
-	spec := agentSpec{
-		Name: req.Name, ExternalRef: req.ExternalRef, PerTxnLimitMinor: defaultPerTxnLimitMinor, DailyLimitMinor: defaultDailyLimitMinor,
+// parseSubaccountSpec validates a create request. The message says what is wrong.
+func (s *Server) parseSubaccountSpec(req api.SubaccountRequest) (subaccountSpec, string) {
+	spec := subaccountSpec{
+		Name: req.Name, Reference: req.Reference, PerTxnLimitMinor: defaultPerTxnLimitMinor, DailyLimitMinor: defaultDailyLimitMinor,
 	}
 	if !validName(spec.Name) {
 		return spec, "name must be 1 to 100 characters with no control characters"
 	}
-	if !validIdempotencyKey(spec.ExternalRef) {
-		return spec, "external_ref must be 1 to 255 printable ASCII characters"
+	if !validIdempotencyKey(spec.Reference) {
+		return spec, "reference must be 1 to 255 printable ASCII characters"
 	}
 	if req.PerTxnLimitMinor != nil {
 		spec.PerTxnLimitMinor = *req.PerTxnLimitMinor
@@ -133,24 +136,24 @@ func deref[T any](p *[]T) []T {
 	return *p
 }
 
-// CreateAgent runs the onboarding flow keyed by the account and external_ref (ADR 0043). Step 1 commits a pending row,
-// so a request that fails part way leaves it for the next one to finish. Steps 2 to 5 (ledger sub-account, card,
-// opening allocation, activation with agent.created) run in one transaction under the agent's row lock: a concurrent
-// request waits and then sees the finished agent.
-func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.AccountId) {
-	var req api.AgentRequest
+// CreateSubaccount runs the onboarding flow keyed by the account and reference (ADR 0043). Step 1 commits a pending row,
+// so a request that fails part way leaves it for the next one to finish. Steps 2 to 5 (ledger account, card,
+// opening allocation, activation with subaccount.created) run in one transaction under the sub-account's row lock: a concurrent
+// request waits and then sees the finished sub-account.
+func (s *Server) CreateSubaccount(w http.ResponseWriter, r *http.Request, id api.AccountId) {
+	var req api.SubaccountRequest
 	if err := decode(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	spec, problem := s.parseAgentSpec(req)
+	spec, problem := s.parseSubaccountSpec(req)
 	if problem != "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", problem)
 		return
 	}
 	fingerprint, err := spec.fingerprint()
 	if err != nil {
-		internalFailure("fingerprint agent", err).write(w)
+		internalFailure("fingerprint sub-account", err).write(w)
 		return
 	}
 	account, ok := s.ownAccount(w, r, id)
@@ -160,15 +163,15 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.Acco
 
 	ctx := r.Context()
 	q := db.New(s.pool)
-	// Only a new agent needs a future expiry: a repeat of a create that has since expired must still reach finishAgent.
+	// Only a new sub-account needs a future expiry: a repeat of a create that has since expired must still reach finishSubaccount.
 	if spec.ExpiresAt != nil && !spec.ExpiresAt.After(s.clock.Now()) {
-		_, err := q.GetAgentByRef(ctx, db.GetAgentByRefParams{AccountID: account.ID, ExternalRef: spec.ExternalRef})
+		_, err := q.GetSubaccountByRef(ctx, db.GetSubaccountByRefParams{AccountID: account.ID, Reference: spec.Reference})
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "expires_at must be in the future")
 			return
 		}
 		if err != nil {
-			internalFailure("claim agent", err).write(w)
+			internalFailure("claim sub-account", err).write(w)
 			return
 		}
 	}
@@ -176,26 +179,26 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.Acco
 	if p := principalFrom(ctx); p.IsClient() {
 		createdBy = &p.ClientID
 	}
-	agentID, err := q.InsertAgent(ctx, db.InsertAgentParams{
-		AccountID: account.ID, Name: spec.Name, ExternalRef: spec.ExternalRef, PerTxnLimitMinor: spec.PerTxnLimitMinor, DailyLimitMinor: spec.DailyLimitMinor,
+	subaccountID, err := q.InsertSubaccount(ctx, db.InsertSubaccountParams{
+		AccountID: account.ID, Name: spec.Name, Reference: spec.Reference, PerTxnLimitMinor: spec.PerTxnLimitMinor, DailyLimitMinor: spec.DailyLimitMinor,
 		BlockedMccs: spec.BlockedMccs, AllowedMerchants: spec.AllowedMerchants, ExpiresAt: spec.ExpiresAt,
 		CreateFingerprint: fingerprint, OpeningAllocationMinor: spec.OpeningMinor, CreatedByClientID: createdBy,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		var existing db.Agent
-		if existing, err = q.GetAgentByRef(ctx, db.GetAgentByRefParams{AccountID: account.ID, ExternalRef: spec.ExternalRef}); err == nil {
+		var existing db.Subaccount
+		if existing, err = q.GetSubaccountByRef(ctx, db.GetSubaccountByRefParams{AccountID: account.ID, Reference: spec.Reference}); err == nil {
 			if !bytes.Equal(existing.CreateFingerprint, fingerprint) {
-				writeError(w, http.StatusConflict, "idempotency_conflict", "this external_ref was used with a different agent")
+				writeError(w, http.StatusConflict, "idempotency_conflict", "this reference was used with a different sub-account")
 				return
 			}
-			agentID = existing.ID
+			subaccountID = existing.ID
 		}
 	}
 	if err != nil {
-		internalFailure("claim agent", err).write(w)
+		internalFailure("claim sub-account", err).write(w)
 		return
 	}
-	reply, created, fail := s.finishAgent(ctx, account, agentID)
+	reply, created, fail := s.finishSubaccount(ctx, account, subaccountID)
 	if fail != nil {
 		fail.write(w)
 		return
@@ -207,134 +210,134 @@ func (s *Server) CreateAgent(w http.ResponseWriter, r *http.Request, id api.Acco
 	writeValue(w, http.StatusOK, reply)
 }
 
-// finishAgent does steps 2 to 5 of onboarding if the agent is still pending. created is true when this call did them.
-func (s *Server) finishAgent(ctx context.Context, account db.GetAccountForCustomerRow, id uuid.UUID) (reply api.AgentWithCard, created bool, fail *refusal) {
+// finishSubaccount does steps 2 to 5 of onboarding if the sub-account is still pending. created is true when this call did them.
+func (s *Server) finishSubaccount(ctx context.Context, account db.GetAccountForCustomerRow, id uuid.UUID) (reply api.SubaccountWithCard, created bool, fail *refusal) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return reply, false, internalFailure("begin", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
-	agent, err := q.LockAgent(ctx, id)
+	subaccount, err := q.LockSubaccount(ctx, id)
 	if err != nil {
-		return reply, false, internalFailure("lock agent", err)
+		return reply, false, internalFailure("lock sub-account", err)
 	}
-	if agent.Status != "pending" {
-		return s.storedAgent(ctx, q, agent)
+	if subaccount.Status != "pending" {
+		return s.storedSubaccount(ctx, q, subaccount)
 	}
 
-	sub := agentLedgerCode(account.ID, agent.ID)
+	sub := subaccountLedgerCode(account.ID, subaccount.ID)
 	ledgerCtx, cancel := context.WithTimeout(ctx, ledgerTimeout)
 	defer cancel()
 	acct, err := s.ledger.CreateAccount(ledgerCtx, &ledgerv1.CreateAccountRequest{Code: sub})
 	if err != nil {
-		return reply, false, ledgerFailure("ledger create agent account", err)
+		return reply, false, ledgerFailure("ledger create sub-account", err)
 	}
 	ledgerID, err := uuid.Parse(acct.GetAccount().GetId())
 	if err != nil {
 		return reply, false, internalFailure("ledger account id", err)
 	}
-	if err := q.SetAgentLedgerAccount(ctx, db.SetAgentLedgerAccountParams{ID: agent.ID, LedgerAccountID: &ledgerID}); err != nil {
-		return reply, false, internalFailure("set agent ledger account", err)
+	if err := q.SetSubaccountLedgerAccount(ctx, db.SetSubaccountLedgerAccountParams{ID: subaccount.ID, LedgerAccountID: &ledgerID}); err != nil {
+		return reply, false, internalFailure("set sub-account ledger account", err)
 	}
-	card, number, fail := s.newCard(ctx, q, account.ID, &agent.ID)
+	card, number, fail := s.newCard(ctx, q, account.ID, &subaccount.ID)
 	if fail != nil {
 		return reply, false, fail
 	}
-	if agent.OpeningAllocationMinor > 0 {
+	if subaccount.OpeningAllocationMinor > 0 {
 		outcome := "allocated"
-		_, err := s.moveBetween(ctx, "agent_allocate", "alloc:"+agent.ID.String()+":open", ledgerCode(account.ID), sub, agent.OpeningAllocationMinor,
-			map[string]any{"agent_id": agent.ID.String(), "account_id": account.ID.String(), "reason": "opening allocation"})
+		_, err := s.moveBetween(ctx, "agent_allocate", "alloc:"+subaccount.ID.String()+":open", ledgerCode(account.ID), sub, subaccount.OpeningAllocationMinor,
+			map[string]any{"agent_id": subaccount.ID.String(), "account_id": account.ID.String(), "reason": "opening allocation"})
 		switch {
 		case ledgerReason(err) == commonv1.Reason_REASON_INSUFFICIENT_FUNDS:
-			outcome = "refused" // not an error: the agent is created with a zero balance
+			outcome = "refused" // not an error: the sub-account is created with a zero balance
 		case err != nil:
 			return reply, false, ledgerFailure("ledger opening allocation", err)
 		}
-		if err := q.SetOpeningAllocationStatus(ctx, db.SetOpeningAllocationStatusParams{ID: agent.ID, Status: outcome}); err != nil {
+		if err := q.SetOpeningAllocationStatus(ctx, db.SetOpeningAllocationStatusParams{ID: subaccount.ID, Status: outcome}); err != nil {
 			return reply, false, internalFailure("set allocation status", err)
 		}
 	}
-	active, err := q.ActivateAgent(ctx, agent.ID)
+	active, err := q.ActivateSubaccount(ctx, subaccount.ID)
 	if err != nil {
-		return reply, false, internalFailure("activate agent", err)
+		return reply, false, internalFailure("activate sub-account", err)
 	}
-	if err := s.publish(ctx, tx, aggregateAgent, active.AccountID.String(), "agent.created", &eventsv1.AgentCreated{Agent: agentState(active, &card)}); err != nil {
-		return reply, false, internalFailure("publish agent.created", err)
+	if err := s.publish(ctx, tx, aggregateSubaccount, active.AccountID.String(), "subaccount.created", &eventsv1.SubaccountCreated{Subaccount: subaccountState(active, &card)}); err != nil {
+		return reply, false, internalFailure("publish subaccount.created", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return reply, false, internalFailure("commit", err)
 	}
 	cb := cardBody(card, number)
-	return api.AgentWithCard{Agent: agentBody(active, nil), Card: &cb}, true, nil
+	return api.SubaccountWithCard{Subaccount: subaccountBody(active, nil), Card: &cb}, true, nil
 }
 
-// storedAgent is a finished agent's state with its open card, if it has one, and never a card number.
-func (s *Server) storedAgent(ctx context.Context, q *db.Queries, agent db.Agent) (api.AgentWithCard, bool, *refusal) {
-	reply := api.AgentWithCard{Agent: agentBody(agent, nil)}
-	card, err := q.GetOpenCardOfAgent(ctx, &agent.ID)
+// storedSubaccount is a finished sub-account's state with its open card, if it has one, and never a card number.
+func (s *Server) storedSubaccount(ctx context.Context, q *db.Queries, subaccount db.Subaccount) (api.SubaccountWithCard, bool, *refusal) {
+	reply := api.SubaccountWithCard{Subaccount: subaccountBody(subaccount, nil)}
+	card, err := q.GetOpenCardOfSubaccount(ctx, &subaccount.ID)
 	switch {
 	case err == nil:
 		cb := cardBody(card, "")
 		reply.Card = &cb
 	case !errors.Is(err, pgx.ErrNoRows):
-		return reply, false, internalFailure("read agent card", err)
+		return reply, false, internalFailure("read sub-account card", err)
 	}
 	return reply, false, nil
 }
 
-// GetAgent returns the agent with its sub-account's balance from the ledger.
-func (s *Server) GetAgent(w http.ResponseWriter, r *http.Request, id api.AgentId) {
-	agent, ok := s.ownAgent(w, r, id)
+// GetSubaccount returns the sub-account with its balance from the ledger.
+func (s *Server) GetSubaccount(w http.ResponseWriter, r *http.Request, id api.SubaccountId) {
+	subaccount, ok := s.ownSubaccount(w, r, id)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
-	balance, fail := s.agentBalance(ctx, agent)
+	balance, fail := s.subaccountBalance(ctx, subaccount)
 	if fail != nil {
 		fail.write(w)
 		return
 	}
-	writeValue(w, http.StatusOK, agentBody(agent, balance))
+	writeValue(w, http.StatusOK, subaccountBody(subaccount, balance))
 }
 
-// ownAgent loads the agent only if its account is the token's customer's. A foreign and an unknown agent are the same 404.
-func (s *Server) ownAgent(w http.ResponseWriter, r *http.Request, id uuid.UUID) (db.Agent, bool) {
-	agent, err := db.New(s.pool).GetAgentForCustomer(r.Context(), db.GetAgentForCustomerParams{ID: id, CustomerID: customerFrom(r.Context())})
+// ownSubaccount loads the sub-account only if its account is the token's customer's. A foreign and an unknown sub-account are the same 404.
+func (s *Server) ownSubaccount(w http.ResponseWriter, r *http.Request, id uuid.UUID) (db.Subaccount, bool) {
+	subaccount, err := db.New(s.pool).GetSubaccountForCustomer(r.Context(), db.GetSubaccountForCustomerParams{ID: id, CustomerID: customerFrom(r.Context())})
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "not_found", "no such agent")
-		return agent, false
+		writeError(w, http.StatusNotFound, "not_found", "no such sub-account")
+		return subaccount, false
 	}
 	if err != nil {
-		internalFailure("read agent", err).write(w)
-		return agent, false
+		internalFailure("read sub-account", err).write(w)
+		return subaccount, false
 	}
-	return agent, true
+	return subaccount, true
 }
 
-// agentBalance reads the sub-account's balance from the ledger; an agent that has no sub-account yet has none.
-func (s *Server) agentBalance(ctx context.Context, agent db.Agent) (*api.Balance, *refusal) {
-	if agent.LedgerAccountID == nil {
+// subaccountBalance reads the sub-account's balance from the ledger; a sub-account that has no ledger account yet has none.
+func (s *Server) subaccountBalance(ctx context.Context, subaccount db.Subaccount) (*api.Balance, *refusal) {
+	if subaccount.LedgerAccountID == nil {
 		return nil, nil
 	}
-	resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: agent.LedgerAccountID.String()}})
+	resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountId{AccountId: subaccount.LedgerAccountID.String()}})
 	if err != nil {
-		return nil, ledgerFailure("ledger get agent balance", err)
+		return nil, ledgerFailure("ledger get sub-account balance", err)
 	}
 	b := resp.GetBalance()
 	return &api.Balance{PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor()}, nil
 }
 
-// UpdateAgent changes an agent's rules or freezes and unfreezes it. The row is locked, so concurrent patches apply one
-// after another; a change raises the version and publishes agent.updated, a patch that changes nothing does neither.
-func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, id api.AgentId) {
-	var body api.AgentPatch
+// UpdateSubaccount changes a sub-account's rules or freezes and unfreezes it. The row is locked, so concurrent patches apply one
+// after another; a change raises the version and publishes subaccount.updated, a patch that changes nothing does neither.
+func (s *Server) UpdateSubaccount(w http.ResponseWriter, r *http.Request, id api.SubaccountId) {
+	var body api.SubaccountPatch
 	if err := decode(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if body.Status != nil && *body.Status != api.AgentPatchStatusActive && *body.Status != api.AgentPatchStatusFrozen {
+	if body.Status != nil && *body.Status != api.SubaccountPatchStatusActive && *body.Status != api.SubaccountPatchStatusFrozen {
 		writeError(w, http.StatusBadRequest, "invalid_request", "status must be active or frozen")
 		return
 	}
@@ -363,9 +366,9 @@ func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, id api.Agen
 		return
 	}
 
-	s.changeAgent(w, r, id, func(a db.Agent) (db.UpdateAgentParams, *refusal) {
+	s.changeSubaccount(w, r, id, func(a db.Subaccount) (db.UpdateSubaccountParams, *refusal) {
 		if a.Status != "active" && a.Status != "frozen" {
-			return db.UpdateAgentParams{}, &refusal{http.StatusConflict, "invalid_state", "the agent is " + a.Status}
+			return db.UpdateSubaccountParams{}, &refusal{http.StatusConflict, "invalid_state", "the sub-account is " + a.Status}
 		}
 		next := currentParams(a)
 		if body.Status != nil {
@@ -391,13 +394,13 @@ func (s *Server) UpdateAgent(w http.ResponseWriter, r *http.Request, id api.Agen
 	}, http.StatusOK)
 }
 
-// CloseAgent marks the agent closing, which declines like frozen. The closing job finishes the rest (ADR 0043).
-func (s *Server) CloseAgent(w http.ResponseWriter, r *http.Request, id api.AgentId) {
-	s.changeAgent(w, r, id, func(a db.Agent) (db.UpdateAgentParams, *refusal) {
-		// A pending agent's ledger account is not recorded yet, though an opening allocation may already sit on it: closing
+// CloseSubaccount marks the sub-account closing, which declines like frozen. The closing job finishes the rest (ADR 0043).
+func (s *Server) CloseSubaccount(w http.ResponseWriter, r *http.Request, id api.SubaccountId) {
+	s.changeSubaccount(w, r, id, func(a db.Subaccount) (db.UpdateSubaccountParams, *refusal) {
+		// A pending sub-account's ledger account is not recorded yet, though an opening allocation may already sit on it: closing
 		// now would strand those funds. The create request finishes it first.
 		if a.Status == "pending" {
-			return db.UpdateAgentParams{}, &refusal{http.StatusConflict, "invalid_state", "the agent is still being created: repeat the create request, then close it"}
+			return db.UpdateSubaccountParams{}, &refusal{http.StatusConflict, "invalid_state", "the sub-account is still being created: repeat the create request, then close it"}
 		}
 		next := currentParams(a)
 		if a.Status != "closing" && a.Status != "closed" {
@@ -408,16 +411,16 @@ func (s *Server) CloseAgent(w http.ResponseWriter, r *http.Request, id api.Agent
 }
 
 // currentParams is the row as it stands, for decide functions to change.
-func currentParams(a db.Agent) db.UpdateAgentParams {
-	return db.UpdateAgentParams{
+func currentParams(a db.Subaccount) db.UpdateSubaccountParams {
+	return db.UpdateSubaccountParams{
 		ID: a.ID, Status: a.Status, PerTxnLimitMinor: a.PerTxnLimitMinor, DailyLimitMinor: a.DailyLimitMinor,
 		BlockedMccs: a.BlockedMccs, AllowedMerchants: a.AllowedMerchants, ExpiresAt: a.ExpiresAt,
 	}
 }
 
-// changeAgent locks the token's customer's agent, applies decide, and writes the new row with agent.updated in one
+// changeSubaccount locks the token's customer's sub-account, applies decide, and writes the new row with subaccount.updated in one
 // transaction. decide returns the row to write; a result equal to the current row writes nothing.
-func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, id uuid.UUID, decide func(db.Agent) (db.UpdateAgentParams, *refusal), okStatus int) {
+func (s *Server) changeSubaccount(w http.ResponseWriter, r *http.Request, id uuid.UUID, decide func(db.Subaccount) (db.UpdateSubaccountParams, *refusal), okStatus int) {
 	ctx := r.Context()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -426,50 +429,50 @@ func (s *Server) changeAgent(w http.ResponseWriter, r *http.Request, id uuid.UUI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := db.New(tx)
-	agent, err := q.LockAgentForCustomer(ctx, db.LockAgentForCustomerParams{ID: id, CustomerID: customerFrom(ctx)})
+	subaccount, err := q.LockSubaccountForCustomer(ctx, db.LockSubaccountForCustomerParams{ID: id, CustomerID: customerFrom(ctx)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "not_found", "no such agent")
+		writeError(w, http.StatusNotFound, "not_found", "no such sub-account")
 		return
 	}
 	if err != nil {
-		internalFailure("lock agent", err).write(w)
+		internalFailure("lock sub-account", err).write(w)
 		return
 	}
-	next, fail := decide(agent)
+	next, fail := decide(subaccount)
 	if fail != nil {
 		fail.write(w)
 		return
 	}
-	if next.Status == agent.Status && next.PerTxnLimitMinor == agent.PerTxnLimitMinor && next.DailyLimitMinor == agent.DailyLimitMinor &&
-		slices.Equal(next.BlockedMccs, agent.BlockedMccs) && slices.Equal(next.AllowedMerchants, agent.AllowedMerchants) &&
-		sameTime(next.ExpiresAt, agent.ExpiresAt) {
-		writeValue(w, okStatus, agentBody(agent, nil))
+	if next.Status == subaccount.Status && next.PerTxnLimitMinor == subaccount.PerTxnLimitMinor && next.DailyLimitMinor == subaccount.DailyLimitMinor &&
+		slices.Equal(next.BlockedMccs, subaccount.BlockedMccs) && slices.Equal(next.AllowedMerchants, subaccount.AllowedMerchants) &&
+		sameTime(next.ExpiresAt, subaccount.ExpiresAt) {
+		writeValue(w, okStatus, subaccountBody(subaccount, nil))
 		return
 	}
-	updated, err := q.UpdateAgent(ctx, next)
+	updated, err := q.UpdateSubaccount(ctx, next)
 	if err != nil {
-		internalFailure("update agent", err).write(w)
+		internalFailure("update sub-account", err).write(w)
 		return
 	}
 	card, err := openCard(ctx, q, updated)
 	if err != nil {
-		internalFailure("read agent card", err).write(w)
+		internalFailure("read sub-account card", err).write(w)
 		return
 	}
-	if err := s.publish(ctx, tx, aggregateAgent, updated.AccountID.String(), "agent.updated", &eventsv1.AgentUpdated{Agent: agentState(updated, card)}); err != nil {
-		internalFailure("publish agent.updated", err).write(w)
+	if err := s.publish(ctx, tx, aggregateSubaccount, updated.AccountID.String(), "subaccount.updated", &eventsv1.SubaccountUpdated{Subaccount: subaccountState(updated, card)}); err != nil {
+		internalFailure("publish subaccount.updated", err).write(w)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		internalFailure("commit", err).write(w)
 		return
 	}
-	writeValue(w, okStatus, agentBody(updated, nil))
+	writeValue(w, okStatus, subaccountBody(updated, nil))
 }
 
-// openCard is the agent's card that is not closed, or nil when it has none.
-func openCard(ctx context.Context, q *db.Queries, a db.Agent) (*db.Card, error) {
-	card, err := q.GetOpenCardOfAgent(ctx, &a.ID)
+// openCard is the sub-account's card that is not closed, or nil when it has none.
+func openCard(ctx context.Context, q *db.Queries, a db.Subaccount) (*db.Card, error) {
+	card, err := q.GetOpenCardOfSubaccount(ctx, &a.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -38,7 +38,7 @@ type AuthorizeRequest struct {
 	// Six-digit system trace audit number (DE11). Each authorization or incremental message has its own, and
 	// (lifecycle_id, stan) is the reservation key; an incremental is just another stan under the same lifecycle.
 	Stan string `protobuf:"bytes,6,opt,name=stan,proto3" json:"stan,omitempty"`
-	// Compared trimmed and case-sensitive against an agent spender's allowed merchants.
+	// Compared trimmed and case-sensitive against a sub-account spender's allowed merchants.
 	MerchantId string `protobuf:"bytes,7,opt,name=merchant_id,json=merchantId,proto3" json:"merchant_id,omitempty"`
 	// Accepted and not used in v1.
 	MerchantName  string `protobuf:"bytes,8,opt,name=merchant_name,json=merchantName,proto3" json:"merchant_name,omitempty"`

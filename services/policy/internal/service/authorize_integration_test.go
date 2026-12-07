@@ -56,17 +56,17 @@ func TestAuthorize_DeclineOrder(t *testing.T) {
 			func(r *policyv1.AuthorizeRequest) { r.Expiry = "2511" }, 0, commonv1.Reason_REASON_CARD_INACTIVE, "spender_active", 1},
 		{"closing card", policytest.SpenderOpts{Status: "closing"}, false,
 			nil, 0, commonv1.Reason_REASON_CARD_INACTIVE, "spender_active", 1},
-		{"card expired and agent past its time", policytest.SpenderOpts{Kind: "agent", Expiry: "2511", ExpiresAt: &past}, false,
+		{"card expired and sub-account past its time", policytest.SpenderOpts{Kind: "subaccount", Expiry: "2511", ExpiresAt: &past}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Expiry = "2511" }, 0, commonv1.Reason_REASON_CARD_EXPIRED, "card_not_expired", 2},
-		{"agent past its time and EUR", policytest.SpenderOpts{Kind: "agent", ExpiresAt: &past}, false,
+		{"sub-account past its time and EUR", policytest.SpenderOpts{Kind: "subaccount", ExpiresAt: &past}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.Currency = "EUR" }, 0, commonv1.Reason_REASON_SPENDER_EXPIRED, "spender_not_expired", 3},
 		{"EUR and blocked category", policytest.SpenderOpts{BlockedMccs: []string{"7995"}}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.Currency = "EUR"; r.Mcc = "7995" }, 0, commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "currency_usd", 4},
 		{"empty currency", policytest.SpenderOpts{}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.Currency = "" }, 0, commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "currency_usd", 4},
-		{"blocked category and merchant not listed", policytest.SpenderOpts{Kind: "agent", BlockedMccs: []string{"7995"}, AllowedMerchants: []string{"M1"}}, false,
+		{"blocked category and merchant not listed", policytest.SpenderOpts{Kind: "subaccount", BlockedMccs: []string{"7995"}, AllowedMerchants: []string{"M1"}}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Mcc = "7995" }, 0, commonv1.Reason_REASON_MCC_BLOCKED, "category_allowed", 5},
-		{"merchant not listed and over the per-transaction limit", policytest.SpenderOpts{Kind: "agent", AllowedMerchants: []string{"M1"}, PerTxn: 1000}, false,
+		{"merchant not listed and over the per-transaction limit", policytest.SpenderOpts{Kind: "subaccount", AllowedMerchants: []string{"M1"}, PerTxn: 1000}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.AmountMinor = 2000 }, 0, commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED, "merchant_allowed", 6},
 		{"over the per-transaction and the daily limit", policytest.SpenderOpts{PerTxn: 1000, Daily: 1500}, false,
 			func(r *policyv1.AuthorizeRequest) { r.Amount.AmountMinor = 2000 }, 0, commonv1.Reason_REASON_LIMIT_EXCEEDED, "per_transaction_limit", 7},
@@ -343,10 +343,10 @@ func TestAuthorize_DailyLimit_NewUTCDayStartsFresh(t *testing.T) {
 	}
 }
 
-func TestAuthorize_AgentExpired(t *testing.T) {
+func TestAuthorize_SubaccountExpired(t *testing.T) {
 	e := newEnv(t)
 	expires := e.clock.Now()
-	s := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "agent", ExpiresAt: &expires})
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "subaccount", ExpiresAt: &expires})
 
 	resp := e.mustAuthorize(tap(s, "L1", "000001", 500))
 
@@ -354,13 +354,13 @@ func TestAuthorize_AgentExpired(t *testing.T) {
 		t.Fatalf("resp = %v, want a decline 54 (spender expired) at the expiry instant", resp)
 	}
 	if e.rows("reservations") != 0 {
-		t.Fatal("an expired agent must reserve nothing")
+		t.Fatal("an expired sub-account must reserve nothing")
 	}
 }
 
-func TestAuthorize_AgentMerchantNotAllowed(t *testing.T) {
+func TestAuthorize_SubaccountMerchantNotAllowed(t *testing.T) {
 	e := newEnv(t)
-	s := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "agent", AllowedMerchants: []string{"MERCHANT0000001"}})
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "subaccount", AllowedMerchants: []string{"MERCHANT0000001"}})
 	other := tap(s, "L1", "000001", 500)
 	other.MerchantId = "MERCHANT0000002"
 	padded := tap(s, "L2", "000001", 500)
@@ -379,14 +379,14 @@ func TestAuthorize_AgentMerchantNotAllowed(t *testing.T) {
 	}
 }
 
-func TestAuthorize_AgentUsesSubAccount(t *testing.T) {
+func TestAuthorize_SubaccountUsesItsLedgerAccount(t *testing.T) {
 	e := newEnv(t)
-	agent := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "agent"})
+	sub := e.d.SeedSpenderWith(policytest.SpenderOpts{Kind: "subaccount"})
 
-	resp := e.mustAuthorize(tap(agent, "L1", "000001", 500))
+	resp := e.mustAuthorize(tap(sub, "L1", "000001", 500))
 
-	if !resp.Approved || resp.LedgerAccountId != agent.LedgerAccountID.String() || resp.AccountId != agent.AccountID.String() {
-		t.Fatalf("resp = %v, want the agent's own sub-account %s", resp, agent.LedgerAccountID)
+	if !resp.Approved || resp.LedgerAccountId != sub.LedgerAccountID.String() || resp.AccountId != sub.AccountID.String() {
+		t.Fatalf("resp = %v, want the sub-account's own ledger account %s", resp, sub.LedgerAccountID)
 	}
 }
 

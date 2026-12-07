@@ -214,7 +214,7 @@ func (x *CardState) GetBlockedMccs() []string {
 	return nil
 }
 
-// CardCreated: a customer issued a card. Agent cards never publish this; their agent's events carry the card.
+// CardCreated: a customer issued a card. A sub-account's card never publishes this; the sub-account's events carry the card.
 // Topic drizzle.card.v1, key card_id.
 type CardCreated struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -306,45 +306,45 @@ func (x *CardUpdated) GetCard() *CardState {
 	return nil
 }
 
-// AgentState is an agent as policy needs it: its rules, its sub-account and its card's HMAC and expiry.
-type AgentState struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	AgentId   string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	// The agent's sub-account; spending is held against it.
+// SubaccountState is a sub-account as policy needs it: its rules, its ledger account and its card's HMAC and expiry.
+type SubaccountState struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	SubaccountId string                 `protobuf:"bytes,1,opt,name=subaccount_id,json=subaccountId,proto3" json:"subaccount_id,omitempty"`
+	AccountId    string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// The sub-account's ledger account; spending is held against it.
 	LedgerAccountId string `protobuf:"bytes,3,opt,name=ledger_account_id,json=ledgerAccountId,proto3" json:"ledger_account_id,omitempty"`
 	// "pending", "active", "frozen", "closing" or "closed". Closing and closed decline like frozen.
 	Status           string   `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
 	PerTxnLimitMinor int64    `protobuf:"varint,5,opt,name=per_txn_limit_minor,json=perTxnLimitMinor,proto3" json:"per_txn_limit_minor,omitempty"`
 	DailyLimitMinor  int64    `protobuf:"varint,6,opt,name=daily_limit_minor,json=dailyLimitMinor,proto3" json:"daily_limit_minor,omitempty"`
 	BlockedMccs      []string `protobuf:"bytes,7,rep,name=blocked_mccs,json=blockedMccs,proto3" json:"blocked_mccs,omitempty"`
-	// Merchant IDs (trimmed) the agent may pay; an empty list means any merchant.
+	// Merchant IDs (trimmed) the sub-account may pay; an empty list means any merchant.
 	AllowedMerchants []string `protobuf:"bytes,8,rep,name=allowed_merchants,json=allowedMerchants,proto3" json:"allowed_merchants,omitempty"`
-	// Unset means the agent does not expire.
+	// Unset means the sub-account does not expire.
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// Starts at 1 and rises with every change; a consumer ignores an event older than the version it holds.
 	Version int64 `protobuf:"varint,10,opt,name=version,proto3" json:"version,omitempty"`
-	// The agent's active card; empty once the agent is closed.
+	// The sub-account's active card; empty once the sub-account is closed.
 	CardPanHmac   []byte `protobuf:"bytes,11,opt,name=card_pan_hmac,json=cardPanHmac,proto3" json:"card_pan_hmac,omitempty"`
 	CardExpiry    string `protobuf:"bytes,12,opt,name=card_expiry,json=cardExpiry,proto3" json:"card_expiry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AgentState) Reset() {
-	*x = AgentState{}
+func (x *SubaccountState) Reset() {
+	*x = SubaccountState{}
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AgentState) String() string {
+func (x *SubaccountState) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AgentState) ProtoMessage() {}
+func (*SubaccountState) ProtoMessage() {}
 
-func (x *AgentState) ProtoReflect() protoreflect.Message {
+func (x *SubaccountState) ProtoReflect() protoreflect.Message {
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -356,117 +356,117 @@ func (x *AgentState) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AgentState.ProtoReflect.Descriptor instead.
-func (*AgentState) Descriptor() ([]byte, []int) {
+// Deprecated: Use SubaccountState.ProtoReflect.Descriptor instead.
+func (*SubaccountState) Descriptor() ([]byte, []int) {
 	return file_drizzle_events_v1_accounts_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *AgentState) GetAgentId() string {
+func (x *SubaccountState) GetSubaccountId() string {
 	if x != nil {
-		return x.AgentId
+		return x.SubaccountId
 	}
 	return ""
 }
 
-func (x *AgentState) GetAccountId() string {
+func (x *SubaccountState) GetAccountId() string {
 	if x != nil {
 		return x.AccountId
 	}
 	return ""
 }
 
-func (x *AgentState) GetLedgerAccountId() string {
+func (x *SubaccountState) GetLedgerAccountId() string {
 	if x != nil {
 		return x.LedgerAccountId
 	}
 	return ""
 }
 
-func (x *AgentState) GetStatus() string {
+func (x *SubaccountState) GetStatus() string {
 	if x != nil {
 		return x.Status
 	}
 	return ""
 }
 
-func (x *AgentState) GetPerTxnLimitMinor() int64 {
+func (x *SubaccountState) GetPerTxnLimitMinor() int64 {
 	if x != nil {
 		return x.PerTxnLimitMinor
 	}
 	return 0
 }
 
-func (x *AgentState) GetDailyLimitMinor() int64 {
+func (x *SubaccountState) GetDailyLimitMinor() int64 {
 	if x != nil {
 		return x.DailyLimitMinor
 	}
 	return 0
 }
 
-func (x *AgentState) GetBlockedMccs() []string {
+func (x *SubaccountState) GetBlockedMccs() []string {
 	if x != nil {
 		return x.BlockedMccs
 	}
 	return nil
 }
 
-func (x *AgentState) GetAllowedMerchants() []string {
+func (x *SubaccountState) GetAllowedMerchants() []string {
 	if x != nil {
 		return x.AllowedMerchants
 	}
 	return nil
 }
 
-func (x *AgentState) GetExpiresAt() *timestamppb.Timestamp {
+func (x *SubaccountState) GetExpiresAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ExpiresAt
 	}
 	return nil
 }
 
-func (x *AgentState) GetVersion() int64 {
+func (x *SubaccountState) GetVersion() int64 {
 	if x != nil {
 		return x.Version
 	}
 	return 0
 }
 
-func (x *AgentState) GetCardPanHmac() []byte {
+func (x *SubaccountState) GetCardPanHmac() []byte {
 	if x != nil {
 		return x.CardPanHmac
 	}
 	return nil
 }
 
-func (x *AgentState) GetCardExpiry() string {
+func (x *SubaccountState) GetCardExpiry() string {
 	if x != nil {
 		return x.CardExpiry
 	}
 	return ""
 }
 
-// AgentCreated: an agent finished onboarding. Topic drizzle.agent.v1, key account_id.
-type AgentCreated struct {
+// SubaccountCreated: a sub-account finished onboarding. Topic drizzle.subaccount.v1, key account_id.
+type SubaccountCreated struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Agent         *AgentState            `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	Subaccount    *SubaccountState       `protobuf:"bytes,1,opt,name=subaccount,proto3" json:"subaccount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AgentCreated) Reset() {
-	*x = AgentCreated{}
+func (x *SubaccountCreated) Reset() {
+	*x = SubaccountCreated{}
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AgentCreated) String() string {
+func (x *SubaccountCreated) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AgentCreated) ProtoMessage() {}
+func (*SubaccountCreated) ProtoMessage() {}
 
-func (x *AgentCreated) ProtoReflect() protoreflect.Message {
+func (x *SubaccountCreated) ProtoReflect() protoreflect.Message {
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -478,41 +478,41 @@ func (x *AgentCreated) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AgentCreated.ProtoReflect.Descriptor instead.
-func (*AgentCreated) Descriptor() ([]byte, []int) {
+// Deprecated: Use SubaccountCreated.ProtoReflect.Descriptor instead.
+func (*SubaccountCreated) Descriptor() ([]byte, []int) {
 	return file_drizzle_events_v1_accounts_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *AgentCreated) GetAgent() *AgentState {
+func (x *SubaccountCreated) GetSubaccount() *SubaccountState {
 	if x != nil {
-		return x.Agent
+		return x.Subaccount
 	}
 	return nil
 }
 
-// AgentUpdated: an agent's rules, status or card changed, or it finished closing.
-// Topic drizzle.agent.v1, key account_id.
-type AgentUpdated struct {
+// SubaccountUpdated: a sub-account's rules, status or card changed, or it finished closing.
+// Topic drizzle.subaccount.v1, key account_id.
+type SubaccountUpdated struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Agent         *AgentState            `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
+	Subaccount    *SubaccountState       `protobuf:"bytes,1,opt,name=subaccount,proto3" json:"subaccount,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AgentUpdated) Reset() {
-	*x = AgentUpdated{}
+func (x *SubaccountUpdated) Reset() {
+	*x = SubaccountUpdated{}
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AgentUpdated) String() string {
+func (x *SubaccountUpdated) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AgentUpdated) ProtoMessage() {}
+func (*SubaccountUpdated) ProtoMessage() {}
 
-func (x *AgentUpdated) ProtoReflect() protoreflect.Message {
+func (x *SubaccountUpdated) ProtoReflect() protoreflect.Message {
 	mi := &file_drizzle_events_v1_accounts_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -524,14 +524,14 @@ func (x *AgentUpdated) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AgentUpdated.ProtoReflect.Descriptor instead.
-func (*AgentUpdated) Descriptor() ([]byte, []int) {
+// Deprecated: Use SubaccountUpdated.ProtoReflect.Descriptor instead.
+func (*SubaccountUpdated) Descriptor() ([]byte, []int) {
 	return file_drizzle_events_v1_accounts_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *AgentUpdated) GetAgent() *AgentState {
+func (x *SubaccountUpdated) GetSubaccount() *SubaccountState {
 	if x != nil {
-		return x.Agent
+		return x.Subaccount
 	}
 	return nil
 }
@@ -564,10 +564,9 @@ const file_drizzle_events_v1_accounts_proto_rawDesc = "" +
 	"\vCardCreated\x120\n" +
 	"\x04card\x18\x01 \x01(\v2\x1c.drizzle.events.v1.CardStateR\x04card\"?\n" +
 	"\vCardUpdated\x120\n" +
-	"\x04card\x18\x01 \x01(\v2\x1c.drizzle.events.v1.CardStateR\x04card\"\xcf\x03\n" +
-	"\n" +
-	"AgentState\x12\x19\n" +
-	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
+	"\x04card\x18\x01 \x01(\v2\x1c.drizzle.events.v1.CardStateR\x04card\"\xde\x03\n" +
+	"\x0fSubaccountState\x12#\n" +
+	"\rsubaccount_id\x18\x01 \x01(\tR\fsubaccountId\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12*\n" +
 	"\x11ledger_account_id\x18\x03 \x01(\tR\x0fledgerAccountId\x12\x16\n" +
@@ -582,11 +581,15 @@ const file_drizzle_events_v1_accounts_proto_rawDesc = "" +
 	" \x01(\x03R\aversion\x12\"\n" +
 	"\rcard_pan_hmac\x18\v \x01(\fR\vcardPanHmac\x12\x1f\n" +
 	"\vcard_expiry\x18\f \x01(\tR\n" +
-	"cardExpiry\"C\n" +
-	"\fAgentCreated\x123\n" +
-	"\x05agent\x18\x01 \x01(\v2\x1d.drizzle.events.v1.AgentStateR\x05agent\"C\n" +
-	"\fAgentUpdated\x123\n" +
-	"\x05agent\x18\x01 \x01(\v2\x1d.drizzle.events.v1.AgentStateR\x05agentBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
+	"cardExpiry\"W\n" +
+	"\x11SubaccountCreated\x12B\n" +
+	"\n" +
+	"subaccount\x18\x01 \x01(\v2\".drizzle.events.v1.SubaccountStateR\n" +
+	"subaccount\"W\n" +
+	"\x11SubaccountUpdated\x12B\n" +
+	"\n" +
+	"subaccount\x18\x01 \x01(\v2\".drizzle.events.v1.SubaccountStateR\n" +
+	"subaccountBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
 
 var (
 	file_drizzle_events_v1_accounts_proto_rawDescOnce sync.Once
@@ -606,17 +609,17 @@ var file_drizzle_events_v1_accounts_proto_goTypes = []any{
 	(*CardState)(nil),             // 1: drizzle.events.v1.CardState
 	(*CardCreated)(nil),           // 2: drizzle.events.v1.CardCreated
 	(*CardUpdated)(nil),           // 3: drizzle.events.v1.CardUpdated
-	(*AgentState)(nil),            // 4: drizzle.events.v1.AgentState
-	(*AgentCreated)(nil),          // 5: drizzle.events.v1.AgentCreated
-	(*AgentUpdated)(nil),          // 6: drizzle.events.v1.AgentUpdated
+	(*SubaccountState)(nil),       // 4: drizzle.events.v1.SubaccountState
+	(*SubaccountCreated)(nil),     // 5: drizzle.events.v1.SubaccountCreated
+	(*SubaccountUpdated)(nil),     // 6: drizzle.events.v1.SubaccountUpdated
 	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
 }
 var file_drizzle_events_v1_accounts_proto_depIdxs = []int32{
 	1, // 0: drizzle.events.v1.CardCreated.card:type_name -> drizzle.events.v1.CardState
 	1, // 1: drizzle.events.v1.CardUpdated.card:type_name -> drizzle.events.v1.CardState
-	7, // 2: drizzle.events.v1.AgentState.expires_at:type_name -> google.protobuf.Timestamp
-	4, // 3: drizzle.events.v1.AgentCreated.agent:type_name -> drizzle.events.v1.AgentState
-	4, // 4: drizzle.events.v1.AgentUpdated.agent:type_name -> drizzle.events.v1.AgentState
+	7, // 2: drizzle.events.v1.SubaccountState.expires_at:type_name -> google.protobuf.Timestamp
+	4, // 3: drizzle.events.v1.SubaccountCreated.subaccount:type_name -> drizzle.events.v1.SubaccountState
+	4, // 4: drizzle.events.v1.SubaccountUpdated.subaccount:type_name -> drizzle.events.v1.SubaccountState
 	5, // [5:5] is the sub-list for method output_type
 	5, // [5:5] is the sub-list for method input_type
 	5, // [5:5] is the sub-list for extension type_name

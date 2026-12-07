@@ -37,7 +37,7 @@ message CardState {
   repeated string blocked_mccs = 10;
 }
 
-// CardCreated: a customer issued a card. Agent cards never publish this; their agent's events carry the card.
+// CardCreated: a customer issued a card. A sub-account's card never publishes this; the sub-account's events carry the card.
 // Topic drizzle.card.v1, key card_id.
 message CardCreated {
   CardState card = 1;
@@ -49,35 +49,35 @@ message CardUpdated {
   CardState card = 1;
 }
 
-// AgentState is an agent as policy needs it: its rules, its sub-account and its card's HMAC and expiry.
-message AgentState {
-  string agent_id = 1;
+// SubaccountState is a sub-account as policy needs it: its rules, its ledger account and its card's HMAC and expiry.
+message SubaccountState {
+  string subaccount_id = 1;
   string account_id = 2;
-  // The agent's sub-account; spending is held against it.
+  // The sub-account's ledger account; spending is held against it.
   string ledger_account_id = 3;
   // "pending", "active", "frozen", "closing" or "closed". Closing and closed decline like frozen.
   string status = 4;
   int64 per_txn_limit_minor = 5;
   int64 daily_limit_minor = 6;
   repeated string blocked_mccs = 7;
-  // Merchant IDs (trimmed) the agent may pay; an empty list means any merchant.
+  // Merchant IDs (trimmed) the sub-account may pay; an empty list means any merchant.
   repeated string allowed_merchants = 8;
-  // Unset means the agent does not expire.
+  // Unset means the sub-account does not expire.
   google.protobuf.Timestamp expires_at = 9;
   // Starts at 1 and rises with every change; a consumer ignores an event older than the version it holds.
   int64 version = 10;
-  // The agent's active card; empty once the agent is closed.
+  // The sub-account's active card; empty once the sub-account is closed.
   bytes card_pan_hmac = 11;
   string card_expiry = 12;
 }
 
-// AgentCreated: an agent finished onboarding. Topic drizzle.agent.v1, key account_id.
-message AgentCreated {
-  AgentState agent = 1;
+// SubaccountCreated: a sub-account finished onboarding. Topic drizzle.subaccount.v1, key account_id.
+message SubaccountCreated {
+  SubaccountState subaccount = 1;
 }
 
-// AgentUpdated: an agent's rules, status or card changed, or it finished closing.
-// Topic drizzle.agent.v1, key account_id.
-message AgentUpdated {
-  AgentState agent = 1;
+// SubaccountUpdated: a sub-account's rules, status or card changed, or it finished closing.
+// Topic drizzle.subaccount.v1, key account_id.
+message SubaccountUpdated {
+  SubaccountState subaccount = 1;
 }

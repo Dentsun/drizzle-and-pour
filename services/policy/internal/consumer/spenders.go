@@ -42,25 +42,25 @@ func cardParams(c *eventsv1.CardState) (db.InsertCardSpenderParams, error) {
 	}, nil
 }
 
-// upsertAgent applies an agent.created or agent.updated; one older than the stored version is ignored.
-func upsertAgent(ctx context.Context, q *db.Queries, a *eventsv1.AgentState) error {
-	// An agent that never activated has no ledger account and policy never saw it: there is no row to close.
-	if a.GetLedgerAccountId() == "" && a.GetStatus() == "closed" {
+// upsertSubaccount applies a subaccount.created or subaccount.updated; one older than the stored version is ignored.
+func upsertSubaccount(ctx context.Context, q *db.Queries, s *eventsv1.SubaccountState) error {
+	// A sub-account that never activated has no ledger account and policy never saw it: there is no row to close.
+	if s.GetLedgerAccountId() == "" && s.GetStatus() == "closed" {
 		return nil
 	}
-	ids, err := parseIDs(a.GetAgentId(), a.GetAccountId(), a.GetLedgerAccountId())
+	ids, err := parseIDs(s.GetSubaccountId(), s.GetAccountId(), s.GetLedgerAccountId())
 	if err != nil {
-		return kafka.Permanent(fmt.Errorf("agent %q: %w", a.GetAgentId(), err))
+		return kafka.Permanent(fmt.Errorf("sub-account %q: %w", s.GetSubaccountId(), err))
 	}
 	var expires *time.Time
-	if a.GetExpiresAt() != nil {
-		t := a.GetExpiresAt().AsTime()
+	if s.GetExpiresAt() != nil {
+		t := s.GetExpiresAt().AsTime()
 		expires = &t
 	}
-	err = q.UpsertAgentSpender(ctx, db.UpsertAgentSpenderParams{
-		SourceID: ids[0], AccountID: ids[1], LedgerAccountID: ids[2], PanHmac: a.GetCardPanHmac(), Expiry: a.GetCardExpiry(),
-		Status: a.GetStatus(), PerTxnLimitMinor: a.GetPerTxnLimitMinor(), DailyLimitMinor: a.GetDailyLimitMinor(),
-		BlockedMccs: orEmpty(a.GetBlockedMccs()), AllowedMerchants: orEmpty(a.GetAllowedMerchants()), ExpiresAt: expires, Version: a.GetVersion(),
+	err = q.UpsertSubaccountSpender(ctx, db.UpsertSubaccountSpenderParams{
+		SourceID: ids[0], AccountID: ids[1], LedgerAccountID: ids[2], PanHmac: s.GetCardPanHmac(), Expiry: s.GetCardExpiry(),
+		Status: s.GetStatus(), PerTxnLimitMinor: s.GetPerTxnLimitMinor(), DailyLimitMinor: s.GetDailyLimitMinor(),
+		BlockedMccs: orEmpty(s.GetBlockedMccs()), AllowedMerchants: orEmpty(s.GetAllowedMerchants()), ExpiresAt: expires, Version: s.GetVersion(),
 	})
 	return err
 }
