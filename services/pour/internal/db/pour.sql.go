@@ -293,6 +293,33 @@ func (q *Queries) ListPendingRecords(ctx context.Context, fileID uuid.UUID) ([]C
 	return items, nil
 }
 
+const lockBatch = `-- name: LockBatch :one
+select business_date, status, file_id, record_count, run_id, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at, updated_at, advice_net_minor, block_reason, transfer_intent_key, tx_hash from settlement_batches where business_date = $1 for update
+`
+
+func (q *Queries) LockBatch(ctx context.Context, businessDate time.Time) (SettlementBatch, error) {
+	row := q.db.QueryRow(ctx, lockBatch, businessDate)
+	var i SettlementBatch
+	err := row.Scan(
+		&i.BusinessDate,
+		&i.Status,
+		&i.FileID,
+		&i.RecordCount,
+		&i.RunID,
+		&i.PurchasesMinor,
+		&i.RefundsMinor,
+		&i.InterchangeMinor,
+		&i.NetMinor,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AdviceNetMinor,
+		&i.BlockReason,
+		&i.TransferIntentKey,
+		&i.TxHash,
+	)
+	return i, err
+}
+
 const lockFile = `-- name: LockFile :one
 select id, business_date, sha256, body_sha256, bytes, status, created_at, updated_at from clearing_files where id = $1 and business_date = $2 for update
 `
@@ -478,6 +505,29 @@ type ReopenUnknownCardsParams struct {
 // After a resume the unknown cards are tried again; the batch stays blocked until ComputeNet computes it.
 func (q *Queries) ReopenUnknownCards(ctx context.Context, arg ReopenUnknownCardsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, reopenUnknownCards, arg.Now, arg.FileID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const retryBatch = `-- name: RetryBatch :execrows
+update settlement_batches
+set status = 'settling', transfer_intent_key = $1, block_reason = null, tx_hash = null, updated_at = $2
+where business_date = $3 and status = 'blocked' and block_reason in ('transfer_failed', 'transfer_cancelled')
+`
+
+type RetryBatchParams struct {
+	TransferIntentKey *string
+	Now               time.Time
+	BusinessDate      time.Time
+}
+
+// An operator's retry moves the day to its next settlement intent, only after the current one failed or was cancelled.
+// tx_hash belonged to that intent (treasury keeps it under the old key), so it is cleared: the batch never shows a
+// reverted hash next to the new key.
+func (q *Queries) RetryBatch(ctx context.Context, arg RetryBatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retryBatch, arg.TransferIntentKey, arg.Now, arg.BusinessDate)
 	if err != nil {
 		return 0, err
 	}

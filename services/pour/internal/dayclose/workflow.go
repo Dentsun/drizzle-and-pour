@@ -7,12 +7,16 @@ import (
 
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/settlementkey"
 )
 
 // TaskQueue is the queue pour's worker polls for DailyClose and its activities.
 const TaskQueue = "pour-daily-close"
 
-// ResumeSignal is the signal ResumeDay sends to a blocked DailyClose: re-run the blocked step's checks.
+// ResumeSignal is the signal ResumeDay and RetrySettlement send to a blocked DailyClose: re-run the blocked step's
+// checks. Its payload is the batch's transfer intent key; a key of a later settlement intent of the date is an
+// operator's retry, which the run sends.
 const ResumeSignal = "resume"
 
 // WorkflowID is the one workflow ID of a business date's close. Temporal refuses a second run under it unless the last
@@ -27,12 +31,14 @@ var closeActivityOptions = workflow.ActivityOptions{
 
 // DailyClose closes one business date (YYYY-MM-DD): it fetches the date's clearing file, validates it, posts each of
 // its records to the ledger, expires the holds that ended by the close of the date and computes the day's net. Then it
-// settles: it checks the network's advice, makes sure treasury holds the net, pays it once under settlement:<date>,
-// posts it once the transfer confirms, waits a bounded time for the network to confirm it, and runs recon. A zero net
-// pays nothing; a negative one is only recorded as receivable.
+// settles: it checks the network's advice, makes sure treasury holds the net, pays it under settlement:<date>, posts it
+// once the transfer confirms, waits a bounded time for the network to confirm it, and runs recon. A zero net pays
+// nothing; a negative one is only recorded as receivable. After a failed or cancelled transfer, an operator's
+// RetrySettlement resumes the run with the next intent, settlement:<date>:<n>, which pays the same net to the same
+// address; the posting stays stl:<date>, so the day is posted once.
 //
 // A rejected file fails the run, so a close with a corrected file can start a new one. Every other problem (an unknown
-// card, an advice mismatch, a failed or unverified transfer) blocks the batch and waits for ResumeSignal, then checks
+// card, an advice mismatch, a failed, cancelled or unverified transfer) blocks the batch and waits for ResumeSignal, then checks
 // again; a blocked run never completes, because a completed run can never restart. It never continues as new: the batch row matches
 // runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
@@ -47,6 +53,21 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 	// resumes in one wait make one re-check.
 	drain := func() {
 		for resume.ReceiveAsync(nil) {
+		}
+	}
+	// laterIntent drains like drain and returns the newest resume payload that names a later settlement intent of this
+	// date than current, or "". A resume without a key decodes to "".
+	laterIntent := func(current string) string {
+		_, best, _ := settlementkey.Parse(current)
+		var later string
+		for {
+			var key string
+			if !resume.ReceiveAsync(&key) {
+				return later
+			}
+			if d, n, ok := settlementkey.Parse(key); ok && d == businessDate && n > best {
+				later, best = key, n
+			}
 		}
 	}
 	wait := func() error { return workflow.Await(ctx, func() bool { return resume.Len() > 0 }) }
@@ -122,21 +143,32 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 		return err
 	}
 	intent := "settlement:" + businessDate
-	if err := run(ctx, a.SendSettlement, SendInput{Key: intent, BusinessDate: businessDate, To: advice.SettlementAddress, NetMinor: net.NetMinor}, nil); err != nil {
+	send := func() error {
+		return run(ctx, a.SendSettlement, SendInput{Key: intent, BusinessDate: businessDate, To: advice.SettlementAddress, NetMinor: net.NetMinor}, nil)
+	}
+	if err := send(); err != nil {
 		return err
 	}
 	var transfer TransferResult
 	for {
-		drain()
+		if later := laterIntent(intent); later != "" {
+			intent = later
+			if err := send(); err != nil {
+				return err
+			}
+		}
 		if err := run(polling, a.WaitTransfer, TransferInput{Key: intent, BusinessDate: businessDate}, &transfer); err != nil {
 			return err
 		}
-		if !transfer.Failed && !transfer.Unverified {
+		if !transfer.Failed && !transfer.Unverified && !transfer.Cancelled {
 			break
 		}
 		block := a.BlockTransferFailed
-		if transfer.Unverified {
+		switch {
+		case transfer.Unverified:
 			block = a.BlockTransferUnverified
+		case transfer.Cancelled:
+			block = a.BlockTransferCancelled
 		}
 		if err := run(ctx, block, businessDate, nil); err != nil {
 			return err

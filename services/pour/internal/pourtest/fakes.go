@@ -282,8 +282,8 @@ func (f *FakeLedger) Keys() []string {
 	return keys
 }
 
-// FakeTreasury is a treasury client for the day close: a balance check, one stored transfer per intent key and a
-// scripted GetTransfer. Any method it does not implement panics.
+// FakeTreasury is a treasury client for the day close: a balance check, one stored transfer per intent key, a
+// scripted GetTransfer and an operator's cancel. Any method it does not implement panics.
 type FakeTreasury struct {
 	treasuryv1.TreasuryServiceClient
 
@@ -391,6 +391,32 @@ func (f *FakeTreasury) GetTransfer(_ context.Context, in *treasuryv1.GetTransfer
 	return &treasuryv1.GetTransferResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}, nil
 }
 
+// CancelUnverified moves an unverified transfer to cancelling once and stores its cancel "cancel:<key>", counted as one
+// effect under that key; a cancelling or final transfer is returned as it stands, with the cancel's key once there is
+// one. A transfer still in flight is FailedPrecondition not_unverified. Confirm or Cancel then ends it, as treasury's
+// cancel would.
+func (f *FakeTreasury) CancelUnverified(_ context.Context, in *treasuryv1.CancelUnverifiedRequest, _ ...grpc.CallOption) (*treasuryv1.CancelUnverifiedResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.transfers[in.GetIntentKey()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "transfer not found")
+	}
+	cancelKey := "cancel:" + in.GetIntentKey()
+	switch t.GetStatus() {
+	case "intent", "submitted":
+		return nil, status.Error(codes.FailedPrecondition, "not_unverified: the transfer is still in flight")
+	case "unverified":
+		t.Status = "cancelling"
+		f.effects[cancelKey]++
+	}
+	resp := &treasuryv1.CancelUnverifiedResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}
+	if f.effects[cancelKey] > 0 {
+		resp.CancelIntentKey = cancelKey
+	}
+	return resp, nil
+}
+
 // Confirm, Fail, Cancel and Unverify set the status GetTransfer answers for key.
 func (f *FakeTreasury) Confirm(key string) { f.setStatus(key, "confirmed") }
 
@@ -416,7 +442,7 @@ func (f *FakeTreasury) Calls() []*treasuryv1.SendSettlementRequest {
 	return append([]*treasuryv1.SendSettlementRequest(nil), f.calls...)
 }
 
-// Effects is how many transfers were stored under key: at most 1 (INV-7).
+// Effects is how many transfers were stored under key, a cancel's included: at most 1 (INV-7).
 func (f *FakeTreasury) Effects(key string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

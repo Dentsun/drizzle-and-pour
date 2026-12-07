@@ -33,6 +33,7 @@ const (
 	reasonLiquidityShortfall = "liquidity_shortfall"
 	reasonTransferFailed     = "transfer_failed"
 	reasonTransferUnverified = "transfer_unverified"
+	reasonTransferCancelled  = "transfer_cancelled"
 )
 
 // Net is ComputeNet's outcome: the day's net, or Blocked when a record's card is unknown.
@@ -54,7 +55,8 @@ type LiquidityInput struct {
 	NetMinor          int64
 }
 
-// SendInput is the day's one settlement transfer; Key is settlement:<date>.
+// SendInput is the day's settlement transfer; Key is settlement:<date>, or settlement:<date>:<n> after an operator's
+// retry.
 type SendInput struct {
 	Key, BusinessDate, To string
 	NetMinor              int64
@@ -65,12 +67,13 @@ type TransferInput struct {
 	Key, BusinessDate string
 }
 
-// TransferResult is how the settlement transfer ended: confirmed with its hash, Failed (failed or cancelled), or
-// Unverified (treasury cannot check its result).
+// TransferResult is how the settlement transfer ended: confirmed with its hash, Failed (reverted), Cancelled (refused,
+// or cancelled by an operator), or Unverified (treasury cannot check its result).
 type TransferResult struct {
 	TxHash     string
 	Failed     bool
 	Unverified bool
+	Cancelled  bool
 }
 
 // PostInput is the settlement's ledger posting; Key is stl:<date>.
@@ -167,9 +170,9 @@ func (a *Activities) EnsureLiquidity(ctx context.Context, in LiquidityInput) err
 	return fmt.Errorf("%s: treasury holds %d cents, %d short", in.Key, resp.GetBalanceMinor(), resp.GetShortfallMinor())
 }
 
-// SendSettlement asks treasury for the day's one transfer under settlement:<date> and marks the batch settling. A
-// repeat returns the same transfer (INV-7). FailedPrecondition (the key already names another amount or recipient) is
-// a bug, never a reason for a second intent, so it does not retry.
+// SendSettlement asks treasury for the day's transfer under in.Key and marks the batch settling. A repeat returns the
+// same transfer (INV-7). FailedPrecondition (the key already names another amount or recipient, or another intent of
+// the day can still confirm) is a bug, never a reason for a second intent, so it does not retry.
 func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	date, err := parseBusinessDate(in.BusinessDate)
 	if err != nil {
@@ -177,7 +180,7 @@ func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	}
 	resp, err := a.Treasury.SendSettlement(ctx, &treasuryv1.SendSettlementRequest{IntentKey: in.Key, ToAddress: in.To, AmountMinor: in.NetMinor})
 	if status.Code(err) == codes.FailedPrecondition {
-		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("treasury refused %s: the key names another transfer", in.Key), "settlement_conflict", nil)
+		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("treasury refused %s: %s", in.Key, status.Convert(err).Message()), "settlement_conflict", nil)
 	}
 	if err != nil {
 		return fmt.Errorf("send settlement %s: %w", in.Key, err)
@@ -188,9 +191,9 @@ func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	return err
 }
 
-// WaitTransfer polls treasury until the settlement transfer ends: confirmed returns its hash, failed or cancelled
-// returns Failed, unverified returns Unverified. Anything else, NotFound included (the intent may not be visible yet), fails retryably. The batch gets
-// the transfer's hash as soon as there is one.
+// WaitTransfer polls treasury until the settlement transfer ends: confirmed returns its hash, failed returns Failed,
+// cancelled returns Cancelled, unverified returns Unverified. Anything else, NotFound and an operator's cancelling
+// included, fails retryably. The batch gets the transfer's hash as soon as there is one.
 func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (TransferResult, error) {
 	date, err := parseBusinessDate(in.BusinessDate)
 	if err != nil {
@@ -209,8 +212,10 @@ func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (Transf
 	switch t.GetStatus() {
 	case "confirmed":
 		return TransferResult{TxHash: t.GetTxHash()}, nil
-	case "failed", "cancelled":
+	case "failed":
 		return TransferResult{Failed: true}, nil
+	case "cancelled":
+		return TransferResult{Cancelled: true}, nil
 	case "unverified":
 		return TransferResult{Unverified: true}, nil
 	}
@@ -238,6 +243,19 @@ func (a *Activities) BlockTransferUnverified(ctx context.Context, businessDate s
 	now := a.Clock.Now()
 	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
 		_, err := a.block(ctx, tx, businessDate, reasonTransferUnverified, now)
+		return err
+	})
+}
+
+// BlockTransferCancelled blocks the batch (transfer_cancelled); only the call that blocks it publishes
+// settlement.blocked.
+func (a *Activities) BlockTransferCancelled(ctx context.Context, businessDate string) error {
+	if _, err := parseBusinessDate(businessDate); err != nil {
+		return err
+	}
+	now := a.Clock.Now()
+	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
+		_, err := a.block(ctx, tx, businessDate, reasonTransferCancelled, now)
 		return err
 	})
 }
