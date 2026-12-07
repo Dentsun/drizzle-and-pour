@@ -32,6 +32,7 @@ const (
 	reasonAdviceMismatch     = "advice_mismatch"
 	reasonLiquidityShortfall = "liquidity_shortfall"
 	reasonTransferFailed     = "transfer_failed"
+	reasonTransferUnverified = "transfer_unverified"
 )
 
 // Net is ComputeNet's outcome: the day's net, or Blocked when a record's card is unknown.
@@ -64,10 +65,12 @@ type TransferInput struct {
 	Key, BusinessDate string
 }
 
-// TransferResult is how the settlement transfer ended: confirmed with its hash, or Failed (failed or cancelled).
+// TransferResult is how the settlement transfer ended: confirmed with its hash, Failed (failed or cancelled), or
+// Unverified (treasury cannot check its result).
 type TransferResult struct {
-	TxHash string
-	Failed bool
+	TxHash     string
+	Failed     bool
+	Unverified bool
 }
 
 // PostInput is the settlement's ledger posting; Key is stl:<date>.
@@ -186,7 +189,7 @@ func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 }
 
 // WaitTransfer polls treasury until the settlement transfer ends: confirmed returns its hash, failed or cancelled
-// returns Failed. Anything else, NotFound included (the intent may not be visible yet), fails retryably. The batch gets
+// returns Failed, unverified returns Unverified. Anything else, NotFound included (the intent may not be visible yet), fails retryably. The batch gets
 // the transfer's hash as soon as there is one.
 func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (TransferResult, error) {
 	date, err := parseBusinessDate(in.BusinessDate)
@@ -208,6 +211,8 @@ func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (Transf
 		return TransferResult{TxHash: t.GetTxHash()}, nil
 	case "failed", "cancelled":
 		return TransferResult{Failed: true}, nil
+	case "unverified":
+		return TransferResult{Unverified: true}, nil
 	}
 	return TransferResult{}, fmt.Errorf("transfer %s is %s, not confirmed yet", in.Key, t.GetStatus())
 }
@@ -220,6 +225,19 @@ func (a *Activities) BlockTransferFailed(ctx context.Context, businessDate strin
 	now := a.Clock.Now()
 	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
 		_, err := a.block(ctx, tx, businessDate, reasonTransferFailed, now)
+		return err
+	})
+}
+
+// BlockTransferUnverified blocks the batch (transfer_unverified); only the call that blocks it publishes
+// settlement.blocked.
+func (a *Activities) BlockTransferUnverified(ctx context.Context, businessDate string) error {
+	if _, err := parseBusinessDate(businessDate); err != nil {
+		return err
+	}
+	now := a.Clock.Now()
+	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
+		_, err := a.block(ctx, tx, businessDate, reasonTransferUnverified, now)
 		return err
 	})
 }

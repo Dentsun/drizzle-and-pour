@@ -32,8 +32,8 @@ var closeActivityOptions = workflow.ActivityOptions{
 // pays nothing; a negative one is only recorded as receivable.
 //
 // A rejected file fails the run, so a close with a corrected file can start a new one. Every other problem (an unknown
-// card, an advice mismatch, a failed transfer) blocks the batch and waits for ResumeSignal, then checks again; a blocked
-// run never completes, because a completed run can never restart. It never continues as new: the batch row matches
+// card, an advice mismatch, a failed or unverified transfer) blocks the batch and waits for ResumeSignal, then checks
+// again; a blocked run never completes, because a completed run can never restart. It never continues as new: the batch row matches
 // runs by the run ID that starting the workflow returns.
 func DailyClose(ctx workflow.Context, businessDate string) error {
 	ctx = workflow.WithActivityOptions(ctx, closeActivityOptions)
@@ -131,10 +131,14 @@ func DailyClose(ctx workflow.Context, businessDate string) error {
 		if err := run(polling, a.WaitTransfer, TransferInput{Key: intent, BusinessDate: businessDate}, &transfer); err != nil {
 			return err
 		}
-		if !transfer.Failed {
+		if !transfer.Failed && !transfer.Unverified {
 			break
 		}
-		if err := run(ctx, a.BlockTransferFailed, businessDate, nil); err != nil {
+		block := a.BlockTransferFailed
+		if transfer.Unverified {
+			block = a.BlockTransferUnverified
+		}
+		if err := run(ctx, block, businessDate, nil); err != nil {
 			return err
 		}
 		if err := wait(); err != nil {

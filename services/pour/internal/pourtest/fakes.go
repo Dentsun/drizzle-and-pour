@@ -287,14 +287,15 @@ func (f *FakeLedger) Keys() []string {
 type FakeTreasury struct {
 	treasuryv1.TreasuryServiceClient
 
-	mu          sync.Mutex
-	balance     int64
-	buffer      int64
-	autoConfirm bool
-	transfers   map[string]*treasuryv1.Transfer
-	effects     map[string]int
-	loseOnce    map[string]bool
-	calls       []*treasuryv1.SendSettlementRequest
+	mu           sync.Mutex
+	balance      int64
+	buffer       int64
+	autoConfirm  bool
+	autoUnverify bool
+	transfers    map[string]*treasuryv1.Transfer
+	effects      map[string]int
+	loseOnce     map[string]bool
+	calls        []*treasuryv1.SendSettlementRequest
 }
 
 // NewFakeTreasury returns a FakeTreasury holding nothing, with no buffer.
@@ -321,6 +322,13 @@ func (f *FakeTreasury) AutoConfirm() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.autoConfirm = true
+}
+
+// AutoUnverify makes every new transfer unverified at once; it wins over AutoConfirm.
+func (f *FakeTreasury) AutoUnverify() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.autoUnverify = true
 }
 
 // LoseReplyOnce makes the first SendSettlement under key store its transfer, then fail with Unavailable.
@@ -354,7 +362,10 @@ func (f *FakeTreasury) SendSettlement(_ context.Context, in *treasuryv1.SendSett
 		sum := sha256.Sum256([]byte(in.GetIntentKey()))
 		t = &treasuryv1.Transfer{IntentKey: in.GetIntentKey(), Kind: "settlement", To: in.GetToAddress(), AmountBase: base,
 			TxHash: "0x" + hex.EncodeToString(sum[:]), Status: "submitted"}
-		if f.autoConfirm {
+		switch {
+		case f.autoUnverify:
+			t.Status = "unverified"
+		case f.autoConfirm:
 			t.Status, t.Confirmations = "confirmed", 10
 		}
 		f.transfers[in.GetIntentKey()] = t
@@ -380,7 +391,7 @@ func (f *FakeTreasury) GetTransfer(_ context.Context, in *treasuryv1.GetTransfer
 	return &treasuryv1.GetTransferResponse{Transfer: proto.Clone(t).(*treasuryv1.Transfer)}, nil
 }
 
-// Confirm, Fail and Cancel set the status GetTransfer answers for key.
+// Confirm, Fail, Cancel and Unverify set the status GetTransfer answers for key.
 func (f *FakeTreasury) Confirm(key string) { f.setStatus(key, "confirmed") }
 
 // Fail makes the key's transfer failed.
@@ -388,6 +399,9 @@ func (f *FakeTreasury) Fail(key string) { f.setStatus(key, "failed") }
 
 // Cancel makes the key's transfer cancelled.
 func (f *FakeTreasury) Cancel(key string) { f.setStatus(key, "cancelled") }
+
+// Unverify makes the key's transfer unverified.
+func (f *FakeTreasury) Unverify(key string) { f.setStatus(key, "unverified") }
 
 func (f *FakeTreasury) setStatus(key, s string) {
 	f.mu.Lock()

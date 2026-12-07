@@ -41,17 +41,18 @@ type standIns struct {
 	netFor      dayclose.FileRef
 	netFails    int
 
-	net             dayclose.Net
-	unknownCard     bool // ComputeNet answers blocked while set
-	adviceMismatch  bool // CheckAdvice answers a mismatch while set
-	liquidityShort  int  // EnsureLiquidity fails retryably this many times
-	sendFails       int  // SendSettlement fails this many times after treasury stored the intent
-	sends           []dayclose.SendInput
-	transferPending int  // WaitTransfer fails retryably this many times
-	transferFailed  bool // WaitTransfer answers failed while set
-	posts           []dayclose.PostInput
-	unconfirmed     bool
-	confirmSince    time.Time
+	net                dayclose.Net
+	unknownCard        bool // ComputeNet answers blocked while set
+	adviceMismatch     bool // CheckAdvice answers a mismatch while set
+	liquidityShort     int  // EnsureLiquidity fails retryably this many times
+	sendFails          int  // SendSettlement fails this many times after treasury stored the intent
+	sends              []dayclose.SendInput
+	transferPending    int  // WaitTransfer fails retryably this many times
+	transferFailed     bool // WaitTransfer answers failed while set
+	transferUnverified bool // WaitTransfer answers unverified while set
+	posts              []dayclose.PostInput
+	unconfirmed        bool
+	confirmSince       time.Time
 }
 
 func newStandIns() *standIns { return &standIns{net: dayclose.Net{NetMinor: netPaid}} }
@@ -146,10 +147,17 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		if s.transferFailed {
 			return dayclose.TransferResult{Failed: true}, nil
 		}
+		if s.transferUnverified {
+			return dayclose.TransferResult{Unverified: true}, nil
+		}
 		return dayclose.TransferResult{TxHash: txHash}, nil
 	})
 	reg("BlockTransferFailed", func(_ context.Context, _ string) error {
 		s.calls = append(s.calls, "BlockTransferFailed")
+		return nil
+	})
+	reg("BlockTransferUnverified", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "BlockTransferUnverified")
 		return nil
 	})
 	reg("PostSettlement", func(_ context.Context, in dayclose.PostInput) error {
@@ -411,6 +419,30 @@ func TestDailyClose_TransferFailed_Blocks(t *testing.T) {
 	}
 	if len(s.sends) != 1 {
 		t.Fatalf("%d SendSettlement calls, want 1: a failed transfer is never sent again", len(s.sends))
+	}
+}
+
+func TestDailyClose_UnverifiedTransfer_BlocksDay(t *testing.T) {
+	s := newStandIns()
+	s.transferUnverified = true
+	blocked := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+		"EnsureLiquidity", "SendSettlement", "WaitTransfer", "BlockTransferUnverified"}
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, blocked...)
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, joined(blocked, []string{"WaitTransfer", "BlockTransferUnverified"})...)
+			env.CancelWorkflow()
+		}, 2*time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting on the unverified transfer", err)
+	}
+	if len(s.sends) != 1 {
+		t.Fatalf("%d SendSettlement calls, want 1: an unverified transfer is never sent again", len(s.sends))
 	}
 }
 

@@ -441,3 +441,42 @@ func TestGetBatch_Unknown_NotFound(t *testing.T) {
 		t.Fatalf("GetBatch: %v, want NotFound", err)
 	}
 }
+
+func TestResumeDay_StillUnverified_BlocksAgain(t *testing.T) {
+	e := newEnv(t)
+	e.treasury.AutoUnverify()
+	// Two purchases and no refund net to 300, so the day pays.
+	e.sim.Serve(e.date, pourtest.File(t, e.date, e.records(t)[:2], nil))
+	e.sim.ServeAdvice(e.date, 300, settlementAddress)
+	e.close(t)
+	if b := e.waitStatus(t, "blocked"); b.GetBlockReason() != "transfer_unverified" {
+		t.Fatalf("batch %v, want blocked by transfer_unverified", b)
+	}
+	for range 2 {
+		if _, err := e.resume(t); err != nil {
+			t.Fatalf("ResumeDay: %v", err)
+		}
+	}
+	time.Sleep(2 * time.Second) // let the re-checks the resumes caused run
+	if b := e.batch(t); b.GetStatus() != "blocked" || b.GetBlockReason() != "transfer_unverified" {
+		t.Fatalf("batch %v, want still blocked by transfer_unverified", b)
+	}
+	if n := e.count(t, `select count(*) from outbox where event_type = 'settlement.blocked'`); n != 1 {
+		t.Fatalf("%d settlement.blocked events, want 1", n)
+	}
+	key := "settlement:" + e.date
+	if n := e.treasury.Effects(key); n != 1 {
+		t.Fatalf("%d settlement transfers, want 1: an unverified transfer is never sent again", n)
+	}
+
+	e.treasury.Confirm(key)
+	if _, err := e.resume(t); err != nil {
+		t.Fatalf("ResumeDay: %v", err)
+	}
+	if err := e.wait(t); err != nil {
+		t.Fatalf("run after the transfer confirmed: %v", err)
+	}
+	if b := e.batch(t); b.GetStatus() != "settled" {
+		t.Fatalf("batch %v, want settled", b)
+	}
+}

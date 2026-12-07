@@ -302,6 +302,26 @@ func TestWaitTransfer_RetriesUntilItEnds_FailedBlocksOnce(t *testing.T) {
 	}
 }
 
+func TestWaitTransfer_Unverified_BlocksOnceAsTransferUnverified(t *testing.T) {
+	e := newEnv(t)
+	e.computed(t)
+	e.mustCall(t, "SendSettlement", send(), nil)
+	e.treasury.Unverify("settlement:" + day)
+	var res dayclose.TransferResult
+	e.mustCall(t, "WaitTransfer", dayclose.TransferInput{Key: "settlement:" + day, BusinessDate: day}, &res)
+	if res != (dayclose.TransferResult{Unverified: true}) {
+		t.Fatalf("result %+v, want unverified", res)
+	}
+	e.mustCall(t, "BlockTransferUnverified", day, nil)
+	e.mustCall(t, "BlockTransferUnverified", day, nil)
+	if b := e.row(t); b.status != "blocked" || b.reason != "transfer_unverified" || b.intent != "settlement:"+day {
+		t.Fatalf("batch %+v, want blocked by transfer_unverified, the intent kept", b)
+	}
+	if n := e.events(t, "settlement.blocked"); n != 1 {
+		t.Fatalf("%d settlement.blocked events, want 1", n)
+	}
+}
+
 func TestComputeNet_DoesNotOverwriteSettlingBatch(t *testing.T) {
 	e := newEnv(t)
 	ref := e.settling(t)
