@@ -99,7 +99,7 @@ message Batch {
   // The settlement transfer's transaction hash; empty until it is signed.
   string tx_hash = 9;
   // When the batch row last changed. An ops click derives its idempotency key from it, so a stale page cannot act on a
-  // day that has moved on. Unset until pour fills it (ListBatches and GetBatch do).
+  // day that has moved on. Pour fills it in ListBatches and GetBatch once the ops view is built; unset before that.
   google.protobuf.Timestamp updated_at = 10;
 }
 

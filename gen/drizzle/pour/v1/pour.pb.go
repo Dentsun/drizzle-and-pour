@@ -495,7 +495,7 @@ type Batch struct {
 	// The settlement transfer's transaction hash; empty until it is signed.
 	TxHash string `protobuf:"bytes,9,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
 	// When the batch row last changed. An ops click derives its idempotency key from it, so a stale page cannot act on a
-	// day that has moved on. Unset until pour fills it (ListBatches and GetBatch do).
+	// day that has moved on. Pour fills it in ListBatches and GetBatch once the ops view is built; unset before that.
 	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
