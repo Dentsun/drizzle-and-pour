@@ -21,9 +21,9 @@ func RampProviderAddress() common.Address {
 // BankEntry is one line of bank-sim's statement.
 type BankEntry struct {
 	ID          string `json:"id"`
-	Kind        string `json:"kind"` // transfer, return or debit
-	AmountMinor int64  `json:"amount_minor"`
-	Ref         string `json:"ref"` // a debit's Idempotency-Key
+	Kind        string `json:"kind"`         // transfer, return or debit
+	AmountMinor int64  `json:"amount_minor"` // negative for a return or a debit
+	Ref         string `json:"ref"`          // a debit's Idempotency-Key
 }
 
 // BankStatement is bank-sim's statement: the closing balance is cumulative, the entries are the day's.

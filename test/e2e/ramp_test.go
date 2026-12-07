@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/test/e2e/harness"
+	"github.com/Dentsun/drizzle-and-pour/test/load"
 )
 
 const (
@@ -25,10 +28,10 @@ const (
 var rampDate string
 
 // Just-in-time ramp: at close treasury holds $30.00 less than the day's net plus its buffer. One Ramp order buys
-// exactly that from the bank: one bank debit under ramp:liq:<date>, one USDC transfer from the mock provider to
+// exactly that from the bank: one bank debit under ramp:liq:<date>, no mint, one USDC transfer from the mock provider to
 // treasury, ramp_out and ramp_in posted once each. The close then settles on chain, recon finds nothing, no exception is
-// open for the day, recon's INV-8 gauge reads 1 after the close, and the cardholder's account read in usd mode shows no
-// deposit address.
+// open for the day, the ledger's invariant gauge and recon's INV-8 gauge read 1 after the close, and the cardholder's
+// account read in usd mode shows no deposit address.
 func TestScenario_JustInTimeRamp_SettlesDay(t *testing.T) {
 	chain := attachChain(t)
 	treasury, provider := stack.TreasuryAddress(t), harness.RampProviderAddress()
@@ -78,12 +81,12 @@ func TestScenario_JustInTimeRamp_SettlesDay(t *testing.T) {
 			debits = append(debits, e)
 		}
 	}
-	if len(debits) != 1 || debits[0].AmountMinor != rampShortCents {
-		t.Errorf("bank debits under %s: %+v, want one of %d", orderKey, debits, rampShortCents)
+	if len(debits) != 1 || debits[0].AmountMinor != -rampShortCents {
+		t.Errorf("bank debits under %s: %+v, want one of %d", orderKey, debits, -rampShortCents)
 	}
-	for code, want := range map[string]int64{"bank_cash": -rampShortCents, "ramp_in_transit": 0, "treasury_usdc": rampShortCents - net} {
+	for code, want := range map[string]int64{"bank_cash": -rampShortCents, "ramp_in_transit": 0, "treasury_usdc": rampShortCents - net, "equity_capital": 0} {
 		if got := delta(t, before, code); got != want {
-			t.Errorf("%s moved by %d, want %d (ramp_out and ramp_in once, then the settlement)", code, got, want)
+			t.Errorf("%s moved by %d, want %d (ramp_out and ramp_in once, then the settlement; no capital)", code, got, want)
 		}
 	}
 
@@ -115,6 +118,12 @@ func TestScenario_JustInTimeRamp_SettlesDay(t *testing.T) {
 	}
 	if _, _, base, err := usdc.UnpackTransferLog(logs[0]); err != nil || base != usdc.BaseFromCents(rampShortCents) {
 		t.Errorf("the provider's transfer moves %d base units (%v), want %d", base, err, usdc.BaseFromCents(rampShortCents))
+	}
+	if mints := transferLogs(t, chain, from, common.Address{}, treasury); len(mints) != 0 {
+		t.Errorf("%d mints to treasury since block %d, want none: the ramp's USDC comes from the provider", len(mints), from)
+	}
+	if inv, checked := load.ParseInvariants(stack.LedgerMetrics(t)); !checked || !inv.OK {
+		t.Errorf("the ledger's invariants %+v (checked %v), want ledger_invariant_ok 1", inv, checked)
 	}
 	wantBalancedLedger(t)
 }

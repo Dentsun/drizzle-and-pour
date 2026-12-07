@@ -24,6 +24,12 @@ func (s *Stack) NewestSample(t testing.TB, selector string) (value string, at ti
 	return value, at, ok
 }
 
+// LedgerMetrics reads the ledger's own metrics text, ledger_invariant_ok among them.
+func (s *Stack) LedgerMetrics(t testing.TB) string {
+	t.Helper()
+	return string(callRaw(t, 10*time.Second, http.MethodGet, s.LedgerMetricsURL, "", "", nil, http.StatusOK, nil))
+}
+
 func newestSample(body []byte) (value string, at time.Time, ok bool, err error) {
 	var reply struct {
 		Status string `json:"status"`
