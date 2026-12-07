@@ -1,0 +1,366 @@
+// Package service implements recon.v1.ReconService: a run reads the date from pour, the ledger, treasury and the
+// network's advice, checks it (package match) and stores the run and the exceptions it opens.
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
+	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
+	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/otel"
+	"github.com/Dentsun/drizzle-and-pour/platform/outbox"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/db"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/match"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/queue"
+)
+
+// Deps are the services a run reads. It never writes to them.
+type Deps struct {
+	Ledger   ledgerv1.LedgerServiceClient
+	Pour     pourv1.PourServiceClient
+	Treasury treasuryv1.TreasuryServiceClient
+	// HTTP and NetworkSimURL read the network's settlement advice.
+	HTTP          *http.Client
+	NetworkSimURL string
+}
+
+// Service is the ReconService server.
+type Service struct {
+	reconv1.UnimplementedReconServiceServer
+	pool  *pgxpool.Pool
+	deps  Deps
+	clock clock.Clock
+}
+
+// New returns the server over a pool that connects as recon_app.
+func New(pool *pgxpool.Pool, deps Deps, clk clock.Clock) *Service {
+	return &Service{pool: pool, deps: deps, clock: clk}
+}
+
+// Run reconciles the date in one transaction behind a lock that serializes every run: a key already stored returns
+// its run without reading anything, so a repeat, even a concurrent one, opens nothing twice. A failed read rolls the
+// run back, leaving nothing stored.
+func (s *Service) Run(ctx context.Context, req *reconv1.RunRequest) (*reconv1.RunResponse, error) {
+	date, err := parseDate(req.GetBusinessDate())
+	if err != nil {
+		return nil, err
+	}
+	key := req.GetIdempotencyKey()
+	if key == "" {
+		return nil, status.Error(codes.InvalidArgument, "idempotency_key is required")
+	}
+	var out *reconv1.ReconRun
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		if err := q.LockRuns(ctx); err != nil {
+			return err
+		}
+		if run, err := q.GetRunByKey(ctx, key); err == nil {
+			if !run.BusinessDate.Equal(date) {
+				return status.Error(codes.FailedPrecondition, "this idempotency key already ran another business date")
+			}
+			out, err = stored(ctx, q, run)
+			return err
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		day, err := s.read(ctx, req.GetBusinessDate())
+		if err != nil {
+			return err
+		}
+		out, err = s.record(ctx, tx, date, key, day)
+		return err
+	})
+	if err != nil {
+		return nil, toStatus("run", err)
+	}
+	return &reconv1.RunResponse{Run: out}, nil
+}
+
+// record stores a new run: its exceptions, including the items still pending since the previous run, its pending
+// items and recon.completed.
+func (s *Service) record(ctx context.Context, tx pgx.Tx, date time.Time, key string, day match.Day) (*reconv1.ReconRun, error) {
+	q := db.New(tx)
+	if day.Chain.GetBlockNumber() > math.MaxInt64 {
+		return nil, fmt.Errorf("block number %d out of range", day.Chain.GetBlockNumber())
+	}
+	block := int64(day.Chain.GetBlockNumber())
+	prevID, err := q.LastRunID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prev, err := q.ListPending(ctx, prevID)
+	if err != nil {
+		return nil, err
+	}
+	findings := append(match.Check(day), stale(prev, day.Chain.GetPending())...)
+	now := s.clock.Now()
+	var opened int32
+	for _, f := range findings {
+		ok, err := queue.Open(ctx, tx, now, date, f)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			opened++
+		}
+	}
+	runNo, err := q.NextRunNo(ctx, date)
+	if err != nil {
+		return nil, err
+	}
+	id, err := q.InsertRun(ctx, db.InsertRunParams{BusinessDate: date, RunNo: runNo, IdempotencyKey: key, BlockNumber: block, ExceptionsOpened: opened, Now: now})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range day.Chain.GetPending() {
+		if err := q.InsertPending(ctx, db.InsertPendingParams{RunID: id, Kind: p.GetKind(), Ref: p.GetRef(), AmountBase: p.GetAmountBase()}); err != nil {
+			return nil, err
+		}
+	}
+	ev, err := outbox.Enveloped("recon", day.Date, "recon.completed", now, otel.Traceparent(ctx), &eventsv1.ReconCompleted{
+		BusinessDate: day.Date, RunNo: runNo, BlockNumber: day.Chain.GetBlockNumber(), ExceptionsOpened: opened,
+		PendingCount: int32(len(day.Chain.GetPending())), //nolint:gosec // G115: a pending list never nears 2^31 items
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := outbox.Insert(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	run, err := q.GetRunByKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return stored(ctx, q, run)
+}
+
+// stale finds the items pending now that the previous run listed as pending too.
+func stale(prev []db.ListPendingRow, now []*treasuryv1.Pending) []match.Finding {
+	seen := make(map[[2]string]bool, len(prev))
+	for _, p := range prev {
+		seen[[2]string{p.Kind, p.Ref}] = true
+	}
+	var out []match.Finding
+	for _, p := range now {
+		if seen[[2]string{p.GetKind(), p.GetRef()}] {
+			out = append(out, match.Finding{Type: match.PendingStale, Ref: p.GetRef(), Detail: p.GetKind() + " still pending since the previous run"})
+		}
+	}
+	return out
+}
+
+// stored builds the run from its rows, so a first call and its repeats return the same bytes.
+func stored(ctx context.Context, q *db.Queries, run db.ReconRun) (*reconv1.ReconRun, error) {
+	rows, err := q.ListPending(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := &reconv1.ReconRun{
+		BusinessDate: run.BusinessDate.Format(queue.DateLayout), RunNo: run.RunNo, ExceptionsOpened: run.ExceptionsOpened,
+		BlockNumber: uint64(run.BlockNumber), //nolint:gosec // G115: stored from a uint64 checked to fit
+	}
+	for _, p := range rows {
+		out.Pending = append(out.Pending, &treasuryv1.Pending{Kind: p.Kind, Ref: p.Ref, AmountBase: p.AmountBase})
+	}
+	return out, nil
+}
+
+// read takes the chain at the newest block with 10 confirmations first, then the ledger, then the rest of the day.
+func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
+	chain, err := s.deps.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
+	if err != nil {
+		return match.Day{}, unavailable("treasury", err)
+	}
+	asOf := timestamppb.New(s.clock.Now())
+	var assets match.Assets
+	for code, dst := range map[string]*int64{"treasury_usdc": &assets.TreasuryUSDCMinor, "deposit_usdc": &assets.DepositUSDCMinor} {
+		b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: code}, AsOf: asOf})
+		if err != nil {
+			return match.Day{}, unavailable("ledger", err)
+		}
+		*dst = b.GetBalance().GetPostedMinor()
+	}
+	batch, err := s.deps.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
+	if status.Code(err) == codes.NotFound {
+		return match.Day{}, status.Error(codes.FailedPrecondition, "the business date was never closed")
+	}
+	if err != nil {
+		return match.Day{}, unavailable("pour", err)
+	}
+	records, err := s.deps.Pour.ListClearingRecords(ctx, &pourv1.ListClearingRecordsRequest{BusinessDate: date})
+	if err != nil {
+		return match.Day{}, unavailable("pour", err)
+	}
+	np, err := s.networkPayable(ctx)
+	if err != nil {
+		return match.Day{}, unavailable("ledger", err)
+	}
+	advice, err := s.advice(ctx, date)
+	if err != nil {
+		return match.Day{}, unavailable("network-sim", err)
+	}
+	var transfer *treasuryv1.Transfer
+	t, err := s.deps.Treasury.GetTransfer(ctx, &treasuryv1.GetTransferRequest{IntentKey: "settlement:" + date})
+	switch {
+	case err == nil:
+		transfer = t.GetTransfer()
+	case status.Code(err) != codes.NotFound:
+		return match.Day{}, unavailable("treasury", err)
+	}
+	return match.Day{
+		Date: date, Batch: batch.GetBatch(), Records: records.GetRecords(), NetworkPayable: np, Advice: advice,
+		Transfer: transfer, Chain: chain, Ledger: assets,
+	}, nil
+}
+
+// networkPayable reads every transaction on network_payable.
+// shortcut: it pages the account's whole history on each run; add a ledger read by transaction ID when that gets slow.
+func (s *Service) networkPayable(ctx context.Context) (map[string]*ledgerv1.Transaction, error) {
+	b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "network_payable"}})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*ledgerv1.Transaction{}
+	page := ""
+	for {
+		resp, err := s.deps.Ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{Limit: 200, PageToken: page, AccountId: b.GetBalance().GetAccountId()})
+		if err != nil {
+			return nil, err
+		}
+		for _, tx := range resp.GetTransactions() {
+			out[tx.GetId()] = tx
+		}
+		if page = resp.GetNextPageToken(); page == "" {
+			return out, nil
+		}
+	}
+}
+
+// advice fetches the network's settlement advice; nil when the network has none for the date.
+func (s *Service) advice(ctx context.Context, date string) (*match.Advice, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.deps.NetworkSimURL+"/v1/settlement-advice/"+url.PathEscape(date), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.deps.HTTP.Do(req) //nolint:gosec // G704: the configured network-sim URL
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return nil, nil
+	case http.StatusOK:
+		var a match.Advice
+		if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
+			return nil, fmt.Errorf("decode settlement advice: %w", err)
+		}
+		return &a, nil
+	}
+	return nil, fmt.Errorf("settlement advice: status %d", resp.StatusCode)
+}
+
+// ListExceptions returns the exceptions in the order they opened, filtered by date and status when given.
+func (s *Service) ListExceptions(ctx context.Context, req *reconv1.ListExceptionsRequest) (*reconv1.ListExceptionsResponse, error) {
+	var params db.ListExceptionsParams
+	if d := req.GetBusinessDate(); d != "" {
+		date, err := parseDate(d)
+		if err != nil {
+			return nil, err
+		}
+		params.BusinessDate = &date
+	}
+	switch st := req.GetStatus(); st {
+	case "":
+	case "open", "resolved":
+		params.Status = &st
+	default:
+		return nil, status.Error(codes.InvalidArgument, "status must be open, resolved or empty")
+	}
+	rows, err := db.New(s.pool).ListExceptions(ctx, params)
+	if err != nil {
+		return nil, toStatus("list exceptions", err)
+	}
+	out := make([]*reconv1.Exception, len(rows))
+	for i, r := range rows {
+		out[i] = queue.Proto(r)
+	}
+	return &reconv1.ListExceptionsResponse{Exceptions: out}, nil
+}
+
+// ResolveException closes an open exception with the note. The update only changes an open row, so of two calls at
+// once one resolves it and the other finds it resolved: under the same key it returns it, under another it refuses.
+func (s *Service) ResolveException(ctx context.Context, req *reconv1.ResolveExceptionRequest) (*reconv1.ResolveExceptionResponse, error) {
+	id, err := uuid.Parse(req.GetId())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, "id must be a UUID")
+	}
+	key := req.GetIdempotencyKey()
+	switch {
+	case strings.TrimSpace(req.GetNote()) == "":
+		return nil, status.Error(codes.InvalidArgument, "note is required")
+	case key == "":
+		return nil, status.Error(codes.InvalidArgument, "idempotency_key is required")
+	}
+	q, now := db.New(s.pool), s.clock.Now()
+	ex, err := q.ResolveException(ctx, db.ResolveExceptionParams{ID: id, Note: &req.Note, ResolveKey: &key, Now: &now})
+	if errors.Is(err, pgx.ErrNoRows) {
+		ex, err = q.GetException(ctx, id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil, status.Error(codes.NotFound, "no such exception")
+		case err == nil && (ex.ResolveKey == nil || *ex.ResolveKey != key):
+			return nil, status.Error(codes.FailedPrecondition, "the exception is already resolved")
+		}
+	}
+	if err != nil {
+		return nil, toStatus("resolve exception", err)
+	}
+	return &reconv1.ResolveExceptionResponse{Exception: queue.Proto(ex)}, nil
+}
+
+func parseDate(s string) (time.Time, error) {
+	d, err := time.Parse(queue.DateLayout, s)
+	if err != nil {
+		return time.Time{}, status.Error(codes.InvalidArgument, "business_date must be YYYY-MM-DD")
+	}
+	return d, nil
+}
+
+func unavailable(service string, err error) error {
+	slog.Warn("recon: read failed", "service", service, "err", err)
+	return status.Error(codes.Unavailable, service+" could not be read; retry")
+}
+
+// toStatus passes a gRPC status through and turns anything else into Internal.
+func toStatus(op string, err error) error {
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
+	}
+	slog.Error("recon call failed", "op", op, "err", err)
+	return status.Error(codes.Internal, op+" failed")
+}
