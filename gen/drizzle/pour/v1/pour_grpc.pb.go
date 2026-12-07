@@ -24,6 +24,8 @@ const (
 	PourService_ResumeDay_FullMethodName           = "/drizzle.pour.v1.PourService/ResumeDay"
 	PourService_ListClearingRecords_FullMethodName = "/drizzle.pour.v1.PourService/ListClearingRecords"
 	PourService_ListBatches_FullMethodName         = "/drizzle.pour.v1.PourService/ListBatches"
+	PourService_RetrySettlement_FullMethodName     = "/drizzle.pour.v1.PourService/RetrySettlement"
+	PourService_ResolveUnverified_FullMethodName   = "/drizzle.pour.v1.PourService/ResolveUnverified"
 )
 
 // PourServiceClient is the client API for PourService service.
@@ -35,7 +37,7 @@ const (
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
 // ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
-// after to, or a range over 366 days. Internal for anything else.
+// after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 type PourServiceClient interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
 	// the idempotency key: a close for a date whose run is still going, or has completed, returns that run's batch and
@@ -56,6 +58,28 @@ type PourServiceClient interface {
 	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
 	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
 	ListBatches(ctx context.Context, in *ListBatchesRequest, opts ...grpc.CallOption) (*ListBatchesResponse, error)
+	// RetrySettlement pays a day again after its settlement transfer failed or was cancelled: the batch must be blocked
+	// by transfer_failed or transfer_cancelled. It moves the batch's transfer_intent_key to the next intent
+	// "settlement:<date>:<n>" (the first retry is n = 2), sets it settling and signals the date's run, which sends the
+	// new intent with the same amount to the same address, all in one transaction under the batch's row lock. A day can
+	// therefore confirm at most one settlement transfer. idempotency_key must be "retry:<date>:<n>" with n one above the
+	// current intent's number (n is 1 for "settlement:<date>"); the same key again, once applied, signals again and
+	// returns the batch (a repeat). note (required) says why; it is logged with the key. InvalidArgument for a malformed
+	// date, an empty note or a malformed key; NotFound when the date was never closed; FailedPrecondition for any other
+	// state (unverified, still settling, settled, another block, or a stale or skipped n), and when no run waits for the
+	// date; Unavailable when Temporal does not answer, so the caller retries.
+	RetrySettlement(ctx context.Context, in *RetrySettlementRequest, opts ...grpc.CallOption) (*RetrySettlementResponse, error)
+	// ResolveUnverified asks treasury to settle an unverified settlement transfer by its nonce (treasury's
+	// CancelUnverified, for the batch's current transfer_intent_key), then signals the date's run. Treasury re-checks
+	// every stored hash: a confirmed one makes the transfer confirmed and the day goes on; otherwise it spends the nonce
+	// with a zero-value cancel, the transfer ends cancelled, the batch blocks with transfer_cancelled, and the operator
+	// runs RetrySettlement. idempotency_key must be "resolve-unverified:<date>:<hex sha256 of note>"; a repeat is
+	// harmless, because treasury never sends a second cancel. note (required) is logged with the key.
+	// InvalidArgument for a malformed date, an empty note or a key not made from the note; NotFound when the date was
+	// never closed; FailedPrecondition when the batch has no transfer, and treasury's refusals, passed through with
+	// their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
+	// not_unverified); Unavailable when treasury or Temporal does not answer.
+	ResolveUnverified(ctx context.Context, in *ResolveUnverifiedRequest, opts ...grpc.CallOption) (*ResolveUnverifiedResponse, error)
 }
 
 type pourServiceClient struct {
@@ -116,6 +140,26 @@ func (c *pourServiceClient) ListBatches(ctx context.Context, in *ListBatchesRequ
 	return out, nil
 }
 
+func (c *pourServiceClient) RetrySettlement(ctx context.Context, in *RetrySettlementRequest, opts ...grpc.CallOption) (*RetrySettlementResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RetrySettlementResponse)
+	err := c.cc.Invoke(ctx, PourService_RetrySettlement_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pourServiceClient) ResolveUnverified(ctx context.Context, in *ResolveUnverifiedRequest, opts ...grpc.CallOption) (*ResolveUnverifiedResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResolveUnverifiedResponse)
+	err := c.cc.Invoke(ctx, PourService_ResolveUnverified_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PourServiceServer is the server API for PourService service.
 // All implementations must embed UnimplementedPourServiceServer
 // for forward compatibility.
@@ -125,7 +169,7 @@ func (c *pourServiceClient) ListBatches(ctx context.Context, in *ListBatchesRequ
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
 // ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
-// after to, or a range over 366 days. Internal for anything else.
+// after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 type PourServiceServer interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
 	// the idempotency key: a close for a date whose run is still going, or has completed, returns that run's batch and
@@ -146,6 +190,28 @@ type PourServiceServer interface {
 	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
 	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
 	ListBatches(context.Context, *ListBatchesRequest) (*ListBatchesResponse, error)
+	// RetrySettlement pays a day again after its settlement transfer failed or was cancelled: the batch must be blocked
+	// by transfer_failed or transfer_cancelled. It moves the batch's transfer_intent_key to the next intent
+	// "settlement:<date>:<n>" (the first retry is n = 2), sets it settling and signals the date's run, which sends the
+	// new intent with the same amount to the same address, all in one transaction under the batch's row lock. A day can
+	// therefore confirm at most one settlement transfer. idempotency_key must be "retry:<date>:<n>" with n one above the
+	// current intent's number (n is 1 for "settlement:<date>"); the same key again, once applied, signals again and
+	// returns the batch (a repeat). note (required) says why; it is logged with the key. InvalidArgument for a malformed
+	// date, an empty note or a malformed key; NotFound when the date was never closed; FailedPrecondition for any other
+	// state (unverified, still settling, settled, another block, or a stale or skipped n), and when no run waits for the
+	// date; Unavailable when Temporal does not answer, so the caller retries.
+	RetrySettlement(context.Context, *RetrySettlementRequest) (*RetrySettlementResponse, error)
+	// ResolveUnverified asks treasury to settle an unverified settlement transfer by its nonce (treasury's
+	// CancelUnverified, for the batch's current transfer_intent_key), then signals the date's run. Treasury re-checks
+	// every stored hash: a confirmed one makes the transfer confirmed and the day goes on; otherwise it spends the nonce
+	// with a zero-value cancel, the transfer ends cancelled, the batch blocks with transfer_cancelled, and the operator
+	// runs RetrySettlement. idempotency_key must be "resolve-unverified:<date>:<hex sha256 of note>"; a repeat is
+	// harmless, because treasury never sends a second cancel. note (required) is logged with the key.
+	// InvalidArgument for a malformed date, an empty note or a key not made from the note; NotFound when the date was
+	// never closed; FailedPrecondition when the batch has no transfer, and treasury's refusals, passed through with
+	// their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
+	// not_unverified); Unavailable when treasury or Temporal does not answer.
+	ResolveUnverified(context.Context, *ResolveUnverifiedRequest) (*ResolveUnverifiedResponse, error)
 	mustEmbedUnimplementedPourServiceServer()
 }
 
@@ -170,6 +236,12 @@ func (UnimplementedPourServiceServer) ListClearingRecords(context.Context, *List
 }
 func (UnimplementedPourServiceServer) ListBatches(context.Context, *ListBatchesRequest) (*ListBatchesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListBatches not implemented")
+}
+func (UnimplementedPourServiceServer) RetrySettlement(context.Context, *RetrySettlementRequest) (*RetrySettlementResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RetrySettlement not implemented")
+}
+func (UnimplementedPourServiceServer) ResolveUnverified(context.Context, *ResolveUnverifiedRequest) (*ResolveUnverifiedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResolveUnverified not implemented")
 }
 func (UnimplementedPourServiceServer) mustEmbedUnimplementedPourServiceServer() {}
 func (UnimplementedPourServiceServer) testEmbeddedByValue()                     {}
@@ -282,6 +354,42 @@ func _PourService_ListBatches_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PourService_RetrySettlement_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RetrySettlementRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).RetrySettlement(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_RetrySettlement_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).RetrySettlement(ctx, req.(*RetrySettlementRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PourService_ResolveUnverified_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveUnverifiedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).ResolveUnverified(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_ResolveUnverified_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).ResolveUnverified(ctx, req.(*ResolveUnverifiedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PourService_ServiceDesc is the grpc.ServiceDesc for PourService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -308,6 +416,14 @@ var PourService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListBatches",
 			Handler:    _PourService_ListBatches_Handler,
+		},
+		{
+			MethodName: "RetrySettlement",
+			Handler:    _PourService_RetrySettlement_Handler,
+		},
+		{
+			MethodName: "ResolveUnverified",
+			Handler:    _PourService_ResolveUnverified_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

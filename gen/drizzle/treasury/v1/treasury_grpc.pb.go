@@ -24,6 +24,7 @@ const (
 	TreasuryService_SendSettlement_FullMethodName     = "/drizzle.treasury.v1.TreasuryService/SendSettlement"
 	TreasuryService_GetTransfer_FullMethodName        = "/drizzle.treasury.v1.TreasuryService/GetTransfer"
 	TreasuryService_GetOnChainBalances_FullMethodName = "/drizzle.treasury.v1.TreasuryService/GetOnChainBalances"
+	TreasuryService_CancelUnverified_FullMethodName   = "/drizzle.treasury.v1.TreasuryService/CancelUnverified"
 )
 
 // TreasuryServiceClient is the client API for TreasuryService service.
@@ -45,15 +46,37 @@ type TreasuryServiceClient interface {
 	// ("liq:<date>") names the check in logs and exceptions.
 	EnsureLiquidity(ctx context.Context, in *EnsureLiquidityRequest, opts ...grpc.CallOption) (*EnsureLiquidityResponse, error)
 	// SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
-	// ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
-	// and makes no second intent, nonce or on-chain transfer. The same key with another amount or recipient is
-	// FailedPrecondition. It returns once the intent is stored, without waiting for confirmations.
+	// ("settlement:<date>", or "settlement:<date>:<n>" for an operator's retry) is the idempotency key (INV-7): a repeat,
+	// even a concurrent one, returns the same transfer and makes no second intent, nonce or on-chain transfer. The same
+	// key with another amount or recipient is FailedPrecondition. A new key while another settlement intent of the same
+	// date can still confirm (it is not failed or cancelled) is FailedPrecondition too: at most one settlement per
+	// business day confirms. It returns once the intent is stored, without waiting for confirmations.
 	SendSettlement(ctx context.Context, in *SendSettlementRequest, opts ...grpc.CallOption) (*SendSettlementResponse, error)
 	// GetTransfer returns the transfer for an intent key, with its confirmations. NotFound for an unknown key.
 	GetTransfer(ctx context.Context, in *GetTransferRequest, opts ...grpc.CallOption) (*GetTransferResponse, error)
 	// GetOnChainBalances reads treasury's and the deposit addresses' USDC at one block, for recon.
 	// InvalidArgument when block_number is ahead of the chain.
 	GetOnChainBalances(ctx context.Context, in *GetOnChainBalancesRequest, opts ...grpc.CallOption) (*GetOnChainBalancesResponse, error)
+	// CancelUnverified is the operator's way out of an unverified settlement transfer. It first looks again at every
+	// stored hash of the transfer and of its cancel, and at the transfer's nonce, then does the first that applies:
+	//   - a hash mined with fewer than 10 confirmations: FailedPrecondition "still_pending", nothing changes;
+	//   - a hash of the transfer final and succeeded with the intended token Transfer log: the transfer becomes
+	//     confirmed (transfer.confirmed);
+	//   - a hash of the transfer final and succeeded with another log: FailedPrecondition "bad_receipt";
+	//   - a hash of the transfer final and reverted: the transfer becomes failed (transfer.failed{reverted});
+	//   - a hash of its cancel final: the transfer becomes cancelled (transfer.failed{cancelled_by_operator});
+	//   - nonce used at the confirmed height by another transaction: FailedPrecondition "nonce_used", nothing is sent;
+	//   - nonce used at the newest block only: FailedPrecondition "still_pending";
+	//   - nonce free and a cancel already ended without a result: FailedPrecondition "cancel_unverified" (a hand job);
+	//   - nonce free: the transfer becomes cancelling and the zero-value self-transfer "cancel:<intent_key>" is sent on
+	//     the same nonce, with higher fees than any attempt. When the cancel confirms the transfer becomes cancelled
+	//     (transfer.failed{cancelled_by_operator}); if the transfer itself mined first, its own result stands.
+	//
+	// A transfer that is already cancelling, confirmed, failed or cancelled is returned as it stands, so a repeat is
+	// harmless and never sends a second cancel. The refusal reason is the first word of the status message.
+	// InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
+	// "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
+	CancelUnverified(ctx context.Context, in *CancelUnverifiedRequest, opts ...grpc.CallOption) (*CancelUnverifiedResponse, error)
 }
 
 type treasuryServiceClient struct {
@@ -114,6 +137,16 @@ func (c *treasuryServiceClient) GetOnChainBalances(ctx context.Context, in *GetO
 	return out, nil
 }
 
+func (c *treasuryServiceClient) CancelUnverified(ctx context.Context, in *CancelUnverifiedRequest, opts ...grpc.CallOption) (*CancelUnverifiedResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelUnverifiedResponse)
+	err := c.cc.Invoke(ctx, TreasuryService_CancelUnverified_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TreasuryServiceServer is the server API for TreasuryService service.
 // All implementations must embed UnimplementedTreasuryServiceServer
 // for forward compatibility.
@@ -133,15 +166,37 @@ type TreasuryServiceServer interface {
 	// ("liq:<date>") names the check in logs and exceptions.
 	EnsureLiquidity(context.Context, *EnsureLiquidityRequest) (*EnsureLiquidityResponse, error)
 	// SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
-	// ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
-	// and makes no second intent, nonce or on-chain transfer. The same key with another amount or recipient is
-	// FailedPrecondition. It returns once the intent is stored, without waiting for confirmations.
+	// ("settlement:<date>", or "settlement:<date>:<n>" for an operator's retry) is the idempotency key (INV-7): a repeat,
+	// even a concurrent one, returns the same transfer and makes no second intent, nonce or on-chain transfer. The same
+	// key with another amount or recipient is FailedPrecondition. A new key while another settlement intent of the same
+	// date can still confirm (it is not failed or cancelled) is FailedPrecondition too: at most one settlement per
+	// business day confirms. It returns once the intent is stored, without waiting for confirmations.
 	SendSettlement(context.Context, *SendSettlementRequest) (*SendSettlementResponse, error)
 	// GetTransfer returns the transfer for an intent key, with its confirmations. NotFound for an unknown key.
 	GetTransfer(context.Context, *GetTransferRequest) (*GetTransferResponse, error)
 	// GetOnChainBalances reads treasury's and the deposit addresses' USDC at one block, for recon.
 	// InvalidArgument when block_number is ahead of the chain.
 	GetOnChainBalances(context.Context, *GetOnChainBalancesRequest) (*GetOnChainBalancesResponse, error)
+	// CancelUnverified is the operator's way out of an unverified settlement transfer. It first looks again at every
+	// stored hash of the transfer and of its cancel, and at the transfer's nonce, then does the first that applies:
+	//   - a hash mined with fewer than 10 confirmations: FailedPrecondition "still_pending", nothing changes;
+	//   - a hash of the transfer final and succeeded with the intended token Transfer log: the transfer becomes
+	//     confirmed (transfer.confirmed);
+	//   - a hash of the transfer final and succeeded with another log: FailedPrecondition "bad_receipt";
+	//   - a hash of the transfer final and reverted: the transfer becomes failed (transfer.failed{reverted});
+	//   - a hash of its cancel final: the transfer becomes cancelled (transfer.failed{cancelled_by_operator});
+	//   - nonce used at the confirmed height by another transaction: FailedPrecondition "nonce_used", nothing is sent;
+	//   - nonce used at the newest block only: FailedPrecondition "still_pending";
+	//   - nonce free and a cancel already ended without a result: FailedPrecondition "cancel_unverified" (a hand job);
+	//   - nonce free: the transfer becomes cancelling and the zero-value self-transfer "cancel:<intent_key>" is sent on
+	//     the same nonce, with higher fees than any attempt. When the cancel confirms the transfer becomes cancelled
+	//     (transfer.failed{cancelled_by_operator}); if the transfer itself mined first, its own result stands.
+	//
+	// A transfer that is already cancelling, confirmed, failed or cancelled is returned as it stands, so a repeat is
+	// harmless and never sends a second cancel. The refusal reason is the first word of the status message.
+	// InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
+	// "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
+	CancelUnverified(context.Context, *CancelUnverifiedRequest) (*CancelUnverifiedResponse, error)
 	mustEmbedUnimplementedTreasuryServiceServer()
 }
 
@@ -166,6 +221,9 @@ func (UnimplementedTreasuryServiceServer) GetTransfer(context.Context, *GetTrans
 }
 func (UnimplementedTreasuryServiceServer) GetOnChainBalances(context.Context, *GetOnChainBalancesRequest) (*GetOnChainBalancesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetOnChainBalances not implemented")
+}
+func (UnimplementedTreasuryServiceServer) CancelUnverified(context.Context, *CancelUnverifiedRequest) (*CancelUnverifiedResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelUnverified not implemented")
 }
 func (UnimplementedTreasuryServiceServer) mustEmbedUnimplementedTreasuryServiceServer() {}
 func (UnimplementedTreasuryServiceServer) testEmbeddedByValue()                         {}
@@ -278,6 +336,24 @@ func _TreasuryService_GetOnChainBalances_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TreasuryService_CancelUnverified_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelUnverifiedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TreasuryServiceServer).CancelUnverified(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TreasuryService_CancelUnverified_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TreasuryServiceServer).CancelUnverified(ctx, req.(*CancelUnverifiedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TreasuryService_ServiceDesc is the grpc.ServiceDesc for TreasuryService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -304,6 +380,10 @@ var TreasuryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetOnChainBalances",
 			Handler:    _TreasuryService_GetOnChainBalances_Handler,
+		},
+		{
+			MethodName: "CancelUnverified",
+			Handler:    _TreasuryService_CancelUnverified_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

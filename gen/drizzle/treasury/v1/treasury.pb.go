@@ -264,7 +264,7 @@ func (x *EnsureLiquidityResponse) GetRampOrderKey() string {
 
 type SendSettlementRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// "settlement:<date>".
+	// "settlement:<date>", or "settlement:<date>:<n>" (n >= 2, no leading zero) for an operator's retry.
 	IntentKey string `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
 	ToAddress string `protobuf:"bytes,2,opt,name=to_address,json=toAddress,proto3" json:"to_address,omitempty"`
 	// The transfer moves exactly amount_minor * 10_000 base units.
@@ -459,7 +459,8 @@ func (x *GetTransferResponse) GetTransfer() *Transfer {
 // Transfer is one on-chain movement treasury sends, found by its intent key.
 type Transfer struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The cause: "settlement:<date>", "sweep:<tx_hash>:<log_index>" or "cancel:<intent_key>".
+	// The cause: "settlement:<date>", "settlement:<date>:<n>" (an operator's retry), "sweep:<tx_hash>:<log_index>" or
+	// "cancel:<intent_key>".
 	IntentKey string `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
 	// settlement, sweep or cancel.
 	Kind       string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
@@ -471,8 +472,9 @@ type Transfer struct {
 	// The hash of the newest attempt; empty until something is signed.
 	TxHash string `protobuf:"bytes,7,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
 	// intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted),
-	// cancelled (refused on attempt 1: its nonce was used by its cancel transfer), unverified (treasury cannot check its
-	// result; see transfer.failed).
+	// cancelled (refused on attempt 1, or cancelled by an operator: its nonce was used by its cancel transfer),
+	// unverified (treasury cannot check its result; see transfer.failed), cancelling (an operator's CancelUnverified sent
+	// its cancel, not yet final).
 	Status string `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
 	// Confirmations of the newest attempt's block; 0 until it is mined.
 	Confirmations int32 `protobuf:"varint,9,opt,name=confirmations,proto3" json:"confirmations,omitempty"`
@@ -776,6 +778,105 @@ func (x *Pending) GetAmountBase() int64 {
 	return 0
 }
 
+type CancelUnverifiedRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The batch's current settlement key: "settlement:<date>" or "settlement:<date>:<n>".
+	IntentKey     string `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelUnverifiedRequest) Reset() {
+	*x = CancelUnverifiedRequest{}
+	mi := &file_drizzle_treasury_v1_treasury_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelUnverifiedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelUnverifiedRequest) ProtoMessage() {}
+
+func (x *CancelUnverifiedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_treasury_v1_treasury_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelUnverifiedRequest.ProtoReflect.Descriptor instead.
+func (*CancelUnverifiedRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_treasury_v1_treasury_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *CancelUnverifiedRequest) GetIntentKey() string {
+	if x != nil {
+		return x.IntentKey
+	}
+	return ""
+}
+
+type CancelUnverifiedResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The transfer as it stands after the call.
+	Transfer *Transfer `protobuf:"bytes,1,opt,name=transfer,proto3" json:"transfer,omitempty"`
+	// "cancel:<intent_key>" when a cancel row exists; empty otherwise.
+	CancelIntentKey string `protobuf:"bytes,2,opt,name=cancel_intent_key,json=cancelIntentKey,proto3" json:"cancel_intent_key,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CancelUnverifiedResponse) Reset() {
+	*x = CancelUnverifiedResponse{}
+	mi := &file_drizzle_treasury_v1_treasury_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelUnverifiedResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelUnverifiedResponse) ProtoMessage() {}
+
+func (x *CancelUnverifiedResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_treasury_v1_treasury_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelUnverifiedResponse.ProtoReflect.Descriptor instead.
+func (*CancelUnverifiedResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_treasury_v1_treasury_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *CancelUnverifiedResponse) GetTransfer() *Transfer {
+	if x != nil {
+		return x.Transfer
+	}
+	return nil
+}
+
+func (x *CancelUnverifiedResponse) GetCancelIntentKey() string {
+	if x != nil {
+		return x.CancelIntentKey
+	}
+	return ""
+}
+
 var File_drizzle_treasury_v1_treasury_proto protoreflect.FileDescriptor
 
 const file_drizzle_treasury_v1_treasury_proto_rawDesc = "" +
@@ -840,13 +941,20 @@ const file_drizzle_treasury_v1_treasury_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x10\n" +
 	"\x03ref\x18\x02 \x01(\tR\x03ref\x12\x1f\n" +
 	"\vamount_base\x18\x03 \x01(\x03R\n" +
-	"amountBase2\xb7\x04\n" +
+	"amountBase\"8\n" +
+	"\x17CancelUnverifiedRequest\x12\x1d\n" +
+	"\n" +
+	"intent_key\x18\x01 \x01(\tR\tintentKey\"\x81\x01\n" +
+	"\x18CancelUnverifiedResponse\x129\n" +
+	"\btransfer\x18\x01 \x01(\v2\x1d.drizzle.treasury.v1.TransferR\btransfer\x12*\n" +
+	"\x11cancel_intent_key\x18\x02 \x01(\tR\x0fcancelIntentKey2\xa8\x05\n" +
 	"\x0fTreasuryService\x12r\n" +
 	"\x11GetDepositAddress\x12-.drizzle.treasury.v1.GetDepositAddressRequest\x1a..drizzle.treasury.v1.GetDepositAddressResponse\x12l\n" +
 	"\x0fEnsureLiquidity\x12+.drizzle.treasury.v1.EnsureLiquidityRequest\x1a,.drizzle.treasury.v1.EnsureLiquidityResponse\x12i\n" +
 	"\x0eSendSettlement\x12*.drizzle.treasury.v1.SendSettlementRequest\x1a+.drizzle.treasury.v1.SendSettlementResponse\x12`\n" +
 	"\vGetTransfer\x12'.drizzle.treasury.v1.GetTransferRequest\x1a(.drizzle.treasury.v1.GetTransferResponse\x12u\n" +
-	"\x12GetOnChainBalances\x12..drizzle.treasury.v1.GetOnChainBalancesRequest\x1a/.drizzle.treasury.v1.GetOnChainBalancesResponseBHZFgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1;treasuryv1b\x06proto3"
+	"\x12GetOnChainBalances\x12..drizzle.treasury.v1.GetOnChainBalancesRequest\x1a/.drizzle.treasury.v1.GetOnChainBalancesResponse\x12o\n" +
+	"\x10CancelUnverified\x12,.drizzle.treasury.v1.CancelUnverifiedRequest\x1a-.drizzle.treasury.v1.CancelUnverifiedResponseBHZFgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1;treasuryv1b\x06proto3"
 
 var (
 	file_drizzle_treasury_v1_treasury_proto_rawDescOnce sync.Once
@@ -860,7 +968,7 @@ func file_drizzle_treasury_v1_treasury_proto_rawDescGZIP() []byte {
 	return file_drizzle_treasury_v1_treasury_proto_rawDescData
 }
 
-var file_drizzle_treasury_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_drizzle_treasury_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_drizzle_treasury_v1_treasury_proto_goTypes = []any{
 	(*GetDepositAddressRequest)(nil),   // 0: drizzle.treasury.v1.GetDepositAddressRequest
 	(*GetDepositAddressResponse)(nil),  // 1: drizzle.treasury.v1.GetDepositAddressResponse
@@ -874,26 +982,31 @@ var file_drizzle_treasury_v1_treasury_proto_goTypes = []any{
 	(*GetOnChainBalancesRequest)(nil),  // 9: drizzle.treasury.v1.GetOnChainBalancesRequest
 	(*GetOnChainBalancesResponse)(nil), // 10: drizzle.treasury.v1.GetOnChainBalancesResponse
 	(*Pending)(nil),                    // 11: drizzle.treasury.v1.Pending
+	(*CancelUnverifiedRequest)(nil),    // 12: drizzle.treasury.v1.CancelUnverifiedRequest
+	(*CancelUnverifiedResponse)(nil),   // 13: drizzle.treasury.v1.CancelUnverifiedResponse
 }
 var file_drizzle_treasury_v1_treasury_proto_depIdxs = []int32{
 	8,  // 0: drizzle.treasury.v1.SendSettlementResponse.transfer:type_name -> drizzle.treasury.v1.Transfer
 	8,  // 1: drizzle.treasury.v1.GetTransferResponse.transfer:type_name -> drizzle.treasury.v1.Transfer
 	11, // 2: drizzle.treasury.v1.GetOnChainBalancesResponse.pending:type_name -> drizzle.treasury.v1.Pending
-	0,  // 3: drizzle.treasury.v1.TreasuryService.GetDepositAddress:input_type -> drizzle.treasury.v1.GetDepositAddressRequest
-	2,  // 4: drizzle.treasury.v1.TreasuryService.EnsureLiquidity:input_type -> drizzle.treasury.v1.EnsureLiquidityRequest
-	4,  // 5: drizzle.treasury.v1.TreasuryService.SendSettlement:input_type -> drizzle.treasury.v1.SendSettlementRequest
-	6,  // 6: drizzle.treasury.v1.TreasuryService.GetTransfer:input_type -> drizzle.treasury.v1.GetTransferRequest
-	9,  // 7: drizzle.treasury.v1.TreasuryService.GetOnChainBalances:input_type -> drizzle.treasury.v1.GetOnChainBalancesRequest
-	1,  // 8: drizzle.treasury.v1.TreasuryService.GetDepositAddress:output_type -> drizzle.treasury.v1.GetDepositAddressResponse
-	3,  // 9: drizzle.treasury.v1.TreasuryService.EnsureLiquidity:output_type -> drizzle.treasury.v1.EnsureLiquidityResponse
-	5,  // 10: drizzle.treasury.v1.TreasuryService.SendSettlement:output_type -> drizzle.treasury.v1.SendSettlementResponse
-	7,  // 11: drizzle.treasury.v1.TreasuryService.GetTransfer:output_type -> drizzle.treasury.v1.GetTransferResponse
-	10, // 12: drizzle.treasury.v1.TreasuryService.GetOnChainBalances:output_type -> drizzle.treasury.v1.GetOnChainBalancesResponse
-	8,  // [8:13] is the sub-list for method output_type
-	3,  // [3:8] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	8,  // 3: drizzle.treasury.v1.CancelUnverifiedResponse.transfer:type_name -> drizzle.treasury.v1.Transfer
+	0,  // 4: drizzle.treasury.v1.TreasuryService.GetDepositAddress:input_type -> drizzle.treasury.v1.GetDepositAddressRequest
+	2,  // 5: drizzle.treasury.v1.TreasuryService.EnsureLiquidity:input_type -> drizzle.treasury.v1.EnsureLiquidityRequest
+	4,  // 6: drizzle.treasury.v1.TreasuryService.SendSettlement:input_type -> drizzle.treasury.v1.SendSettlementRequest
+	6,  // 7: drizzle.treasury.v1.TreasuryService.GetTransfer:input_type -> drizzle.treasury.v1.GetTransferRequest
+	9,  // 8: drizzle.treasury.v1.TreasuryService.GetOnChainBalances:input_type -> drizzle.treasury.v1.GetOnChainBalancesRequest
+	12, // 9: drizzle.treasury.v1.TreasuryService.CancelUnverified:input_type -> drizzle.treasury.v1.CancelUnverifiedRequest
+	1,  // 10: drizzle.treasury.v1.TreasuryService.GetDepositAddress:output_type -> drizzle.treasury.v1.GetDepositAddressResponse
+	3,  // 11: drizzle.treasury.v1.TreasuryService.EnsureLiquidity:output_type -> drizzle.treasury.v1.EnsureLiquidityResponse
+	5,  // 12: drizzle.treasury.v1.TreasuryService.SendSettlement:output_type -> drizzle.treasury.v1.SendSettlementResponse
+	7,  // 13: drizzle.treasury.v1.TreasuryService.GetTransfer:output_type -> drizzle.treasury.v1.GetTransferResponse
+	10, // 14: drizzle.treasury.v1.TreasuryService.GetOnChainBalances:output_type -> drizzle.treasury.v1.GetOnChainBalancesResponse
+	13, // 15: drizzle.treasury.v1.TreasuryService.CancelUnverified:output_type -> drizzle.treasury.v1.CancelUnverifiedResponse
+	10, // [10:16] is the sub-list for method output_type
+	4,  // [4:10] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_treasury_v1_treasury_proto_init() }
@@ -907,7 +1020,7 @@ func file_drizzle_treasury_v1_treasury_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_treasury_v1_treasury_proto_rawDesc), len(file_drizzle_treasury_v1_treasury_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

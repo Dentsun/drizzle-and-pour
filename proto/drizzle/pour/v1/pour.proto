@@ -11,7 +11,7 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pou
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
 // ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
-// after to, or a range over 366 days. Internal for anything else.
+// after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 service PourService {
   // CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
   // the idempotency key: a close for a date whose run is still going, or has completed, returns that run's batch and
@@ -32,6 +32,28 @@ service PourService {
   // ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
   // never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
   rpc ListBatches(ListBatchesRequest) returns (ListBatchesResponse);
+  // RetrySettlement pays a day again after its settlement transfer failed or was cancelled: the batch must be blocked
+  // by transfer_failed or transfer_cancelled. It moves the batch's transfer_intent_key to the next intent
+  // "settlement:<date>:<n>" (the first retry is n = 2), sets it settling and signals the date's run, which sends the
+  // new intent with the same amount to the same address, all in one transaction under the batch's row lock. A day can
+  // therefore confirm at most one settlement transfer. idempotency_key must be "retry:<date>:<n>" with n one above the
+  // current intent's number (n is 1 for "settlement:<date>"); the same key again, once applied, signals again and
+  // returns the batch (a repeat). note (required) says why; it is logged with the key. InvalidArgument for a malformed
+  // date, an empty note or a malformed key; NotFound when the date was never closed; FailedPrecondition for any other
+  // state (unverified, still settling, settled, another block, or a stale or skipped n), and when no run waits for the
+  // date; Unavailable when Temporal does not answer, so the caller retries.
+  rpc RetrySettlement(RetrySettlementRequest) returns (RetrySettlementResponse);
+  // ResolveUnverified asks treasury to settle an unverified settlement transfer by its nonce (treasury's
+  // CancelUnverified, for the batch's current transfer_intent_key), then signals the date's run. Treasury re-checks
+  // every stored hash: a confirmed one makes the transfer confirmed and the day goes on; otherwise it spends the nonce
+  // with a zero-value cancel, the transfer ends cancelled, the batch blocks with transfer_cancelled, and the operator
+  // runs RetrySettlement. idempotency_key must be "resolve-unverified:<date>:<hex sha256 of note>"; a repeat is
+  // harmless, because treasury never sends a second cancel. note (required) is logged with the key.
+  // InvalidArgument for a malformed date, an empty note or a key not made from the note; NotFound when the date was
+  // never closed; FailedPrecondition when the batch has no transfer, and treasury's refusals, passed through with
+  // their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
+  // not_unverified); Unavailable when treasury or Temporal does not answer.
+  rpc ResolveUnverified(ResolveUnverifiedRequest) returns (ResolveUnverifiedResponse);
 }
 
 message CloseDayRequest {
@@ -93,10 +115,11 @@ message Batch {
   // The net the network's settlement advice states, in minor units; 0 until the advice is checked.
   int64 advice_net_minor = 6;
   // Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed (the
-  // transfer failed or was cancelled) or transfer_unverified (treasury cannot check the transfer's result). Empty when
-  // not blocked.
+  // transfer reverted), transfer_cancelled (the transfer was cancelled: refused, or cancelled by an operator) or
+  // transfer_unverified (treasury cannot check the transfer's result). Empty when not blocked.
   string block_reason = 7;
-  // The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
+  // The settlement transfer's intent key: "settlement:<date>", or "settlement:<date>:<n>" after a retry; empty until the
+  // transfer is requested.
   string transfer_intent_key = 8;
   // The settlement transfer's transaction hash; empty until it is signed.
   string tx_hash = 9;
@@ -122,4 +145,32 @@ message ClearingRecord {
   // and a record not yet posted.
   string match_kind = 10;
   string ledger_transaction_id = 11;
+}
+
+message RetrySettlementRequest {
+  string business_date = 1;
+  // Why the day is paid again; required.
+  string note = 2;
+  // "retry:<date>:<n>".
+  string idempotency_key = 3;
+}
+
+message RetrySettlementResponse {
+  Batch batch = 1;
+}
+
+message ResolveUnverifiedRequest {
+  string business_date = 1;
+  // What the operator checked; required.
+  string note = 2;
+  // "resolve-unverified:<date>:<hex sha256 of note>".
+  string idempotency_key = 3;
+}
+
+message ResolveUnverifiedResponse {
+  Batch batch = 1;
+  // Treasury's status of the transfer after the call: confirmed, failed, cancelling or cancelled.
+  string transfer_status = 2;
+  // "cancel:<intent_key>" when treasury holds a cancel for the transfer; empty otherwise.
+  string cancel_intent_key = 3;
 }

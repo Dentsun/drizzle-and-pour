@@ -19,15 +19,36 @@ service TreasuryService {
   // ("liq:<date>") names the check in logs and exceptions.
   rpc EnsureLiquidity(EnsureLiquidityRequest) returns (EnsureLiquidityResponse);
   // SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
-  // ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
-  // and makes no second intent, nonce or on-chain transfer. The same key with another amount or recipient is
-  // FailedPrecondition. It returns once the intent is stored, without waiting for confirmations.
+  // ("settlement:<date>", or "settlement:<date>:<n>" for an operator's retry) is the idempotency key (INV-7): a repeat,
+  // even a concurrent one, returns the same transfer and makes no second intent, nonce or on-chain transfer. The same
+  // key with another amount or recipient is FailedPrecondition. A new key while another settlement intent of the same
+  // date can still confirm (it is not failed or cancelled) is FailedPrecondition too: at most one settlement per
+  // business day confirms. It returns once the intent is stored, without waiting for confirmations.
   rpc SendSettlement(SendSettlementRequest) returns (SendSettlementResponse);
   // GetTransfer returns the transfer for an intent key, with its confirmations. NotFound for an unknown key.
   rpc GetTransfer(GetTransferRequest) returns (GetTransferResponse);
   // GetOnChainBalances reads treasury's and the deposit addresses' USDC at one block, for recon.
   // InvalidArgument when block_number is ahead of the chain.
   rpc GetOnChainBalances(GetOnChainBalancesRequest) returns (GetOnChainBalancesResponse);
+  // CancelUnverified is the operator's way out of an unverified settlement transfer. It first looks again at every
+  // stored hash of the transfer and of its cancel, and at the transfer's nonce, then does the first that applies:
+  //   - a hash mined with fewer than 10 confirmations: FailedPrecondition "still_pending", nothing changes;
+  //   - a hash of the transfer final and succeeded with the intended token Transfer log: the transfer becomes
+  //     confirmed (transfer.confirmed);
+  //   - a hash of the transfer final and succeeded with another log: FailedPrecondition "bad_receipt";
+  //   - a hash of the transfer final and reverted: the transfer becomes failed (transfer.failed{reverted});
+  //   - a hash of its cancel final: the transfer becomes cancelled (transfer.failed{cancelled_by_operator});
+  //   - nonce used at the confirmed height by another transaction: FailedPrecondition "nonce_used", nothing is sent;
+  //   - nonce used at the newest block only: FailedPrecondition "still_pending";
+  //   - nonce free and a cancel already ended without a result: FailedPrecondition "cancel_unverified" (a hand job);
+  //   - nonce free: the transfer becomes cancelling and the zero-value self-transfer "cancel:<intent_key>" is sent on
+  //     the same nonce, with higher fees than any attempt. When the cancel confirms the transfer becomes cancelled
+  //     (transfer.failed{cancelled_by_operator}); if the transfer itself mined first, its own result stands.
+  // A transfer that is already cancelling, confirmed, failed or cancelled is returned as it stands, so a repeat is
+  // harmless and never sends a second cancel. The refusal reason is the first word of the status message.
+  // InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
+  // "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
+  rpc CancelUnverified(CancelUnverifiedRequest) returns (CancelUnverifiedResponse);
 }
 
 message GetDepositAddressRequest {
@@ -63,7 +84,7 @@ message EnsureLiquidityResponse {
 }
 
 message SendSettlementRequest {
-  // "settlement:<date>".
+  // "settlement:<date>", or "settlement:<date>:<n>" (n >= 2, no leading zero) for an operator's retry.
   string intent_key = 1;
   string to_address = 2;
   // The transfer moves exactly amount_minor * 10_000 base units.
@@ -84,7 +105,8 @@ message GetTransferResponse {
 
 // Transfer is one on-chain movement treasury sends, found by its intent key.
 message Transfer {
-  // The cause: "settlement:<date>", "sweep:<tx_hash>:<log_index>" or "cancel:<intent_key>".
+  // The cause: "settlement:<date>", "settlement:<date>:<n>" (an operator's retry), "sweep:<tx_hash>:<log_index>" or
+  // "cancel:<intent_key>".
   string intent_key = 1;
   // settlement, sweep or cancel.
   string kind = 2;
@@ -96,8 +118,9 @@ message Transfer {
   // The hash of the newest attempt; empty until something is signed.
   string tx_hash = 7;
   // intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted),
-  // cancelled (refused on attempt 1: its nonce was used by its cancel transfer), unverified (treasury cannot check its
-  // result; see transfer.failed).
+  // cancelled (refused on attempt 1, or cancelled by an operator: its nonce was used by its cancel transfer),
+  // unverified (treasury cannot check its result; see transfer.failed), cancelling (an operator's CancelUnverified sent
+  // its cancel, not yet final).
   string status = 8;
   // Confirmations of the newest attempt's block; 0 until it is mined.
   int32 confirmations = 9;
@@ -128,4 +151,16 @@ message Pending {
   // The deposit's "<tx_hash>:<log_index>" or the transfer's intent key.
   string ref = 2;
   int64 amount_base = 3;
+}
+
+message CancelUnverifiedRequest {
+  // The batch's current settlement key: "settlement:<date>" or "settlement:<date>:<n>".
+  string intent_key = 1;
+}
+
+message CancelUnverifiedResponse {
+  // The transfer as it stands after the call.
+  Transfer transfer = 1;
+  // "cancel:<intent_key>" when a cancel row exists; empty otherwise.
+  string cancel_intent_key = 2;
 }

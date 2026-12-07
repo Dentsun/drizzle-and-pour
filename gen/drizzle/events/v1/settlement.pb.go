@@ -93,7 +93,8 @@ func (x *SettlementConfirmed) GetTxHash() string {
 }
 
 // SettlementBlocked (settlement.blocked): the close stopped and waits for an operator's ResumeDay. reason is the
-// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed or transfer_unverified.
+// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed, transfer_cancelled or
+// transfer_unverified.
 type SettlementBlocked struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`

@@ -19,7 +19,8 @@ message SettlementConfirmed {
 }
 
 // SettlementBlocked (settlement.blocked): the close stopped and waits for an operator's ResumeDay. reason is the
-// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed or transfer_unverified.
+// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed, transfer_cancelled or
+// transfer_unverified.
 message SettlementBlocked {
   string business_date = 1;
   string reason = 2;
