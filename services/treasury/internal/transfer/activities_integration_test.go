@@ -84,12 +84,12 @@ func TestTransfer_ConfirmsAtTenBlocks(t *testing.T) {
 	e.Anvil.Mine(1)
 	o := e.AwaitConfirm(t, key)
 	row := e.Transfer(t, key)
-	if row.Status != "confirmed" || row.Confirmations != 10 || row.TxHash != o.TxHash || uint64(*row.BlockNumber) != o.BlockNumber {
+	if row.Status != "confirmed" || row.Confirmations != 10 || row.TxHash != o.TxHash || *row.BlockNumber != int64(o.BlockNumber) { //nolint:gosec // G115: a test chain's height
 		t.Fatalf("after 10 blocks: %+v, want confirmed with 10 confirmations at %+v", row, o)
 	}
 	requireEvents(t, e, treasurytest.Event{AggregateID: key, Type: "transfer.confirmed", Payload: &eventsv1.TransferConfirmed{
 		IntentKey: key, Kind: "settlement", From: e.Treasury.Hex(), To: to.Hex(), AmountBase: 12_340_000,
-		Nonce: uint64(planned.Nonce), TxHash: o.TxHash, BlockNumber: o.BlockNumber,
+		Nonce: uint64(planned.Nonce), TxHash: o.TxHash, BlockNumber: o.BlockNumber, //nolint:gosec // G115: nonces are non-negative
 	}})
 	if err := e.Acts.Confirm(context.Background(), key, o); err != nil {
 		t.Fatal(err)
@@ -337,7 +337,7 @@ func TestTransfer_SignerRefused_CancelsNonce_NextTransferConfirms(t *testing.T) 
 	if s := e.Transfer(t, keyB).Status; s != "confirmed" {
 		t.Fatalf("B is %s, want confirmed", s)
 	}
-	if got := e.ChainNonce(t); got != uint64(a.Nonce)+2 {
+	if got := e.ChainNonce(t); got != uint64(a.Nonce)+2 { //nolint:gosec // G115: nonces are non-negative
 		t.Fatalf("treasury nonce %d, want %d", got, a.Nonce+2)
 	}
 	if got := e.Anvil.BalanceOf(refusedTo); got != 0 {
@@ -349,11 +349,11 @@ func TestTransfer_SignerRefused_CancelsNonce_NextTransferConfirms(t *testing.T) 
 			IntentKey: keyA, Reason: "refused", CancelIntentKey: cancelA, Kind: "settlement", BusinessDate: "2026-12-04",
 		}},
 		treasurytest.Event{AggregateID: cancelA, Type: "transfer.confirmed", Payload: &eventsv1.TransferConfirmed{
-			IntentKey: cancelA, Kind: "cancel", From: treasury, To: treasury, Nonce: uint64(a.Nonce), TxHash: oc.TxHash, BlockNumber: oc.BlockNumber,
+			IntentKey: cancelA, Kind: "cancel", From: treasury, To: treasury, Nonce: uint64(a.Nonce), TxHash: oc.TxHash, BlockNumber: oc.BlockNumber, //nolint:gosec // G115: nonces are non-negative
 		}},
 		treasurytest.Event{AggregateID: keyB, Type: "transfer.confirmed", Payload: &eventsv1.TransferConfirmed{
 			IntentKey: keyB, Kind: "settlement", From: treasury, To: okTo.Hex(), AmountBase: usdc.BaseFromCents(200),
-			Nonce: uint64(b.Nonce), TxHash: ob.TxHash, BlockNumber: ob.BlockNumber,
+			Nonce: uint64(b.Nonce), TxHash: ob.TxHash, BlockNumber: ob.BlockNumber, //nolint:gosec // G115: as above
 		}},
 	)
 }

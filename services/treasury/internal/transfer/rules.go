@@ -43,15 +43,15 @@ func confirmations(block, head uint64) int {
 	if head < block {
 		return 0
 	}
-	return int(head - block + 1)
+	return int(head - block + 1) //nolint:gosec // G115: a confirmation count is far below 2^63
 }
 
 // ConfirmedHeight is the newest block with need confirmations at head, floor 0.
 func ConfirmedHeight(head uint64, need int) uint64 {
-	if head < uint64(need-1) {
+	if head < uint64(need-1) { //nolint:gosec // G115: need is at least 1 (config)
 		return 0
 	}
-	return head - uint64(need-1)
+	return head - uint64(need-1) //nolint:gosec // G115: as above
 }
 
 // classify decides what one observation means. A revert is final only at need confirmations, like a success: until
