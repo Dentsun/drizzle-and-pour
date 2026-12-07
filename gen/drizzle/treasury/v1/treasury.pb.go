@@ -470,8 +470,9 @@ type Transfer struct {
 	Nonce uint64 `protobuf:"varint,6,opt,name=nonce,proto3" json:"nonce,omitempty"`
 	// The hash of the newest attempt; empty until something is signed.
 	TxHash string `protobuf:"bytes,7,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
-	// intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted or
-	// refused), cancelled (its nonce was used by its cancel transfer).
+	// intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted),
+	// cancelled (refused on attempt 1: its nonce was used by its cancel transfer), unverified (treasury cannot check its
+	// result; see transfer.failed).
 	Status string `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
 	// Confirmations of the newest attempt's block; 0 until it is mined.
 	Confirmations int32 `protobuf:"varint,9,opt,name=confirmations,proto3" json:"confirmations,omitempty"`

@@ -95,8 +95,9 @@ message Transfer {
   uint64 nonce = 6;
   // The hash of the newest attempt; empty until something is signed.
   string tx_hash = 7;
-  // intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted or
-  // refused), cancelled (its nonce was used by its cancel transfer).
+  // intent (stored, nothing signed), submitted (signed and sent), confirmed (10 confirmations), failed (reverted),
+  // cancelled (refused on attempt 1: its nonce was used by its cancel transfer), unverified (treasury cannot check its
+  // result; see transfer.failed).
   string status = 8;
   // Confirmations of the newest attempt's block; 0 until it is mined.
   int32 confirmations = 9;

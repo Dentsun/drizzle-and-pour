@@ -8,8 +8,9 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;e
 // (envelope.proto), on topic drizzle.settlement.v1, keyed by business_date (YYYY-MM-DD). Money is int64 minor units
 // (USD cents).
 
-// SettlementConfirmed (settlement.confirmed): the day's net was paid on chain, the settlement was posted to the ledger
-// and the network confirmed it.
+// SettlementConfirmed (settlement.confirmed): the day's net was paid: our transfer confirmed on chain and the settlement
+// was posted to the ledger. The network's confirmation may still be missing; if it does not come in time, a
+// settlement.exception{network_unconfirmed} records that.
 message SettlementConfirmed {
   string business_date = 1;
   int64 net_minor = 2;
@@ -18,7 +19,7 @@ message SettlementConfirmed {
 }
 
 // SettlementBlocked (settlement.blocked): the close stopped and waits for an operator's ResumeDay. reason is the
-// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed.
+// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed or transfer_unverified.
 message SettlementBlocked {
   string business_date = 1;
   string reason = 2;

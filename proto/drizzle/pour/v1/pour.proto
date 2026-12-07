@@ -81,8 +81,9 @@ message Batch {
   string business_date = 1;
   // running while the run works; blocked when it found a problem an operator must see (see block_reason), until
   // ResumeDay; computed once the day's net is known; settling while the settlement transfer is sent and awaited;
-  // settled once the transfer is posted and the network confirmed it; receivable when the net is negative (the
-  // network owes Drizzle: recorded, not collected).
+  // settled once the transfer confirmed on chain and was posted (the network's confirmation is tracked separately: a
+  // network_unconfirmed exception records it missing); receivable when the net is negative (the network owes
+  // Drizzle: recorded, not collected).
   string status = 2;
   // The accepted clearing file; empty until one is validated.
   string file_id = 3;
@@ -91,8 +92,9 @@ message Batch {
   int64 net_minor = 5;
   // The net the network's settlement advice states, in minor units; 0 until the advice is checked.
   int64 advice_net_minor = 6;
-  // Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed (the
-  // transfer failed or was cancelled). Empty when not blocked.
+  // Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed (the
+  // transfer failed or was cancelled) or transfer_unverified (treasury cannot check the transfer's result). Empty when
+  // not blocked.
   string block_reason = 7;
   // The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
   string transfer_intent_key = 8;

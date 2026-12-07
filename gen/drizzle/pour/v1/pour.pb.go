@@ -477,8 +477,9 @@ type Batch struct {
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
 	// running while the run works; blocked when it found a problem an operator must see (see block_reason), until
 	// ResumeDay; computed once the day's net is known; settling while the settlement transfer is sent and awaited;
-	// settled once the transfer is posted and the network confirmed it; receivable when the net is negative (the
-	// network owes Drizzle: recorded, not collected).
+	// settled once the transfer confirmed on chain and was posted (the network's confirmation is tracked separately: a
+	// network_unconfirmed exception records it missing); receivable when the net is negative (the network owes
+	// Drizzle: recorded, not collected).
 	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	// The accepted clearing file; empty until one is validated.
 	FileId      string `protobuf:"bytes,3,opt,name=file_id,json=fileId,proto3" json:"file_id,omitempty"`
@@ -487,8 +488,9 @@ type Batch struct {
 	NetMinor int64 `protobuf:"varint,5,opt,name=net_minor,json=netMinor,proto3" json:"net_minor,omitempty"`
 	// The net the network's settlement advice states, in minor units; 0 until the advice is checked.
 	AdviceNetMinor int64 `protobuf:"varint,6,opt,name=advice_net_minor,json=adviceNetMinor,proto3" json:"advice_net_minor,omitempty"`
-	// Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed (the
-	// transfer failed or was cancelled). Empty when not blocked.
+	// Why the batch is blocked: bad_file, unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed (the
+	// transfer failed or was cancelled) or transfer_unverified (treasury cannot check the transfer's result). Empty when
+	// not blocked.
 	BlockReason string `protobuf:"bytes,7,opt,name=block_reason,json=blockReason,proto3" json:"block_reason,omitempty"`
 	// The settlement transfer's intent key ("settlement:<date>"); empty until the transfer is requested.
 	TransferIntentKey string `protobuf:"bytes,8,opt,name=transfer_intent_key,json=transferIntentKey,proto3" json:"transfer_intent_key,omitempty"`
