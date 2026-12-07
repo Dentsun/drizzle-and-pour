@@ -53,7 +53,8 @@ func (a *app) capture(ctx context.Context, args []string) error {
 }
 
 // closeDay closes N business dates in a row: network-sim cuts the open date's file, pour closes that date, and the
-// command waits until the batch is computed. A blocked batch (a rejected file or an unknown card) ends the run.
+// command waits until the batch is settled (paid on chain, or a zero net) or receivable. A blocked batch ends the run
+// with its reason.
 func (a *app) closeDay(ctx context.Context, args []string) error {
 	days := 1
 	if _, err := flags("close-day", args, nil, func(fs *flag.FlagSet) { fs.IntVar(&days, "days", 1, "") }); err != nil {
@@ -85,10 +86,14 @@ func (a *app) closeDay(ctx context.Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("business date %s: %w", cut.BusinessDate, err)
 		}
-		a.printf("business_date %s status %s records %d net %d\n", cut.BusinessDate, batch.GetStatus(), batch.GetRecordCount(), batch.GetNetMinor())
-		if batch.GetStatus() != "computed" {
-			return fmt.Errorf("business date %s is %s: nothing is netted until an operator clears what blocked it (a rejected file or an unknown card)", cut.BusinessDate, batch.GetStatus())
+		line := fmt.Sprintf("business_date %s status %s records %d net %d", cut.BusinessDate, batch.GetStatus(), batch.GetRecordCount(), batch.GetNetMinor())
+		if batch.GetStatus() != "blocked" {
+			a.printf("%s\n", line)
+			continue
 		}
+		a.printf("%s block_reason %s\n", line, batch.GetBlockReason())
+		return fmt.Errorf("business date %s is blocked (%s): see drizzlectl exceptions --date %s; a shortfall clears after a treasury topup, anything else after drizzlectl resume-day --date %s",
+			cut.BusinessDate, batch.GetBlockReason(), cut.BusinessDate, cut.BusinessDate)
 	}
 	return nil
 }

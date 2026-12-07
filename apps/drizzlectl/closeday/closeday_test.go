@@ -72,17 +72,25 @@ func TestCutDay_RefusalShowsTheCodeNotTheBody(t *testing.T) {
 	}
 }
 
-func TestSettle_WaitsForComputed(t *testing.T) {
-	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "running", "computed"}}}
+// Computed and settling are steps of the close, not its end: the wait goes on until the day is settled.
+func TestSettle_WaitsThroughComputedAndSettling(t *testing.T) {
+	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"running", "computed", "settling", "settled"}}}
 	b, err := Settle(context.Background(), p, "2026-12-06", time.Nanosecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.GetStatus() != "computed" || b.GetNetMinor() != 527 || p.Polls != 3 {
-		t.Errorf("batch %v after %d polls, want computed after 3", b, p.Polls)
+	if b.GetStatus() != "settled" || b.GetNetMinor() != 527 || p.Polls != 4 {
+		t.Errorf("batch %v after %d polls, want settled after 4", b, p.Polls)
 	}
 	if len(p.Closed) != 1 || p.Closed[0] != "2026-12-06" {
 		t.Errorf("closed %v, want the date once", p.Closed)
+	}
+}
+
+func TestSettle_ReceivableEndsTheWait(t *testing.T) {
+	p := &closedaytest.Pour{Statuses: map[string][]string{"2026-12-06": {"computed", "receivable"}}}
+	if b, err := Settle(context.Background(), p, "2026-12-06", time.Nanosecond); err != nil || b.GetStatus() != "receivable" {
+		t.Errorf("batch %v err %v, want receivable", b, err)
 	}
 }
 

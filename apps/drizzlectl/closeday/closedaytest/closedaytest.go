@@ -10,12 +10,13 @@ import (
 )
 
 // Pour starts every date it is asked to close as running and answers GetBatch from Statuses[date], one status per call;
-// the last one repeats, and a date with none is computed. CloseErr, when set, fails CloseDay; GetErr fails GetBatch.
-// It is for one goroutine.
+// the last one repeats, and a date with none is settled. A blocked batch carries BlockReason. CloseErr, when set, fails
+// CloseDay; GetErr fails GetBatch. It is for one goroutine.
 type Pour struct {
-	Statuses map[string][]string
-	CloseErr error
-	GetErr   error
+	Statuses    map[string][]string
+	BlockReason string
+	CloseErr    error
+	GetErr      error
 
 	Closed []string // every date CloseDay was asked for
 	Polls  int      // GetBatch calls
@@ -36,12 +37,16 @@ func (p *Pour) GetBatch(_ context.Context, in *pourv1.GetBatchRequest, _ ...grpc
 	if p.GetErr != nil {
 		return nil, p.GetErr
 	}
-	st, date := "computed", in.GetBusinessDate()
+	st, date := "settled", in.GetBusinessDate()
 	if q := p.Statuses[date]; len(q) > 0 {
 		st = q[0]
 		if len(q) > 1 {
 			p.Statuses[date] = q[1:]
 		}
 	}
-	return &pourv1.GetBatchResponse{Batch: &pourv1.Batch{BusinessDate: date, Status: st, RecordCount: 2, NetMinor: 527}}, nil
+	b := &pourv1.Batch{BusinessDate: date, Status: st, RecordCount: 2, NetMinor: 527}
+	if st == "blocked" {
+		b.BlockReason = p.BlockReason
+	}
+	return &pourv1.GetBatchResponse{Batch: b}, nil
 }
