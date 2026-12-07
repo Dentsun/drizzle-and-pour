@@ -31,24 +31,33 @@ import (
 func TestMain(m *testing.M) { os.Exit(pourtest.Main(m)) }
 
 type env struct {
-	db     *pourtest.DB
-	sim    *pourtest.NetworkSim
-	tc     client.Client
-	svc    *service.Service
-	date   string
-	secret []byte
-	ledger *pourtest.FakeLedger
-	policy *pourtest.FakePolicy
+	db       *pourtest.DB
+	sim      *pourtest.NetworkSim
+	tc       client.Client
+	svc      *service.Service
+	date     string
+	secret   []byte
+	ledger   *pourtest.FakeLedger
+	policy   *pourtest.FakePolicy
+	treasury *pourtest.FakeTreasury
 }
 
+const settlementAddress = "0x00000000000000000000000000000000000000a4"
+
 // newEnv starts a worker with the real activities on its own task queue, against the Compose Temporal. The date is
-// random in 2200-2299 because Temporal keeps workflow IDs across test runs and the ID is fixed by the date.
+// random in 2200-2299 because Temporal keeps workflow IDs across test runs and the ID is fixed by the date. The
+// records(t) day nets to zero, so network-sim advises 0 and confirms the day: the fake clock never reaches the confirm
+// timeout. A run still open when the test ends is terminated.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	tc := pourtest.Temporal(t)
 	e := &env{db: pourtest.New(t), sim: pourtest.StartNetworkSim(t), tc: tc,
 		date:   time.Date(2200, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, rand.IntN(36500)).Format("2006-01-02"), //nolint:gosec // G404: spreads test dates, not a secret
-		secret: pourtest.HMACSecret(t), ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy()}
+		secret: pourtest.HMACSecret(t), ledger: pourtest.NewFakeLedger(), policy: pourtest.NewFakePolicy(), treasury: pourtest.NewFakeTreasury()}
+	e.sim.ServeAdvice(e.date, 0, settlementAddress)
+	e.sim.Settle(e.date, "0xsettled")
+	e.treasury.SetBalance(1_000_000)
+	e.treasury.AutoConfirm()
 	pool := e.db.AppPool(2)
 	clk := clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC))
 	queue := "pour-test-" + uuid.NewString()
@@ -56,14 +65,39 @@ func newEnv(t *testing.T) *env {
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterActivity(&dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret, Clock: clk,
-		Ledger: e.ledger, Policy: e.policy,
+		Ledger: e.ledger, Policy: e.policy, Treasury: e.treasury, Recon: pourtest.NewFakeRecon(), NetworkConfirmTimeout: 10 * time.Minute,
 	})
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(w.Stop)
+	t.Cleanup(func() {
+		_ = tc.TerminateWorkflow(context.Background(), dayclose.WorkflowID(e.date), "", "test ended")
+	})
 	e.svc = service.New(pool, tc, queue, clk)
 	return e
+}
+
+// waitStatus polls GetBatch until the batch has status, for up to a minute.
+func (e *env) waitStatus(t *testing.T, want string) *pourv1.Batch {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		r, err := e.svc.GetBatch(t.Context(), &pourv1.GetBatchRequest{BusinessDate: e.date})
+		if err == nil && r.GetBatch().GetStatus() == want {
+			return r.GetBatch()
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("batch %v (%v), want %s", r.GetBatch(), err, want)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (e *env) resume(t *testing.T) (*pourv1.Batch, error) {
+	t.Helper()
+	r, err := e.svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: e.date})
+	return r.GetBatch(), err
 }
 
 // records builds a purchase, a purchase and a refund, each on its own card, registers every card with policy and its
@@ -177,12 +211,12 @@ func TestDailyClose_SecondRunAfterSuccess_ReturnsExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, run := e.batch(t), e.runID(t)
-	if first.GetStatus() != "computed" {
-		t.Fatalf("batch %q after the run, want computed", first.GetStatus())
+	if first.GetStatus() != "settled" {
+		t.Fatalf("batch %q after the run, want settled", first.GetStatus())
 	}
 	again := e.close(t)
-	if again.GetStatus() != "computed" {
-		t.Fatalf("second close replied %q, want the computed batch as it is", again.GetStatus())
+	if again.GetStatus() != "settled" {
+		t.Fatalf("second close replied %q, want the settled batch as it is", again.GetStatus())
 	}
 	if again.GetFileId() == "" || again.GetFileId() != first.GetFileId() {
 		t.Fatalf("second close file %q, want the first run's %q", again.GetFileId(), first.GetFileId())
@@ -262,7 +296,7 @@ func TestCloseDay_CompletedRunWithBlockedBatch_NotReset(t *testing.T) {
 	}
 }
 
-func TestDailyClose_UnknownCard_CompletesWithBatchBlocked(t *testing.T) {
+func TestDailyClose_UnknownCard_WaitsForResume(t *testing.T) {
 	e := newEnv(t)
 	recs := e.records(t)
 	unknown, err := pan.Generate(nil)
@@ -272,18 +306,115 @@ func TestDailyClose_UnknownCard_CompletesWithBatchBlocked(t *testing.T) {
 	recs[1].PAN = unknown
 	e.sim.Serve(e.date, pourtest.File(t, e.date, recs, nil))
 	e.close(t)
-	if err := e.wait(t); err != nil {
-		t.Fatalf("run: %v, want success: an unknown card never fails the run", err)
+	if b := e.waitStatus(t, "blocked"); b.GetBlockReason() != "unknown_card" {
+		t.Fatalf("batch %v, want blocked by unknown_card", b)
 	}
 	run := e.runID(t)
-	if got := e.batch(t).GetStatus(); got != "blocked" {
-		t.Fatalf("batch %q, want blocked", got)
-	}
 	if got := e.close(t).GetStatus(); got != "blocked" {
 		t.Fatalf("second close replied %q, want blocked", got)
 	}
 	if got := e.runID(t); got != run {
-		t.Fatalf("run ID %s after the second close, want %s", got, run)
+		t.Fatalf("run ID %s after the second close, want the waiting run %s", got, run)
+	}
+
+	account, ledgerID := uuid.NewString(), uuid.NewString()
+	e.policy.AddCard(pan.Hash(e.secret, unknown), account, ledgerID)
+	e.ledger.AddAccount(ledgerID, "customer:"+account)
+	if _, err := e.resume(t); err != nil {
+		t.Fatalf("ResumeDay: %v", err)
+	}
+	if err := e.wait(t); err != nil {
+		t.Fatalf("run after the resume: %v", err)
+	}
+	if b := e.batch(t); b.GetStatus() != "settled" || b.GetBlockReason() != "" {
+		t.Fatalf("batch %v, want settled", b)
+	}
+	if got := e.runID(t); got != run {
+		t.Fatalf("run ID %s, want the resumed run %s", got, run)
+	}
+}
+
+// resumeOnce is one ResumeDay; the result is the batch's date and status.
+func (e *env) resumeOnce(t *testing.T) func() (string, error) {
+	return func() (string, error) {
+		b, err := e.resume(t)
+		return b.GetBusinessDate() + " " + b.GetStatus(), err
+	}
+}
+
+// adviceBlocked closes a day whose advice states the wrong net, and waits until the run blocks on it.
+func (e *env) adviceBlocked(t *testing.T) {
+	t.Helper()
+	e.sim.Serve(e.date, pourtest.File(t, e.date, e.records(t), nil))
+	e.sim.ServeAdvice(e.date, 5, settlementAddress)
+	e.close(t)
+	if b := e.waitStatus(t, "blocked"); b.GetBlockReason() != "advice_mismatch" || b.GetAdviceNetMinor() != 5 {
+		t.Fatalf("batch %v, want blocked by advice_mismatch, advised 5", b)
+	}
+}
+
+// requireStillBlockedOnce checks that resumes with the cause unfixed changed nothing and published nothing twice.
+func (e *env) requireStillBlockedOnce(t *testing.T) {
+	t.Helper()
+	time.Sleep(2 * time.Second) // let the re-checks the resumes caused run
+	if b := e.batch(t); b.GetStatus() != "blocked" || b.GetBlockReason() != "advice_mismatch" {
+		t.Fatalf("batch %v, want still blocked by advice_mismatch", b)
+	}
+	if n := e.count(t, `select count(*) from settlement_batches`); n != 1 {
+		t.Fatalf("%d batch rows, want 1", n)
+	}
+	if n := e.count(t, `select count(*) from outbox where event_type = 'settlement.blocked'`); n != 1 {
+		t.Fatalf("%d settlement.blocked events, want 1", n)
+	}
+	if n := e.count(t, `select count(*) from outbox where event_type = 'settlement.exception'`); n != 1 {
+		t.Fatalf("%d settlement.exception events, want 1 advice_mismatch", n)
+	}
+	if n := e.treasury.Effects("settlement:" + e.date); n != 0 {
+		t.Fatalf("%d settlement transfers, want 0", n)
+	}
+}
+
+func TestResumeDay_Duplicate(t *testing.T) {
+	e := newEnv(t)
+	e.adviceBlocked(t)
+	idempotencytest.Duplicate(t, e.resumeOnce(t))
+	e.requireStillBlockedOnce(t)
+}
+
+func TestResumeDay_Concurrent(t *testing.T) {
+	e := newEnv(t)
+	e.adviceBlocked(t)
+	idempotencytest.Concurrent(t, 5, e.resumeOnce(t))
+	e.requireStillBlockedOnce(t)
+}
+
+// insertBatch writes a batch row directly, for the ResumeDay checks made before any signal.
+func insertBatch(t *testing.T, db *pourtest.DB, date, status string, reason any) {
+	t.Helper()
+	if _, err := db.Owner.Exec(t.Context(), `insert into settlement_batches (business_date, status, block_reason, run_id, created_at, updated_at)
+		values ($1, $2, $3, 'r', now(), now())`, date, status, reason); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumeDay_NotBlocked_FailedPrecondition(t *testing.T) {
+	db := pourtest.New(t)
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System())
+	if _, err := svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: "2026-12-04"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("ResumeDay of a date never closed: %v, want NotFound", err)
+	}
+	insertBatch(t, db, "2026-12-05", "computed", nil)
+	if _, err := svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: "2026-12-05"}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("ResumeDay of a computed batch: %v, want FailedPrecondition", err)
+	}
+}
+
+func TestResumeDay_BadFile_FailedPrecondition(t *testing.T) {
+	db := pourtest.New(t)
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System())
+	insertBatch(t, db, "2026-12-05", "blocked", "bad_file")
+	if _, err := svc.ResumeDay(t.Context(), &pourv1.ResumeDayRequest{BusinessDate: "2026-12-05"}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("ResumeDay of a bad_file block: %v, want FailedPrecondition", err)
 	}
 }
 
