@@ -2,11 +2,9 @@
 # failing on any missed latency threshold, error, decline or broken ledger invariant. The report is JSON in
 # test/load/results/latest.json (DRIZZLE_LOAD_RESULTS moves it). Traces are sampled at 1% so Tempo is not flooded with
 # thirty thousand of them; metrics are not sampled. DRIZZLE_LOAD_RATE, DRIZZLE_LOAD_SECONDS and DRIZZLE_LOAD_CARDS
-# shorten or reshape a run. The stack is left up afterwards; `make down` removes it. Temporal is in the stack because the harness starts pour.
+# shorten or reshape a run. The stack is left up afterwards; `make down` removes it. The harness starts pour and treasury, so Temporal, the chain and the signer container are in the stack too (host-stack).
 .PHONY: load
 load:
-	$(MAKE) up STACKS="postgres kafka temporal obs"
-	$(MAKE) migrate
-	$(MAKE) connectors
+	$(MAKE) host-stack
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) OTEL_TRACES_SAMPLER=parentbased_traceidratio OTEL_TRACES_SAMPLER_ARG=0.01 \
 		go test -tags load -count=1 -v -timeout 20m ./test/load/...
