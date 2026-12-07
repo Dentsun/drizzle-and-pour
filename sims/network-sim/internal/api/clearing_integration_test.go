@@ -600,6 +600,71 @@ func TestSettlementAdvice(t *testing.T) {
 	}
 }
 
+func TestFaults_AdviceOffset_ChangesAdviceNotFile(t *testing.T) {
+	e := newEnv(t)
+	id := e.authorized(t, "a1", 450)
+	e.capture(t, "c1", id, 450, true)
+	e.closeDay(t, "d1", `{}`)
+	goodFile := e.file(t, today)
+	advice := func() sim.Advice {
+		t.Helper()
+		status, body := e.do(http.MethodGet, "/v1/settlement-advice/"+today, "", "")
+		var a sim.Advice
+		if err := json.Unmarshal([]byte(body), &a); status != http.StatusOK || err != nil {
+			t.Fatalf("%d %s (%v)", status, body, err)
+		}
+		return a
+	}
+
+	if status, body := e.do(http.MethodPut, "/v1/faults", "", `{"advice_offset_minor":25}`); status != http.StatusOK || !strings.Contains(body, `"advice_offset_minor":25`) {
+		t.Fatalf("PUT faults: %d %s", status, body)
+	}
+	if got := advice().NetMinor; got != 475 {
+		t.Errorf("advice net with offset 25: %d, want 475", got)
+	}
+	if e.file(t, today) != goodFile {
+		t.Error("the offset changed the clearing file; it must change only the advice")
+	}
+	var stored int64
+	if err := e.db.Owner.QueryRow(context.Background(), "select net_minor from clearing_files where business_date = $1", today).Scan(&stored); err != nil || stored != 450 {
+		t.Errorf("stored net %d (%v), want 450", stored, err)
+	}
+	if _, body := e.do(http.MethodGet, "/v1/settlements/"+today, "", ""); !strings.Contains(body, `"net_minor":450`) {
+		t.Errorf("the settlement check must keep the true net: %s", body)
+	}
+
+	e.do(http.MethodPut, "/v1/faults", "", `{}`)
+	if got := advice().NetMinor; got != 450 {
+		t.Errorf("advice net with the fault off: %d, want 450", got)
+	}
+}
+
+func TestSettlements_Status(t *testing.T) {
+	e := newEnv(t)
+	if status, _ := e.do(http.MethodGet, "/v1/settlements/"+today, "", ""); status != http.StatusNotFound {
+		t.Errorf("a date never closed: %d, want 404", status)
+	}
+	if status, _ := e.do(http.MethodGet, "/v1/settlements/yesterday", "", ""); status != http.StatusBadRequest {
+		t.Errorf("a bad date: %d, want 400", status)
+	}
+	id := e.authorized(t, "a1", 450)
+	e.capture(t, "c1", id, 450, true)
+	e.closeDay(t, "d1", `{}`)
+	status, body := e.do(http.MethodGet, "/v1/settlements/"+today, "", "")
+	if status != http.StatusOK || body != `{"business_date":"2026-12-05","settled":false,"net_minor":450,"tx_hash":""}` {
+		t.Errorf("closed, not paid: %d %q", status, body)
+	}
+	hash := "0x" + strings.Repeat("ab", 32)
+	if _, err := e.db.Owner.Exec(context.Background(), `insert into settlements (tx_hash, log_index, block_number, amount_base, business_date, created_at)
+		values ($1, 0, 5, 4500000, $2::date, now())`, hash, today); err != nil {
+		t.Fatal(err)
+	}
+	status, body = e.do(http.MethodGet, "/v1/settlements/"+today, "", "")
+	if status != http.StatusOK || !strings.Contains(body, `"settled":true`) || !strings.Contains(body, hash) {
+		t.Errorf("paid: %d %q", status, body)
+	}
+}
+
 func TestAuthorizations_SendTheOpenBusinessDate(t *testing.T) {
 	e := newEnv(t)
 	e.authorized(t, "a1", 450)

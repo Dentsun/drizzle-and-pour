@@ -478,6 +478,27 @@ func corrupt(file []byte, f Faults) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Settlement is the network's own check that a closed day was paid.
+type Settlement struct {
+	BusinessDate string `json:"business_date"`
+	Settled      bool   `json:"settled"`
+	NetMinor     int64  `json:"net_minor"`
+	TxHash       string `json:"tx_hash"`
+}
+
+// Settlement says whether the wallet has received the day's net, as the watcher recorded it. The net is the file's, never
+// the advice's offset. ErrNotFound for a date never closed.
+func (s *Sim) Settlement(ctx context.Context, date time.Time) (Settlement, error) {
+	row, err := s.q.GetSettlementStatus(ctx, date)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Settlement{}, fmt.Errorf("%w: %s was never closed", ErrNotFound, date.Format(dateLayout))
+	}
+	if err != nil {
+		return Settlement{}, err
+	}
+	return Settlement{BusinessDate: date.Format(dateLayout), Settled: row.TxHash != "", NetMinor: row.NetMinor, TxHash: row.TxHash}, nil
+}
+
 func flipFirst(hash string) string {
 	if hash[0] == '0' {
 		return "1" + hash[1:]
@@ -495,7 +516,8 @@ type Advice struct {
 	SettlementAddress string `json:"settlement_address"`
 }
 
-// SettlementAdvice returns the advice for a closed date: its file's net, and the chain, token and wallet from the options.
+// SettlementAdvice returns the advice for a closed date: its file's net plus the advice offset fault, and the chain and
+// wallet from the options.
 func (s *Sim) SettlementAdvice(ctx context.Context, date time.Time) (Advice, error) {
 	f, err := s.q.GetClearingFile(ctx, date)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -505,7 +527,7 @@ func (s *Sim) SettlementAdvice(ctx context.Context, date time.Time) (Advice, err
 		return Advice{}, err
 	}
 	return Advice{
-		BusinessDate: date.Format(dateLayout), NetMinor: f.NetMinor, Currency: "USD", Asset: "USDC",
+		BusinessDate: date.Format(dateLayout), NetMinor: f.NetMinor + s.Faults().AdviceOffsetMinor, Currency: "USD", Asset: "USDC",
 		ChainID: s.opts.ChainID, SettlementAddress: s.opts.SettlementAddress,
 	}, nil
 }
