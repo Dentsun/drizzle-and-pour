@@ -13,7 +13,8 @@ Browser tests for the dashboard, written with Playwright (ADR 0086). They load t
 The dashboard must be running (the services stack serves it on port 8092):
 
 ```sh
-make up STACKS="postgres kafka temporal obs services"
+make up STACKS=chain
+DRIZZLE_CHAIN_RPC_URL=http://anvil:8545 make up STACKS="postgres kafka temporal obs chain services"
 make test-ui
 make down STACKS="postgres kafka temporal obs chain services"
 ```
@@ -29,11 +30,11 @@ A failed test keeps a trace in `test-results/`; open it with `npx playwright sho
 
 ## Setup
 
-- `@playwright/test` is pinned to 1.65.2 (no range) and `package-lock.json` is committed. Node 24 or newer.
+- `@playwright/test` is pinned to 1.65.2 (no range) and `package-lock.json` is committed. Node 20 or newer (the `engines` field of the lock and of `package.json`; tested on 24.13.1).
 - The browser is not installed by the repo. On a new machine run `npx playwright install chromium` once in this folder; the build must match the pinned version.
 
 ## Tests
 
 | File | Checks |
 | --- | --- |
-| `tests/smoke.spec.ts` | The sign-in page renders, logs no console error and shows no `0x` string. |
+| `tests/smoke.spec.ts` | The sign-in page renders, logs no console error and shows no chain address or hash (`0x` followed by 8 or more hex digits). |

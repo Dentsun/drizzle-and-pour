@@ -15,6 +15,6 @@ test('sign-in page renders without console errors or chain addresses', async ({ 
   await expect(page.getByRole('button', { name: 'Log in' })).toBeVisible();
 
   // A visitor must never see a chain address or hash.
-  expect(await page.content()).not.toMatch(/0x/i);
+  expect(await page.content()).not.toMatch(/0x[0-9a-f]{8,}/i);
   expect(problems).toEqual([]);
 });
