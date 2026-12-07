@@ -26,19 +26,19 @@ func TokenAddress() common.Address {
 	return common.HexToAddress(envOr("DRIZZLE_USDC_ADDRESS", defaultUSDC))
 }
 
-// TreasuryAddress reads treasury's address from its on-chain balances; treasury's key is created at its boot.
+// TreasuryAddress reads treasury's address from its on-chain balances; treasury's key is created at its boot. A chain
+// younger than the confirmation depth has no block to read at yet, so a refusal is retried for a minute.
 func (s *Stack) TreasuryAddress(t testing.TB) common.Address {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	b, err := s.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
-	if err != nil {
-		t.Fatalf("treasury GetOnChainBalances: %v", err)
-	}
-	if !common.IsHexAddress(b.GetTreasuryAddress()) {
-		t.Fatalf("treasury returned %q as its address", b.GetTreasuryAddress())
-	}
-	return common.HexToAddress(b.GetTreasuryAddress())
+	var addr string
+	Eventually(t, "treasury reports its address", time.Minute, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		b, err := s.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
+		addr = b.GetTreasuryAddress()
+		return err == nil && common.IsHexAddress(addr)
+	})
+	return common.HexToAddress(addr)
 }
 
 // DepositAddress returns the customer's deposit address, creating it and its key on the first call.
