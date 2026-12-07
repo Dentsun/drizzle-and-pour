@@ -196,7 +196,7 @@ func (s *server) live(title, path, refresh string, selfURL func(url.Values) stri
 			render(w, r, box)
 			return
 		}
-		render(w, r, appShell(title, path, who.Email, box))
+		render(w, r, appShell(title, path, who.name(), box))
 	}
 }
 
@@ -215,6 +215,8 @@ func failureNotice(err error) string {
 type formPage struct {
 	Idem  string
 	Email string
+	// Name is the sign-up form's optional display name, kept when the form is shown again.
+	Name  string
 	Error string
 }
 
@@ -230,20 +232,23 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request) {
 // one customer. A form without a key (not from this page) gets a new one.
 func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	cr := credentials{Email: strings.TrimSpace(r.PostFormValue("email")), Password: r.PostFormValue("password")}
+	name := strings.TrimSpace(r.PostFormValue("display_name")) // empty means none: accounts-api refuses an empty name
 	idem := r.PostFormValue("idem")
 	if idem == "" {
 		idem = uuid.NewString()
 	}
-	if err := s.api.signUp(r.Context(), cr, idem); err != nil {
+	if err := s.api.signUp(r.Context(), signUpRequest{credentials: cr, DisplayName: name}, idem); err != nil {
 		slog.Warn("dashboard: sign-up failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
 		case isStatus(err, http.StatusConflict) && reasonOf(err) == "email_taken":
 			msg = "That email is already registered. Log in instead."
+		case isStatus(err, http.StatusUnprocessableEntity) && reasonOf(err) == "invalid_display_name":
+			msg = "Use a name of 1 to 100 characters, or leave it empty."
 		case !isStatus(err, http.StatusBadRequest):
 			msg = serverTrouble
 		}
-		render(w, r, signupPage(formPage{Idem: uuid.NewString(), Email: cr.Email, Error: msg}))
+		render(w, r, signupPage(formPage{Idem: uuid.NewString(), Email: cr.Email, Name: name, Error: msg}))
 		return
 	}
 	// The customer exists now, so if the log-in that follows fails the log-in form is the place to retry.

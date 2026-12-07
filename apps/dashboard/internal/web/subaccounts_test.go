@@ -21,8 +21,8 @@ func TestSubaccounts_SetAsideChipsAndRowsMatchTheScreen(t *testing.T) {
 	// 42.50 + 25.00 + 480.00 + 150.00 + 105.00 available.
 	mustContain(t, body, `<h1 class="t-title">Sub-accounts</h1>`, `<span class="t-figure-lg">$802.50</span>`, "Across 5 sub-accounts.",
 		`aria-current="true"`, ">All 5</a>", ">Active 3</a>", ">Frozen 2</a>",
-		`<div class="cols"><span>Sub-account</span> <span class="right">Available</span></div>`,
-		"$7.50 on hold", "$60.00 on hold", `<div class="trow is-quiet">`, `<span class="status status-warn">Frozen</span>`, "Showing 5 of 5")
+		`<div class="cols has-card"><span>Sub-account</span> <span>Card</span> <span class="right">Available</span></div>`,
+		"$7.50 on hold", "$60.00 on hold", `<div class="trow has-card is-quiet">`, `<span class="status status-warn">Frozen</span>`, "Showing 5 of 5")
 	if strings.Count(body, " on hold</span>") != 2 {
 		t.Error("the on-hold note shows only where there is a hold")
 	}

@@ -29,7 +29,7 @@ func parseSubaccountsState(q url.Values) subaccountsState {
 	return subaccountsState{
 		Filter: oneOf(q, "filter", "all", "active", "frozen"),
 		Q:      string(search[:min(len(search), maxSearchRunes)]),
-		Sort:   oneOf(q, "sort", "newest", "balance"),
+		Sort:   oneOf(q, "sort", "newest", "balance", "recent", "active"),
 		Show:   show,
 	}
 }
@@ -94,9 +94,7 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 			match = append(match, a)
 		}
 	}
-	if st.Sort == "balance" {
-		sortByAvailable(match)
-	}
+	sortSubaccounts(match, st.Sort)
 	p.Matched = len(match)
 	p.Rows = match[:min(len(match), st.Show)]
 	return subaccountsBody(p), nil

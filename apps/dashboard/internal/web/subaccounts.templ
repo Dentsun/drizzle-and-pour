@@ -41,12 +41,15 @@ templ subaccountsBody(p subaccountsPage) {
 					<nav class="sort" aria-label="Sort sub-accounts">
 						<span>Sort:</span>
 						@textLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+						@textLink("sort-recent", p.State.withSort("recent"), "Recently used", p.State.Sort == "recent")
+						@textLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
 						@textLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 					</nav>
 				</div>
 			</div>
-			<div class="cols">
+			<div class="cols has-card">
 				<span>Sub-account</span>
+				<span>Card</span>
 				<span class="right">Available</span>
 			</div>
 			if len(p.Rows) == 0 {
@@ -57,10 +60,15 @@ templ subaccountsBody(p subaccountsPage) {
 				}
 			}
 			for _, a := range p.Rows {
-				<div class={ "trow", templ.KV("is-quiet", a.Status != "active") }>
+				<div class={ "trow has-card", templ.KV("is-quiet", a.Status != "active") }>
 					<div class="namecell">
 						<span class="name">{ a.Name }</span>
 						@statusWord(a.Status)
+					</div>
+					<div>
+						if a.Card != nil {
+							<span class="t-code">{ cardMask(a.Card) }</span>
+						}
 					</div>
 					<div class="row-side">
 						if a.Balance != nil {

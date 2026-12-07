@@ -23,6 +23,8 @@ const (
 	accountID    = "11111111-1111-1111-1111-111111111111"
 	cookieName   = "drizzle_session"
 	minus        = "−"
+	// badDisplayName is the name the fake accounts-api refuses with 422.
+	badDisplayName = "refused name"
 )
 
 // testNow is the pages' clock in every test: a Sunday evening, UTC.
@@ -48,6 +50,7 @@ type fakeAccounts struct {
 	movements   map[string]movement // sub-account allocations and returns by path and Idempotency-Key
 	refuseMoves bool                // answers every new movement 422 insufficient_funds
 	movesDown   bool                // answers every movement 503, as if the move never got a reply
+	signUps     []string            // raw bodies of POST /v1/customers
 }
 
 func newFake() *fakeAccounts {
@@ -90,10 +93,19 @@ func (f *fakeAccounts) handler() http.Handler {
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
 		key := r.Header.Get("Idempotency-Key")
-		var in struct{ Email, Password string }
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		raw, _ := io.ReadAll(r.Body)
+		var in struct {
+			Email, Password string
+			DisplayName     *string `json:"display_name"`
+		}
+		_ = json.Unmarshal(raw, &in)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.signUps = append(f.signUps, string(raw))
+		if in.DisplayName != nil && *in.DisplayName == badDisplayName {
+			reply(w, 422, `{"reason":"invalid_display_name","message":"display_name must be 1 to 100 characters"}`)
+			return
+		}
 		if key == "" {
 			reply(w, 400, `{"reason":"invalid_request","message":"Idempotency-Key is required"}`)
 			return

@@ -45,8 +45,9 @@ type (
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	me struct {
-		AccountIDs []string `json:"account_ids"`
-		Email      string   `json:"email"`
+		AccountIDs  []string `json:"account_ids"`
+		Email       string   `json:"email"`
+		DisplayName string   `json:"display_name"`
 	}
 	balance struct {
 		Posted    int64 `json:"posted_minor"`
@@ -59,21 +60,30 @@ type (
 		Mode     string `json:"mode"`
 		balance
 	}
+	// cardSummary is a sub-account's open card as accounts-api shows it: the last four digits and the status, never the number.
+	cardSummary struct {
+		Last4  string `json:"last4"`
+		Status string `json:"status"`
+	}
 	subaccount struct {
-		ID      string   `json:"id"`
-		Name    string   `json:"name"`
-		Status  string   `json:"status"`
-		Balance *balance `json:"balance"`
+		ID             string       `json:"id"`
+		Name           string       `json:"name"`
+		Status         string       `json:"status"`
+		Balance        *balance     `json:"balance"`
+		Card           *cardSummary `json:"card"`
+		LastUsedAt     *time.Time   `json:"last_used_at"`
+		Transactions7d int64        `json:"transactions_7d"`
 	}
 	subaccountPage struct {
 		Subaccounts []subaccount `json:"subaccounts"`
 		NextCursor  string       `json:"next_cursor"`
 	}
 	hold struct {
-		LifecycleID string    `json:"lifecycle_id"`
-		Held        int64     `json:"held_minor"`
-		ExpiresAt   time.Time `json:"expires_at"`
-		CreatedAt   time.Time `json:"created_at"`
+		LifecycleID  string    `json:"lifecycle_id"`
+		Held         int64     `json:"held_minor"`
+		ExpiresAt    time.Time `json:"expires_at"`
+		CreatedAt    time.Time `json:"created_at"`
+		MerchantName string    `json:"merchant_name"`
 	}
 	posting struct {
 		ID           string    `json:"id"`
@@ -81,6 +91,8 @@ type (
 		BusinessDate string    `json:"business_date"`
 		Amount       int64     `json:"amount_minor"`
 		CreatedAt    time.Time `json:"created_at"`
+		MerchantName string    `json:"merchant_name"`
+		SubaccountID string    `json:"subaccount_id"`
 	}
 	activity struct {
 		Holds        []hold    `json:"holds"`
@@ -92,6 +104,12 @@ type (
 type credentials struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+}
+
+// signUpRequest is the sign-up body. It is not credentials: accounts-api refuses unknown fields on log-in.
+type signUpRequest struct {
+	credentials
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 // client is one REST dependency: accounts-api, or bank-sim for Add funds. name says which in errors.
@@ -146,8 +164,8 @@ func (c *client) call(ctx context.Context, method, path, bearer, idemKey string,
 	return nil
 }
 
-func (c *client) signUp(ctx context.Context, cr credentials, idemKey string) error {
-	return c.call(ctx, http.MethodPost, "/v1/customers", "", idemKey, cr, nil)
+func (c *client) signUp(ctx context.Context, in signUpRequest, idemKey string) error {
+	return c.call(ctx, http.MethodPost, "/v1/customers", "", idemKey, in, nil)
 }
 
 func (c *client) logIn(ctx context.Context, cr credentials) (session, error) {
@@ -161,6 +179,14 @@ func (c *client) me(ctx context.Context, bearer string) (me, error) {
 	var m me
 	err := c.call(ctx, http.MethodGet, "/v1/me", bearer, "", nil, &m)
 	return m, err
+}
+
+// name is what the top bar calls the customer: the display name given at sign-up, else the email.
+func (m me) name() string {
+	if m.DisplayName != "" {
+		return m.DisplayName
+	}
+	return m.Email
 }
 
 // accountID is the customer's account. A customer has one USD account in v1.

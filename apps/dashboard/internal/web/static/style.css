@@ -123,6 +123,7 @@ a, button, input { transition: background-color 150ms ease-out, color 150ms ease
 .cols, .trow { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(120px, 1fr); gap: 24px; align-items: center; padding: 12px 24px; }
 .cols { padding: 8px 24px; background: var(--veil-band); border-top: 1px solid var(--line); font-size: 12px; line-height: 16px; font-weight: 500; color: var(--ink-muted); }
 .trow { border-top: 1px solid var(--line); }
+.cols.has-card, .trow.has-card { grid-template-columns: minmax(0, 1.6fr) minmax(88px, 0.6fr) minmax(120px, 1fr); }
 .trow.is-quiet { background: var(--bg); }
 .namecell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
 .right { text-align: right; }

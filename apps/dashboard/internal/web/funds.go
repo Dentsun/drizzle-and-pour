@@ -118,7 +118,7 @@ func (s *server) setMode(w http.ResponseWriter, r *http.Request) {
 		toLogin(w, r)
 	case err != nil:
 		slog.Warn("dashboard: set mode failed", "method", r.Method, "path", r.URL.Path, "err", err)
-		render(w, r, appShell("Account", accountPath, who.Email, notice(serverTrouble)))
+		render(w, r, appShell("Account", accountPath, who.name(), notice(serverTrouble)))
 	default:
 		http.Redirect(w, r, accountPath, http.StatusSeeOther)
 	}

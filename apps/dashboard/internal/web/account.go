@@ -25,7 +25,7 @@ type accountState struct{ Sort, Range, Order string }
 
 func parseAccountState(q url.Values) accountState {
 	return accountState{
-		Sort:  oneOf(q, "sort", "newest", "balance"),
+		Sort:  oneOf(q, "sort", "newest", "balance", "recent", "active"),
 		Range: oneOf(q, "range", "7d", "today", "30d"),
 		Order: oneOf(q, "order", "newest", "oldest"),
 	}
@@ -60,6 +60,7 @@ type accountPage struct {
 	Currency       string
 	Balance        balance
 	Shelf          []subaccount
+	Now            time.Time
 	Subaccounts    int
 	SetAside       int64
 	SubaccountsCut bool
@@ -103,7 +104,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	}
 
 	p := accountPage{
-		State: st, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut,
+		State: st, Now: now, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut,
 		Funds: fundsForm{Idem: uuid.NewString()}, ShowAddress: acct.Mode == "usdc_visible",
 	}
 	if p.ShowAddress {
@@ -112,9 +113,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 			slog.Warn("dashboard: deposit address failed", "err", err)
 		}
 	}
-	if st.Sort == "balance" {
-		sortByAvailable(subs)
-	}
+	sortSubaccounts(subs, st.Sort)
 	p.Shelf = subs[:min(len(subs), shelfCap)]
 	rows := activityRows(act, since, now)
 	if st.Order == "oldest" {

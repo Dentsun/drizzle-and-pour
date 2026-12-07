@@ -26,6 +26,8 @@ templ shelfPanel(p accountPage) {
 		@band("wallet", "Sub-accounts", p.shelfMeta()) {
 			<nav class="seg" aria-label="Sort sub-accounts">
 				@segLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+				@segLink("sort-recent", p.State.withSort("recent"), "Recent", p.State.Sort == "recent")
+				@segLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
 				@segLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
@@ -48,6 +50,10 @@ templ shelfPanel(p accountPage) {
 								<span class="muted">Balance unavailable</span>
 							}
 						</div>
+						if a.Card != nil {
+							<span class="t-code">{ cardMask(a.Card) }</span>
+						}
+						<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
 					</a>
 				}
 				<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
