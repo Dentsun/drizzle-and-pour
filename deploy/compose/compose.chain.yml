@@ -31,4 +31,4 @@ services:
       interval: 2s
       timeout: 3s
       retries: 60
-    mem_limit: 512m
+    mem_limit: 128m
