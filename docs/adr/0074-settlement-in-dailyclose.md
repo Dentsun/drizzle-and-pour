@@ -6,8 +6,7 @@ status: accepted
 
 ## Context
 
-Decided by Denton, 2026-12-06. ADR 0060 built `DailyClose` with steps 1 to 5 and said to revisit it when M5 adds settlement and reconciliation, because signals or child workflows might be needed. ADR 0066 left a computed batch with the day's net as the hand-off. Several earlier ADRs deferred an operator's way out to `ResumeDay` in M5:
-- ADR 0064: a close for a date `network-sim` never cuts retries until an operator terminates it.
+Decided by Denton, 2026-12-06. ADR 0060 built `DailyClose` with steps 1 to 5 and said to revisit it when M5 adds settlement and reconciliation, because signals or child workflows might be needed. ADR 0066 left a computed batch with the day's net as the hand-off. Two earlier ADRs deferred an operator's way out to `ResumeDay` in M5:
 - ADR 0065: reopening an `unknown_card` record.
 - ADR 0066: a blocked day stays blocked until `ResumeDay`.
 
@@ -45,7 +44,7 @@ The money for the settlement transfer comes from treasury's USDC. The on-ramp th
 
 ## Consequences
 
-- This completes what ADRs 0064, 0065 and 0066 deferred to `ResumeDay`. A deterministic ledger refusal during posting (ADR 0065) still retries until an operator steps in; it is not a blocked state and is not changed here.
+- This completes what ADRs 0065 and 0066 deferred to `ResumeDay`. Two retry loops are not blocked states and are not changed here: a close for a date `network-sim` never cuts (ADR 0064) and a deterministic ledger refusal during posting (ADR 0065) still retry until an operator steps in.
 - A blocked run stays open in Temporal until someone resumes it.
 - Until M6, a day with too little USDC in treasury waits for an operator.
 - A negative net is recorded but not collected; detecting the inbound payment is backlog.
