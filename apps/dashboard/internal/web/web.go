@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,9 +26,11 @@ import (
 )
 
 const (
-	cookieName  = "drizzle_session"
-	loginPath   = "/login"
-	accountPath = "/account"
+	cookieName       = "drizzle_session"
+	loginPath        = "/login"
+	accountPath      = "/account"
+	subaccountsPath  = "/sub-accounts"
+	transactionsPath = "/transactions"
 	// callBudget bounds one page's calls to accounts-api; a poll that outlives the next poll is of no use.
 	callBudget    = 5 * time.Second
 	serverTrouble = "Something went wrong on our side. Try again in a moment."
@@ -68,8 +71,8 @@ func New(d Deps) (http.Handler, error) {
 	page("POST "+loginPath, s.login)
 	page("POST /logout", s.logout)
 	page("GET "+accountPath, s.live("Account", accountPath, s.accountView))
-	page("GET /sub-accounts", s.live("Sub-accounts", "/sub-accounts", s.subaccountsView))
-	page("GET /transactions", s.live("Transactions", "/transactions", s.transactionsView))
+	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, s.subaccountsView))
+	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, s.transactionsView))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	assets, _ := fs.Sub(static, "static")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(assets)))
@@ -81,7 +84,7 @@ func secure(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
@@ -113,10 +116,14 @@ func toLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// live serves one data page. The reply to a poll is the fragment alone; a browser navigation gets the whole page. An
-// expired session (accounts-api answers 401) goes to log-in; any other failure is a notice inside the fragment, so the
-// polling carries on and the page recovers when the API does.
-func (s *server) live(title, path string, view func(ctx context.Context, bearer string) (templ.Component, error)) http.HandlerFunc {
+// pageView builds one data page for the signed-in customer from the page's query. self is the page's own URL with the
+// query normalised, which the poll asks for again; a view returns it even with an error.
+type pageView func(ctx context.Context, bearer string, who me, q url.Values) (inner templ.Component, self string, err error)
+
+// live serves one data page. The reply to a poll or a control (htmx) is the fragment alone; a browser navigation, or
+// htmx restoring a page from history, gets the whole page. An expired session (accounts-api answers 401) goes to log-in;
+// any other failure is a notice inside the fragment, so the polling carries on and the page recovers when the API does.
+func (s *server) live(title, path string, view pageView) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || c.Value == "" {
@@ -125,7 +132,12 @@ func (s *server) live(title, path string, view func(ctx context.Context, bearer 
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), callBudget)
 		defer cancel()
-		inner, err := view(ctx, c.Value)
+		var inner templ.Component
+		self := path
+		who, err := s.api.me(ctx, c.Value)
+		if err == nil {
+			inner, self, err = view(ctx, c.Value, who, r.URL.Query())
+		}
 		switch {
 		case isStatus(err, http.StatusUnauthorized):
 			setSession(w, r, "", -1)
@@ -135,13 +147,14 @@ func (s *server) live(title, path string, view func(ctx context.Context, bearer 
 			slog.Warn("dashboard: page failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			inner = notice(failureNotice(err))
 		}
-		box := liveBox(path, inner)
+		box := liveBox(self, inner)
 		w.Header().Set("Vary", "HX-Request")
-		if r.Header.Get("HX-Request") == "true" {
+		w.Header().Add("Vary", "HX-History-Restore-Request")
+		if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true" {
 			render(w, r, box)
 			return
 		}
-		render(w, r, pageShell(title, box))
+		render(w, r, appShell(title, path, who.Email, box))
 	}
 }
 
@@ -157,18 +170,18 @@ func failureNotice(err error) string {
 	return "The page could not be loaded. It tries again in 2 seconds."
 }
 
-func (s *server) accountView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
+func (s *server) accountView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
+	id, err := who.accountID()
 	if err != nil {
-		return nil, err
+		return nil, accountPath, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, accountPath, err
 	}
 	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, accountPath, err
 	}
 	var held int64
 	for _, a := range subaccounts {
@@ -176,42 +189,42 @@ func (s *server) accountView(ctx context.Context, bearer string) (templ.Componen
 			held += a.Balance.Held
 		}
 	}
-	return accountBody(acct, held, more), nil
+	return accountBody(acct, held, more), accountPath, nil
 }
 
-func (s *server) subaccountsView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
+func (s *server) subaccountsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
+	id, err := who.accountID()
 	if err != nil {
-		return nil, err
+		return nil, subaccountsPath, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, subaccountsPath, err
 	}
 	subaccounts, more, err := s.api.subaccounts(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, subaccountsPath, err
 	}
-	return subaccountsBody(acct.Currency, subaccounts, more), nil
+	return subaccountsBody(acct.Currency, subaccounts, more), subaccountsPath, nil
 }
 
-func (s *server) transactionsView(ctx context.Context, bearer string) (templ.Component, error) {
-	id, err := s.api.accountID(ctx, bearer)
+func (s *server) transactionsView(ctx context.Context, bearer string, who me, _ url.Values) (templ.Component, string, error) {
+	id, err := who.accountID()
 	if err != nil {
-		return nil, err
+		return nil, transactionsPath, err
 	}
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, transactionsPath, err
 	}
 	act, err := s.api.activity(ctx, bearer, id)
 	if err != nil {
-		return nil, err
+		return nil, transactionsPath, err
 	}
 	// The API lists newest first; sorting here keeps the page right whatever order it sends.
 	sort.SliceStable(act.Holds, func(i, j int) bool { return act.Holds[i].CreatedAt.After(act.Holds[j].CreatedAt) })
 	sort.SliceStable(act.Transactions, func(i, j int) bool { return act.Transactions[i].CreatedAt.After(act.Transactions[j].CreatedAt) })
-	return transactionsBody(acct.Currency, act), nil
+	return transactionsBody(acct.Currency, act), transactionsPath, nil
 }
 
 type formPage struct {
@@ -279,13 +292,21 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// FormatMoney renders integer minor units as a decimal amount with its currency, in integer arithmetic.
+// FormatMoney renders integer minor units in integer arithmetic: "$1,284.50" in USD, "1,284.50 EUR" in any other
+// currency, and a negative amount with a true minus sign (U+2212).
 // shortcut: assumes two decimal places, which holds for every currency in v1 (USD); read the exponent from the
 // account when a currency with another one is added.
 func FormatMoney(minor int64, currency string) string {
 	sign, u := "", uint64(minor) //nolint:gosec // G115: the sign is handled on the next line
 	if minor < 0 {
-		sign, u = "-", -u // unsigned negation also covers the smallest int64
+		sign, u = "−", -u // unsigned negation also covers the smallest int64
 	}
-	return fmt.Sprintf("%s%d.%02d %s", sign, u/100, u%100, currency)
+	whole := strconv.FormatUint(u/100, 10)
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
+	}
+	if currency == "USD" {
+		return fmt.Sprintf("%s$%s.%02d", sign, whole, u%100)
+	}
+	return fmt.Sprintf("%s%s.%02d %s", sign, whole, u%100, currency)
 }

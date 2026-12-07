@@ -45,6 +45,7 @@ type (
 	}
 	me struct {
 		AccountIDs []string `json:"account_ids"`
+		Email      string   `json:"email"`
 	}
 	balance struct {
 		Posted    int64 `json:"posted_minor"`
@@ -151,12 +152,15 @@ func (c *client) logIn(ctx context.Context, cr credentials) (session, error) {
 	return s, err
 }
 
-// accountID is the customer's account. A customer has one USD account in v1.
-func (c *client) accountID(ctx context.Context, bearer string) (string, error) {
+// me is who the session speaks for: the customer's accounts and email.
+func (c *client) me(ctx context.Context, bearer string) (me, error) {
 	var m me
-	if err := c.call(ctx, http.MethodGet, "/v1/me", bearer, "", nil, &m); err != nil {
-		return "", err
-	}
+	err := c.call(ctx, http.MethodGet, "/v1/me", bearer, "", nil, &m)
+	return m, err
+}
+
+// accountID is the customer's account. A customer has one USD account in v1.
+func (m me) accountID() (string, error) {
 	if len(m.AccountIDs) == 0 {
 		return "", errors.New("accounts-api: the customer has no account")
 	}
