@@ -21,8 +21,22 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.CardAuthAddr != "127.0.0.1:8583" || cfg.AcquirerID != "100001" || cfg.ReplyTimeout != 2*time.Second {
 		t.Fatalf("defaults: %+v", cfg)
 	}
-	if cfg.Interchange != "off" || cfg.ChainID != 84532 || cfg.SettlementAddress != "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" {
+	if cfg.Interchange != "off" || cfg.ChainID != 31337 || cfg.SettlementAddress != "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" {
 		t.Fatalf("clearing defaults: interchange %q, chain %d, address %q", cfg.Interchange, cfg.ChainID, cfg.SettlementAddress)
+	}
+}
+
+func TestConfig_DefaultsToLocalAnvil(t *testing.T) {
+	for _, v := range []string{"DRIZZLE_NETWORK_SIM_CHAIN_ID", "DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS", "DRIZZLE_NETWORK_SIM_RPC_URL", "DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS"} {
+		t.Setenv(v, "")
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChainID != 31337 || cfg.RPCURL != "http://127.0.0.1:8545" || cfg.TokenAddress != "0x5FbDB2315678afecb367f032d93F642f64180aa3" ||
+		cfg.SettlementAddress != "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" {
+		t.Fatalf("chain defaults: chain %d, rpc %q, token %q, settlement %q", cfg.ChainID, cfg.RPCURL, cfg.TokenAddress, cfg.SettlementAddress)
 	}
 }
 
@@ -33,6 +47,8 @@ func TestLoad_BadValuesRefused(t *testing.T) {
 		"DRIZZLE_NETWORK_SIM_INTERCHANGE":        {"on", "FLAT", "1"},
 		"DRIZZLE_NETWORK_SIM_CHAIN_ID":           {"0", "-1", "base", "1.5"},
 		"DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS": {"0x123", "15d34AAf54267DB7D7c367839AAf71A00a2C6A65", "0xZZd34AAf54267DB7D7c367839AAf71A00a2C6A65"},
+		"DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS":      {"0x123", "5FbDB2315678afecb367f032d93F642f64180aa3"},
+		"DRIZZLE_NETWORK_SIM_RPC_URL":            {"127.0.0.1:8545", "ftp://127.0.0.1:8545", "http://", "ws://127.0.0.1:8545", "wss://rpc.example"},
 	} {
 		for _, v := range bad {
 			t.Setenv(name, v)
