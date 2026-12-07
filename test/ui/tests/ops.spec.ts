@@ -1,0 +1,63 @@
+import { expect, test, type Page } from '@playwright/test';
+import { watchForErrors } from './signup';
+
+// The stack may run the ops view behind basic auth (DRIZZLE_DASHBOARD_OPS_AUTH, user:password); the specs log in with it.
+const auth = process.env.DRIZZLE_DASHBOARD_OPS_AUTH ?? '';
+if (auth !== '') {
+  const at = auth.indexOf(':');
+  test.use({ httpCredentials: { username: auth.slice(0, at), password: auth.slice(at + 1) } });
+}
+
+const pages = [
+  { path: '/ops/days', heading: 'Days' },
+  { path: '/ops/money', heading: 'Money' },
+  { path: '/ops/exceptions', heading: 'Exceptions' },
+  { path: '/ops/timeline', heading: 'Timeline' },
+];
+
+for (const { path, heading } of pages) {
+  test(`ops page ${path} renders without console errors`, async ({ page }) => {
+    const problems = watchForErrors(page);
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Ops' })).toBeVisible();
+    // A service that is down shows a notice instead of the page's panels.
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(problems).toEqual([]);
+  });
+}
+
+// firstResumableDay is the date of a blocked day that offers Resume, or undefined when the stack has none.
+async function firstResumableDay(page: Page): Promise<string | undefined> {
+  await page.goto('/ops/days');
+  const id = await page.locator('button[id^="resume-"]').first().getAttribute('id', { timeout: 1000 }).catch(() => null);
+  return id?.slice('resume-'.length);
+}
+
+test('a blocked day shows its ways out', async ({ page }) => {
+  const date = await firstResumableDay(page);
+  test.skip(date === undefined, 'no blocked day in this stack');
+  const row = page.locator(`#day-${date}`);
+  await expect(row.getByRole('button', { name: 'Resume' })).toBeVisible();
+  const reason = (await row.locator('.status-warn').textContent()) ?? '';
+  if (/transfer_failed|transfer_cancelled/.test(reason)) {
+    await expect(row.getByRole('button', { name: 'Retry settlement' })).toBeVisible();
+  }
+  if (/transfer_unverified/.test(reason)) {
+    await expect(row.getByRole('button', { name: 'Resolve unverified' })).toBeVisible();
+  }
+});
+
+test('the confirm step comes before the call, and Cancel goes back', async ({ page }) => {
+  const date = await firstResumableDay(page);
+  test.skip(date === undefined, 'no blocked day in this stack');
+  page.on('dialog', () => {
+    throw new Error('the ops view must not open a browser dialog');
+  });
+  await page.locator(`#resume-${date}`).click();
+  await expect(page.getByRole('heading', { name: `Resume for ${date}?` })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm: Resume' })).toBeVisible();
+  await expect(page.locator('#outcome')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/\/ops\/days$/);
+});
