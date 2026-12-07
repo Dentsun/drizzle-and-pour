@@ -127,7 +127,8 @@ func TestPostSettlement_Duplicate_OnePosting(t *testing.T) {
 	idempotencytest.Duplicate(t, e.statusCall(func() error { return e.call("PostSettlement", postInput(), nil) }))
 	e.requireOneSettlement(t)
 
-	p := e.ledger.Posts()[0]
+	posts := e.ledger.Posts()
+	p := posts[slices.IndexFunc(posts, func(p *ledgerv1.PostTransactionRequest) bool { return p.GetIdempotencyKey() == "stl:"+day })]
 	entries := p.GetEntries()
 	if p.GetType() != "settlement" || p.GetBusinessDate() != day || len(entries) != 2 ||
 		entries[0].GetAccountCode() != "network_payable" || entries[0].GetDirection() != ledgerv1.Direction_DIRECTION_DEBIT || entries[0].GetAmountMinor() != dayNet ||
