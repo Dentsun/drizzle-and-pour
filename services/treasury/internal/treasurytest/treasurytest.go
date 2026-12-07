@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -157,6 +158,52 @@ func (e *Env) SendToken(t *testing.T, from, to common.Address, base int64) commo
 	hash := e.Anvil.Send(ethereum.CallMsg{From: from, To: &e.Anvil.Token, Data: data})
 	e.Anvil.Mine(1)
 	return hash
+}
+
+// DepositAddress gives accountID a deposit key in the fake signer and stores its deposit_addresses row, as
+// GetDepositAddress does, and returns the address.
+func (e *Env) DepositAddress(t *testing.T, accountID string) common.Address {
+	t.Helper()
+	k, err := e.Signer.CreateKey(context.Background(), &signerv1.CreateKeyRequest{Label: "dep:" + accountID, Purpose: signerv1.KeyPurpose_KEY_PURPOSE_DEPOSIT})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := common.HexToAddress(k.GetKey().GetAddress())
+	if err := db.New(e.Pool).InsertDepositAddress(context.Background(), db.InsertDepositAddressParams{
+		AccountID: accountID, LedgerAccountCode: "customer:" + accountID, Address: addr.Hex(), KeyLabel: "dep:" + accountID, Now: e.Clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// Deposits reads every stored deposits row, oldest block first.
+func (e *Env) Deposits(t *testing.T) []db.Deposit {
+	t.Helper()
+	rows, err := e.DB.Owner.Query(context.Background(), `select * from deposits order by block_number, tx_hash, log_index`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[db.Deposit])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// DepositOf is the one stored row of a transaction; it fails the test unless there is exactly one.
+func (e *Env) DepositOf(t *testing.T, txHash common.Hash) db.Deposit {
+	t.Helper()
+	var found []db.Deposit
+	for _, d := range e.Deposits(t) {
+		if d.TxHash == txHash.Hex() {
+			found = append(found, d)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d deposits rows for %s, want 1", len(found), txHash.Hex())
+	}
+	return found[0]
 }
 
 // Transfer reads the stored transfer.
