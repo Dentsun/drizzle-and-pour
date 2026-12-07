@@ -118,6 +118,11 @@ func postingLabel(typ string) (title, kind string) {
 		return "Refund", "Refund"
 	case "adjustment":
 		return "Adjustment", "Adjustment"
+	case "deposit_ach":
+		return "Bank deposit", "Deposit"
+	// accounts-api names a chain deposit "deposit" in usd mode; the stored name must not show USDC either.
+	case "deposit", "deposit_usdc":
+		return "Deposit", "Deposit"
 	case "ach_return":
 		return "Bank return", "Return"
 	case "subaccount_allocate":

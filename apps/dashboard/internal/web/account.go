@@ -3,11 +3,13 @@ package web
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"time"
 
 	"github.com/a-h/templ"
+	"github.com/google/uuid"
 )
 
 const (
@@ -64,6 +66,11 @@ type accountPage struct {
 	Rows           []activityRow
 	InRange        int
 	RangeCut       bool
+	Funds          fundsForm
+	// ShowAddress is true in usdc_visible mode only; any other mode, or none, shows no address (fail closed).
+	ShowAddress bool
+	// Address is empty when it could not be loaded.
+	Address string
 }
 
 func (p accountPage) shelfMeta() string {
@@ -95,7 +102,16 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 		return nil, err
 	}
 
-	p := accountPage{State: st, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut}
+	p := accountPage{
+		State: st, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut,
+		Funds: fundsForm{Idem: uuid.NewString()}, ShowAddress: acct.Mode == "usdc_visible",
+	}
+	if p.ShowAddress {
+		// A missing address must not take the balance down with it: the panel says it could not be loaded.
+		if p.Address, err = s.api.depositAddress(ctx, bearer, id); err != nil {
+			slog.Warn("dashboard: deposit address failed", "err", err)
+		}
+	}
 	if st.Sort == "balance" {
 		sortByAvailable(subs)
 	}

@@ -1,5 +1,5 @@
 // Command dashboard serves the bare-bones web pages for a Drizzle customer: sign up, log in, the account, its sub-accounts and
-// its holds and postings. It reads only accounts-api.
+// its holds and postings. It reads accounts-api and sends Add funds to bank-sim.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 const (
 	defaultAddr         = "127.0.0.1:8092"
 	defaultAccountsURL  = "http://127.0.0.1:8090"
+	defaultBankSimURL   = "http://127.0.0.1:9161"
 	shutdownGrace       = 10 * time.Second
 	readHeaderTimeout   = 5 * time.Second
 	handlerWriteTimeout = 30 * time.Second
@@ -40,7 +41,7 @@ func env(name, fallback string) string {
 }
 
 func run(ctx context.Context) error {
-	h, err := web.New(web.Deps{AccountsURL: env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL)})
+	h, err := web.New(web.Deps{AccountsURL: env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL), BankSimURL: env("DRIZZLE_DASHBOARD_BANK_SIM_URL", defaultBankSimURL)})
 	if err != nil {
 		return err
 	}
