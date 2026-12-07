@@ -335,7 +335,8 @@ services:
       test: ["CMD", "/probe", "127.0.0.1:9151"]
 
   # Reads accounts-api over REST (ADR 0058) and sends Add funds to bank-sim; no database, no keys. bank-sim is not a
-  # depends_on: only that button needs it.
+  # depends_on: only that button needs it. The ops view under /ops reads ledger, pour and recon over gRPC (ADR 0095);
+  # they are not depends_on either, since a page shows a notice while one is down.
   dashboard:
     <<: *service
     build:
@@ -348,6 +349,11 @@ services:
       DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
       DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
       DRIZZLE_DASHBOARD_BANK_SIM_URL: http://bank-sim:9161
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POUR_TARGET: pour:9121
+      DRIZZLE_RECON_TARGET: recon:9151
+      DRIZZLE_DASHBOARD_OPS_AUTH: ${DRIZZLE_DASHBOARD_OPS_AUTH:-}
+      DRIZZLE_DASHBOARD_EXPLORER_URL: ${DRIZZLE_DASHBOARD_EXPLORER_URL:-}
     ports:
       - "127.0.0.1:${DRIZZLE_DASHBOARD_PORT:-8092}:8092"
     healthcheck:
