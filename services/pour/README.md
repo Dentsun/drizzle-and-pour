@@ -32,6 +32,8 @@ After the net the batch is `computed` and M5 continues from there.
 
 **Batch states:** `running`, `blocked`, `computed` (the day's net is known; `net_minor` is set). `GetBatch` is how a caller sees the outcome, because `CloseDay` does not wait for the run.
 
+**Settlement contract (built in M5):** the `Batch` message also carries `advice_net_minor`, `block_reason`, `transfer_intent_key` and `tx_hash`, and its status can be `settling`, `settled` or `receivable` after `computed`. A blocked batch's `block_reason` is `bad_file`, `unknown_card`, `advice_mismatch`, `liquidity_shortfall` or `transfer_failed`. Settlement events (`settlement.confirmed`, `settlement.blocked`, `settlement.exception`) go on `drizzle.settlement.v1`, keyed by the business date.
+
 ## Closing a day by hand
 
 `drizzlectl close-day [--days N]` is the operator's way in ([ADR 0067](../../docs/adr/0067-clearing-scenarios-end-to-end.md)): it asks network-sim to cut the open business date (`POST /v1/days/close`), calls `CloseDay` for the date that came back, and polls `GetBatch` until the batch is `computed` or `blocked`. `drizzlectl capture` queues a clearing record first, so a coffee tapped at $4.50 and captured at $5.40 is posted, tip included, by the next close. `DRIZZLE_POUR_TARGET` (default `127.0.0.1:9121`) points the command at `pour`.
@@ -41,6 +43,7 @@ After the net the batch is `computed` and M5 continues from there.
 - **Serves:** gRPC `drizzle.pour.v1.PourService` on `DRIZZLE_POUR_ADDR` (default `127.0.0.1:9121`). Ops gRPC, never public.
   - `CloseDay(business_date)` starts workflow `daily-close-<date>` with reuse policy `AllowDuplicateFailedOnly` and returns the batch at once. The date is the idempotency key: a running or completed run comes back as it is, and only a run after a failed one resets the batch to `running`. InvalidArgument for a malformed date, Unavailable when Temporal does not answer.
   - `GetBatch(business_date)`: NotFound when the date was never closed.
+  - `ResumeDay(business_date)` (contract only, built in M5): signals a blocked run to re-check and go on, and returns the batch without waiting. FailedPrecondition when the batch is not blocked.
   - `ListClearingRecords(business_date)`: the accepted file's records in `seq` order, without the card.
 - **Calls:** network-sim over REST, with its own structs; policy `ResolveCard`; ledger `CaptureHold`, `PostTransaction`, `GetBalance` and `ExpireHolds`, all through the `gen/` gRPC clients.
 - **Events:** publishes `clearing.record.posted`, `clearing.file.processed` (the totals and the net, once per computed day) and `clearing.exception` (`bad_file`, `unknown_card`, `force_post`, `late_clearing`, `over_capture`) on `drizzle.clearing.v1`, keyed by the business date, through the outbox and the `outbox-pour` Debezium connector. No event carries a card number or its hash.
