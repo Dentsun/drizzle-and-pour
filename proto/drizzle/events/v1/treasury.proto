@@ -6,8 +6,8 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;e
 
 // Payloads treasury publishes. Each travels as the payload of an Envelope (envelope.proto). Deposit events go on topic
 // drizzle.deposit.v1, keyed by the deposit ("<tx_hash>:<log_index>"); transfer events on drizzle.transfer.v1, keyed by
-// intent_key. Chain amounts are int64 base units (USDC has 6 decimals); credited_minor is USD cents. Addresses and
-// hashes are 0x-prefixed hex.
+// intent_key (ramp.completed too). Chain amounts are int64 base units (USDC has 6 decimals); credited_minor and
+// amount_minor are USD cents. Addresses and hashes are 0x-prefixed hex.
 
 // DepositDetected (deposit.detected): the scanner saw a USDC transfer to a customer's deposit address. Nothing is
 // credited yet.
@@ -70,4 +70,14 @@ message TransferFailed {
   string cancel_intent_key = 3;
   string kind = 4;
   string business_date = 5;
+}
+
+// RampCompleted (ramp.completed): a Ramp order's USDC reached treasury with 10 confirmations and the Ramp workflow
+// posted ramp_in once. Topic drizzle.transfer.v1, keyed by intent_key. intent_key is the order's key
+// ("ramp:liq:<date>"); amount_minor is the amount ramped in USD cents; tx_hash is the provider's transfer. The scanner
+// posts nothing for that transfer, so this event is the one record of the ramp_in posting.
+message RampCompleted {
+  string intent_key = 1;
+  int64 amount_minor = 2;
+  string tx_hash = 3;
 }

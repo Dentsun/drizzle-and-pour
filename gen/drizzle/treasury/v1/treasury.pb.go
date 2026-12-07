@@ -187,8 +187,14 @@ type EnsureLiquidityResponse struct {
 	BalanceMinor int64 `protobuf:"varint,2,opt,name=balance_minor,json=balanceMinor,proto3" json:"balance_minor,omitempty"`
 	// net_minor plus the buffer minus balance_minor when not ready; 0 when ready.
 	ShortfallMinor int64 `protobuf:"varint,3,opt,name=shortfall_minor,json=shortfallMinor,proto3" json:"shortfall_minor,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The Ramp order for this check: none (no order: treasury holds enough, or the ramp is off), pending (an order is
+	// open: the bank debit, the provider's transfer or its confirmations are not done), completed (the order's USDC
+	// arrived and ramp_in is posted) or failed (three provider failures; ResumeDay re-arms the same order).
+	RampStatus string `protobuf:"bytes,4,opt,name=ramp_status,json=rampStatus,proto3" json:"ramp_status,omitempty"`
+	// The order's key ("ramp:<intent_key>", for example "ramp:liq:2026-12-04"); empty when ramp_status is none.
+	RampOrderKey  string `protobuf:"bytes,5,opt,name=ramp_order_key,json=rampOrderKey,proto3" json:"ramp_order_key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EnsureLiquidityResponse) Reset() {
@@ -240,6 +246,20 @@ func (x *EnsureLiquidityResponse) GetShortfallMinor() int64 {
 		return x.ShortfallMinor
 	}
 	return 0
+}
+
+func (x *EnsureLiquidityResponse) GetRampStatus() string {
+	if x != nil {
+		return x.RampStatus
+	}
+	return ""
+}
+
+func (x *EnsureLiquidityResponse) GetRampOrderKey() string {
+	if x != nil {
+		return x.RampOrderKey
+	}
+	return ""
 }
 
 type SendSettlementRequest struct {
@@ -771,11 +791,14 @@ const file_drizzle_treasury_v1_treasury_proto_rawDesc = "" +
 	"\x16EnsureLiquidityRequest\x12\x1d\n" +
 	"\n" +
 	"intent_key\x18\x01 \x01(\tR\tintentKey\x12\x1b\n" +
-	"\tnet_minor\x18\x02 \x01(\x03R\bnetMinor\"}\n" +
+	"\tnet_minor\x18\x02 \x01(\x03R\bnetMinor\"\xc4\x01\n" +
 	"\x17EnsureLiquidityResponse\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\x12#\n" +
 	"\rbalance_minor\x18\x02 \x01(\x03R\fbalanceMinor\x12'\n" +
-	"\x0fshortfall_minor\x18\x03 \x01(\x03R\x0eshortfallMinor\"x\n" +
+	"\x0fshortfall_minor\x18\x03 \x01(\x03R\x0eshortfallMinor\x12\x1f\n" +
+	"\vramp_status\x18\x04 \x01(\tR\n" +
+	"rampStatus\x12$\n" +
+	"\x0eramp_order_key\x18\x05 \x01(\tR\frampOrderKey\"x\n" +
 	"\x15SendSettlementRequest\x12\x1d\n" +
 	"\n" +
 	"intent_key\x18\x01 \x01(\tR\tintentKey\x12\x1d\n" +

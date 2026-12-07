@@ -487,6 +487,70 @@ func (x *TransferFailed) GetBusinessDate() string {
 	return ""
 }
 
+// RampCompleted (ramp.completed): a Ramp order's USDC reached treasury with 10 confirmations and the Ramp workflow
+// posted ramp_in once. Topic drizzle.transfer.v1, keyed by intent_key. intent_key is the order's key
+// ("ramp:liq:<date>"); amount_minor is the amount ramped in USD cents; tx_hash is the provider's transfer. The scanner
+// posts nothing for that transfer, so this event is the one record of the ramp_in posting.
+type RampCompleted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	IntentKey     string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
+	AmountMinor   int64                  `protobuf:"varint,2,opt,name=amount_minor,json=amountMinor,proto3" json:"amount_minor,omitempty"`
+	TxHash        string                 `protobuf:"bytes,3,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RampCompleted) Reset() {
+	*x = RampCompleted{}
+	mi := &file_drizzle_events_v1_treasury_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RampCompleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RampCompleted) ProtoMessage() {}
+
+func (x *RampCompleted) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_events_v1_treasury_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RampCompleted.ProtoReflect.Descriptor instead.
+func (*RampCompleted) Descriptor() ([]byte, []int) {
+	return file_drizzle_events_v1_treasury_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RampCompleted) GetIntentKey() string {
+	if x != nil {
+		return x.IntentKey
+	}
+	return ""
+}
+
+func (x *RampCompleted) GetAmountMinor() int64 {
+	if x != nil {
+		return x.AmountMinor
+	}
+	return 0
+}
+
+func (x *RampCompleted) GetTxHash() string {
+	if x != nil {
+		return x.TxHash
+	}
+	return ""
+}
+
 var File_drizzle_events_v1_treasury_proto protoreflect.FileDescriptor
 
 const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
@@ -540,7 +604,12 @@ const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12*\n" +
 	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey\x12\x12\n" +
 	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
-	"\rbusiness_date\x18\x05 \x01(\tR\fbusinessDateBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
+	"\rbusiness_date\x18\x05 \x01(\tR\fbusinessDate\"j\n" +
+	"\rRampCompleted\x12\x1d\n" +
+	"\n" +
+	"intent_key\x18\x01 \x01(\tR\tintentKey\x12!\n" +
+	"\famount_minor\x18\x02 \x01(\x03R\vamountMinor\x12\x17\n" +
+	"\atx_hash\x18\x03 \x01(\tR\x06txHashBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
 
 var (
 	file_drizzle_events_v1_treasury_proto_rawDescOnce sync.Once
@@ -554,13 +623,14 @@ func file_drizzle_events_v1_treasury_proto_rawDescGZIP() []byte {
 	return file_drizzle_events_v1_treasury_proto_rawDescData
 }
 
-var file_drizzle_events_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_drizzle_events_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_drizzle_events_v1_treasury_proto_goTypes = []any{
 	(*DepositDetected)(nil),   // 0: drizzle.events.v1.DepositDetected
 	(*DepositConfirmed)(nil),  // 1: drizzle.events.v1.DepositConfirmed
 	(*SweepConfirmed)(nil),    // 2: drizzle.events.v1.SweepConfirmed
 	(*TransferConfirmed)(nil), // 3: drizzle.events.v1.TransferConfirmed
 	(*TransferFailed)(nil),    // 4: drizzle.events.v1.TransferFailed
+	(*RampCompleted)(nil),     // 5: drizzle.events.v1.RampCompleted
 }
 var file_drizzle_events_v1_treasury_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -581,7 +651,7 @@ func file_drizzle_events_v1_treasury_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_events_v1_treasury_proto_rawDesc), len(file_drizzle_events_v1_treasury_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

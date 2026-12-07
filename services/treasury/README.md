@@ -6,7 +6,7 @@ Core service, Pour path. Milestones M4 and M6.
 
 The only service that touches the chain. Watches deposits, sweeps them, checks liquidity, runs the ramp, sends settlement.
 
-Built so far: settlement transfers (`SendSettlement`, `GetTransfer`, the `Transfer` workflow), the liquidity check (`EnsureLiquidity`), deposits (`GetDepositAddress`, the block scanner, the `Sweep` workflow) and the balances recon reads (`GetOnChainBalances`). All five RPCs are served. The ramp and `bank-sim` come in M6.
+Built so far: settlement transfers (`SendSettlement`, `GetTransfer`, the `Transfer` workflow), the liquidity check (`EnsureLiquidity`), deposits (`GetDepositAddress`, the block scanner, the `Sweep` workflow) and the balances recon reads (`GetOnChainBalances`). All five RPCs are served. The ramp and `bank-sim` come in M6. Their shapes are already frozen and nothing serves them yet: `EnsureLiquidityResponse` has `ramp_status` and `ramp_order_key` (both empty today), and `RampCompleted` (`ramp.completed`) is defined but not published.
 
 One address per customer tells us whose money it is; the sweep is signed by the deposit key but paid for by treasury, so a deposit key never needs gas.
 

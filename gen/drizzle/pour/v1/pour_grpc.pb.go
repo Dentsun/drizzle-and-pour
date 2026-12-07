@@ -23,6 +23,7 @@ const (
 	PourService_GetBatch_FullMethodName            = "/drizzle.pour.v1.PourService/GetBatch"
 	PourService_ResumeDay_FullMethodName           = "/drizzle.pour.v1.PourService/ResumeDay"
 	PourService_ListClearingRecords_FullMethodName = "/drizzle.pour.v1.PourService/ListClearingRecords"
+	PourService_ListBatches_FullMethodName         = "/drizzle.pour.v1.PourService/ListBatches"
 )
 
 // PourServiceClient is the client API for PourService service.
@@ -33,7 +34,8 @@ const (
 // records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
-// ListClearingRecords: InvalidArgument for a malformed date. Internal for anything else.
+// ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
+// after to, or a range over 366 days. Internal for anything else.
 type PourServiceClient interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
 	// the idempotency key: a close for a date whose run is still going, or has completed, returns that run's batch and
@@ -51,6 +53,9 @@ type PourServiceClient interface {
 	ResumeDay(ctx context.Context, in *ResumeDayRequest, opts ...grpc.CallOption) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(ctx context.Context, in *ListClearingRecordsRequest, opts ...grpc.CallOption) (*ListClearingRecordsResponse, error)
+	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
+	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
+	ListBatches(ctx context.Context, in *ListBatchesRequest, opts ...grpc.CallOption) (*ListBatchesResponse, error)
 }
 
 type pourServiceClient struct {
@@ -101,6 +106,16 @@ func (c *pourServiceClient) ListClearingRecords(ctx context.Context, in *ListCle
 	return out, nil
 }
 
+func (c *pourServiceClient) ListBatches(ctx context.Context, in *ListBatchesRequest, opts ...grpc.CallOption) (*ListBatchesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListBatchesResponse)
+	err := c.cc.Invoke(ctx, PourService_ListBatches_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PourServiceServer is the server API for PourService service.
 // All implementations must embed UnimplementedPourServiceServer
 // for forward compatibility.
@@ -109,7 +124,8 @@ func (c *pourServiceClient) ListClearingRecords(ctx context.Context, in *ListCle
 // records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
-// ListClearingRecords: InvalidArgument for a malformed date. Internal for anything else.
+// ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
+// after to, or a range over 366 days. Internal for anything else.
 type PourServiceServer interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
 	// the idempotency key: a close for a date whose run is still going, or has completed, returns that run's batch and
@@ -127,6 +143,9 @@ type PourServiceServer interface {
 	ResumeDay(context.Context, *ResumeDayRequest) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
 	ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error)
+	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
+	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
+	ListBatches(context.Context, *ListBatchesRequest) (*ListBatchesResponse, error)
 	mustEmbedUnimplementedPourServiceServer()
 }
 
@@ -148,6 +167,9 @@ func (UnimplementedPourServiceServer) ResumeDay(context.Context, *ResumeDayReque
 }
 func (UnimplementedPourServiceServer) ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListClearingRecords not implemented")
+}
+func (UnimplementedPourServiceServer) ListBatches(context.Context, *ListBatchesRequest) (*ListBatchesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListBatches not implemented")
 }
 func (UnimplementedPourServiceServer) mustEmbedUnimplementedPourServiceServer() {}
 func (UnimplementedPourServiceServer) testEmbeddedByValue()                     {}
@@ -242,6 +264,24 @@ func _PourService_ListClearingRecords_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PourService_ListBatches_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListBatchesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).ListBatches(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_ListBatches_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).ListBatches(ctx, req.(*ListBatchesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PourService_ServiceDesc is the grpc.ServiceDesc for PourService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -264,6 +304,10 @@ var PourService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListClearingRecords",
 			Handler:    _PourService_ListClearingRecords_Handler,
+		},
+		{
+			MethodName: "ListBatches",
+			Handler:    _PourService_ListBatches_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

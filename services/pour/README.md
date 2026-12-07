@@ -46,7 +46,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 
 ## Interfaces
 
-- **Serves:** gRPC `drizzle.pour.v1.PourService` on `DRIZZLE_POUR_ADDR` (default `127.0.0.1:9121`). Ops gRPC, never public.
+- **Serves:** gRPC `drizzle.pour.v1.PourService` on `DRIZZLE_POUR_ADDR` (default `127.0.0.1:9121`). Ops gRPC, never public. `ListBatches(from, to)` (the ops view's read of the days) and `Batch.updated_at` are frozen in `proto/drizzle/pour/v1/pour.proto` and not served yet: the call answers `Unimplemented` and `updated_at` is unset until the ops-view task builds them.
   - `CloseDay(business_date)` starts workflow `daily-close-<date>` with reuse policy `AllowDuplicateFailedOnly` and returns the batch at once. The date is the idempotency key: a running or completed run comes back as it is, and only a run after a failed one resets the batch to `running`. InvalidArgument for a malformed date, Unavailable when Temporal does not answer.
   - `GetBatch(business_date)`: NotFound when the date was never closed.
   - `ResumeDay(business_date)`: signals the date's blocked run to re-check and go on, and returns the batch without waiting. A repeat while still blocked signals again. NotFound when the date was never closed; FailedPrecondition when the batch is not blocked, is blocked by `bad_file` (that run failed and nothing waits: a new `CloseDay` with a corrected file is the way out), or no run waits for the date (a run that completed blocked before runs waited); Unavailable when Temporal does not answer.

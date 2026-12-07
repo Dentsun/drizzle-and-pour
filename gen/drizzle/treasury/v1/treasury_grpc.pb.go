@@ -39,9 +39,10 @@ type TreasuryServiceClient interface {
 	// GetDepositAddress returns the account's deposit address, creating it and its key on the first call. The account ID
 	// is the idempotency key. ledger_account_code is the ledger account deposits are credited to.
 	GetDepositAddress(ctx context.Context, in *GetDepositAddressRequest, opts ...grpc.CallOption) (*GetDepositAddressResponse, error)
-	// EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. It moves no money, and a
-	// repeat is harmless; on a shortfall the caller waits. intent_key ("liq:<date>") names the check in logs and
-	// exceptions.
+	// EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. On a shortfall it starts
+	// one Ramp order for the shortfall, buffer included, and the caller waits; a repeat for the same intent_key never
+	// starts a second order, so it is harmless. ramp_status and ramp_order_key say where the order stands. intent_key
+	// ("liq:<date>") names the check in logs and exceptions.
 	EnsureLiquidity(ctx context.Context, in *EnsureLiquidityRequest, opts ...grpc.CallOption) (*EnsureLiquidityResponse, error)
 	// SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
 	// ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
@@ -126,9 +127,10 @@ type TreasuryServiceServer interface {
 	// GetDepositAddress returns the account's deposit address, creating it and its key on the first call. The account ID
 	// is the idempotency key. ledger_account_code is the ledger account deposits are credited to.
 	GetDepositAddress(context.Context, *GetDepositAddressRequest) (*GetDepositAddressResponse, error)
-	// EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. It moves no money, and a
-	// repeat is harmless; on a shortfall the caller waits. intent_key ("liq:<date>") names the check in logs and
-	// exceptions.
+	// EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. On a shortfall it starts
+	// one Ramp order for the shortfall, buffer included, and the caller waits; a repeat for the same intent_key never
+	// starts a second order, so it is harmless. ramp_status and ramp_order_key say where the order stands. intent_key
+	// ("liq:<date>") names the check in logs and exceptions.
 	EnsureLiquidity(context.Context, *EnsureLiquidityRequest) (*EnsureLiquidityResponse, error)
 	// SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
 	// ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer

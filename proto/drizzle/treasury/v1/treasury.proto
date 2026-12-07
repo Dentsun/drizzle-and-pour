@@ -13,9 +13,10 @@ service TreasuryService {
   // GetDepositAddress returns the account's deposit address, creating it and its key on the first call. The account ID
   // is the idempotency key. ledger_account_code is the ledger account deposits are credited to.
   rpc GetDepositAddress(GetDepositAddressRequest) returns (GetDepositAddressResponse);
-  // EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. It moves no money, and a
-  // repeat is harmless; on a shortfall the caller waits. intent_key ("liq:<date>") names the check in logs and
-  // exceptions.
+  // EnsureLiquidity checks that treasury holds net_minor plus the configured buffer in USDC. On a shortfall it starts
+  // one Ramp order for the shortfall, buffer included, and the caller waits; a repeat for the same intent_key never
+  // starts a second order, so it is harmless. ramp_status and ramp_order_key say where the order stands. intent_key
+  // ("liq:<date>") names the check in logs and exceptions.
   rpc EnsureLiquidity(EnsureLiquidityRequest) returns (EnsureLiquidityResponse);
   // SendSettlement stores one settlement transfer of amount_minor to to_address and sends it. The intent key
   // ("settlement:<date>") is the idempotency key (INV-7): a repeat, even a concurrent one, returns the same transfer
@@ -53,6 +54,12 @@ message EnsureLiquidityResponse {
   int64 balance_minor = 2;
   // net_minor plus the buffer minus balance_minor when not ready; 0 when ready.
   int64 shortfall_minor = 3;
+  // The Ramp order for this check: none (no order: treasury holds enough, or the ramp is off), pending (an order is
+  // open: the bank debit, the provider's transfer or its confirmations are not done), completed (the order's USDC
+  // arrived and ramp_in is posted) or failed (three provider failures; ResumeDay re-arms the same order).
+  string ramp_status = 4;
+  // The order's key ("ramp:<intent_key>", for example "ramp:liq:2026-12-04"); empty when ramp_status is none.
+  string ramp_order_key = 5;
 }
 
 message SendSettlementRequest {
