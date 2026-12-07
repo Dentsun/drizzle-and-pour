@@ -33,6 +33,7 @@ type Balance struct {
 	Posted    int64 `json:"posted_minor"`
 	Held      int64 `json:"held_minor"`
 	Available int64 `json:"available_minor"`
+	Overdrawn bool  `json:"overdrawn"`
 }
 
 // Hold is an active hold from the account's activity list.
@@ -178,20 +179,25 @@ func (s *Stack) PatchCard(t testing.TB, c Customer, card Card, patch map[string]
 	call(t, http.MethodPatch, s.AccountsURL+"/v1/cards/"+card.ID, c.session, patch, http.StatusOK, nil)
 }
 
-// Fund credits the customer's account through the ledger (ADR 0056).
-func (s *Stack) Fund(t testing.TB, c Customer, amountMinor int64) {
-	t.Helper()
-	if _, err := s.Funder.Credit(context.Background(), "e2e:"+uuid.NewString(), c.LedgerKey, amountMinor, "e2e funding", "e2e harness"); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Balance reads the account's balance through the public API.
 func (s *Stack) Balance(t testing.TB, c Customer) Balance {
 	t.Helper()
 	var b Balance
 	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID, c.session, nil, http.StatusOK, &b)
 	return b
+}
+
+// AccountRead is the account read's raw reply, what the cardholder's page is built from.
+func (s *Stack) AccountRead(t testing.TB, c Customer) string {
+	t.Helper()
+	return string(callRaw(t, 2*time.Minute, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID, c.session, "", nil, http.StatusOK, nil))
+}
+
+// CustomerDepositAddress asks accounts-api for the account's deposit address with the customer's token, wants the
+// status want, and returns the raw reply.
+func (s *Stack) CustomerDepositAddress(t testing.TB, c Customer, want int) string {
+	t.Helper()
+	return string(callRaw(t, 2*time.Minute, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/deposit-address", c.session, "", nil, want, nil))
 }
 
 // TrialBalance reads the whole ledger's trial balance (INV-2).

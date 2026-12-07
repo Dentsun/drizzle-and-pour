@@ -1,0 +1,76 @@
+# Anvil and the mock token, as in Compose's chain stack. The chain lives in the pod: a restarted Anvil starts empty and
+# needs the token-deploy Job run again (`make k8s-apply` re-creates it).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anvil
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: anvil
+  template:
+    metadata:
+      labels:
+        app: anvil
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: anvil
+          image: ghcr.io/foundry-rs/foundry:v1.10.1
+          imagePullPolicy: IfNotPresent
+          # One block a second, so confirmations arrive without traffic (ADR 0069).
+          command: ["anvil", "--host", "0.0.0.0", "--chain-id", "31337", "--block-time", "1"]
+          ports:
+            - containerPort: 8545
+          readinessProbe:
+            exec:
+              command: ["cast", "block-number"]
+            periodSeconds: 2
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: anvil
+spec:
+  selector:
+    app: anvil
+  ports:
+    - port: 8545
+---
+# Deploys MockUSDC from Anvil account 0 (or skips it when it is there), then tops the mock ramp provider up to
+# RAMP_FLOAT base units. Treasury's boot waits for the token by restarting.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: token-deploy
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      containers:
+        - name: token-deploy
+          image: drizzle-and-pour-token-deploy:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ETH_RPC_URL
+              value: http://anvil:8545
+            - name: RAMP_PROVIDER
+              value: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
+            - name: RAMP_FLOAT
+              value: "1000000000000" # 1,000,000 USDC
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi

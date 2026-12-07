@@ -31,3 +31,5 @@ Planner's call, kept by the lead under Denton's approval of 2026-12-07. The webh
 - A replayed webhook has no effect, so no timestamp needs managing. If replay windows are wanted later, the signature format changes, and that needs a new ADR.
 - The local Postgres init gains a database and a role. After pulling that change, `make down` is needed, because init scripts run once per volume.
 - `bank-sim` is a simulator. It never imports service code and talks only over HTTP.
+- The webhook contract adds refusals the first draft did not name, so 6.2 does not decide them silently: 422 `unknown_account` (a deposit for an account that does not exist), 422 `amount_mismatch` (a return's amount differs from its deposit's, because the bank always returns the whole transfer) and 422 `already_returned` (the deposit already has an applied return under another `return_id`, matching bank-sim's 409). 6.2 enforces the last with a unique `return_of` on return rows.
+- Delivery retries only on 5xx, network errors and 422 `unknown_transfer`; any other 4xx ends it. A return can take the bank's closing balance below zero (only debits are refused for balance).

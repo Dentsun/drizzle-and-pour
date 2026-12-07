@@ -1,0 +1,14 @@
+{
+  "name": "drizzle-ui-tests",
+  "private": true,
+  "description": "Browser tests for the dashboard's public pages (ADR 0086)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

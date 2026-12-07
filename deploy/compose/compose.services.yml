@@ -102,6 +102,8 @@ services:
       <<: *after-setup
       ledger:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
     environment:
       <<: *service-env
       DRIZZLE_ACCOUNTS_ADDR: 0.0.0.0:8090
@@ -109,6 +111,12 @@ services:
       DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
+      # Card events fill the sub-account activity and the merchant names (ADR 0096).
+      DRIZZLE_KAFKA_BROKERS: kafka:9092
+      # Only the deposit address calls treasury, and the client dials lazily, so treasury is not a depends_on.
+      DRIZZLE_TREASURY_TARGET: treasury:9131
+      # The same variable and placeholder as bank-sim's below, so the two always agree.
+      DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
     ports:
       - "127.0.0.1:${DRIZZLE_ACCOUNTS_PORT:-8090}:8090"
     healthcheck:
@@ -160,6 +168,8 @@ services:
       DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR: card-auth:8583
       # Empty means Shop3's public development key; make test-e2e sets a random one.
       DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:-}
+      # The pages whose browsers may call the payment-token route: Shop3's local page, which its browser tests use too.
+      DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS: ${DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS:-SHOP30000000001=http://localhost:8082}
       # The settlement watcher reads Anvil's token logs; inside the container 127.0.0.1 is not Anvil.
       DRIZZLE_NETWORK_SIM_RPC_URL: ${DRIZZLE_NETWORK_SIM_RPC_URL:-http://anvil:8545}
       DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS: ${DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS:-0x5FbDB2315678afecb367f032d93F642f64180aa3}
@@ -170,6 +180,28 @@ services:
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:8091"]
+
+  # The simulated bank (ADR 0089). It keeps its statement in its own database and sends each ACH webhook to accounts-api
+  # until it answers 2xx, so it does not wait for accounts-api. The webhook secret is a local placeholder like the role
+  # passwords: accounts-api verifies with the same value (its DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET reads this variable),
+  # and a hosted run sets its own.
+  bank-sim:
+    <<: *service
+    build:
+      <<: *build
+      args: { SERVICE: bank-sim, SERVICE_DIR: sims }
+    depends_on: *after-setup
+    environment:
+      <<: *service-env
+      DRIZZLE_BANK_SIM_ADDR: 0.0.0.0:9161
+      DRIZZLE_BANK_SIM_PG_PASSWORD: ${DRIZZLE_BANK_SIM_PG_PASSWORD:-bank_sim_app}
+      DRIZZLE_BANK_SIM_WEBHOOK_URL: ${DRIZZLE_BANK_SIM_WEBHOOK_URL:-http://accounts-api:8090/v1/webhooks/bank}
+      DRIZZLE_BANK_SIM_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
+    ports:
+      - "127.0.0.1:${DRIZZLE_BANK_SIM_PORT:-9161}:9161"
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "/probe", "127.0.0.1:9161"]
 
   # The gRPC server and the DailyClose worker in one binary. It does not wait for network-sim: fetching the clearing
   # file retries until network-sim answers. Posting resolves cards through policy and posts to the ledger.
@@ -233,13 +265,19 @@ services:
       DRIZZLE_SIGNER_CAP_MINOR: ${DRIZZLE_SIGNER_CAP_MINOR:-}
       DRIZZLE_SIGNER_EIP712_NAME: ${DRIZZLE_SIGNER_EIP712_NAME:-}
       DRIZZLE_SIGNER_EIP712_VERSION: ${DRIZZLE_SIGNER_EIP712_VERSION:-}
+      # mTLS only (ADR 0083): `make certs` writes these, and `make up` runs it first.
+      DRIZZLE_SIGNER_TLS_CERT: /certs/signer.pem
+      DRIZZLE_SIGNER_TLS_KEY: /certs/signer-key.pem
+      DRIZZLE_SIGNER_TLS_CLIENT_CA: /certs/ca.pem
     ports:
       - "127.0.0.1:${DRIZZLE_SIGNER_PORT:-9141}:9141"
     volumes:
       - signer-tokens:/var/lib/signer-tokens
+      - ../certs/dev:/certs:ro
+    # The signer answers only treasury, so its health check presents treasury's certificate.
     healthcheck:
       <<: *probe
-      test: ["CMD", "/probe", "127.0.0.1:9141"]
+      test: ["CMD", "/probe", "-cert", "/certs/treasury.pem", "-key", "/certs/treasury-key.pem", "-ca", "/certs/ca.pem", "127.0.0.1:9141"]
 
   # The only chain client: the gRPC server, the Transfer and Sweep worker and the block scanner in one binary. It does not
   # depend on the chain stack, so a run against a testnet needs no Anvil; `make` starts `chain` first instead, because
@@ -278,8 +316,18 @@ services:
       DRIZZLE_TREASURY_CAPITAL_SOURCES: ${DRIZZLE_TREASURY_CAPITAL_SOURCES:-}
       DRIZZLE_TREASURY_EIP712_NAME: ${DRIZZLE_TREASURY_EIP712_NAME:-}
       DRIZZLE_TREASURY_EIP712_VERSION: ${DRIZZLE_TREASURY_EIP712_VERSION:-}
+      # The local mock ramp provider, Anvil account 5, chain 31337 only; set it empty (no default then) for any other
+      # chain. No depends_on bank-sim: the Ramp workflow's debit retries until it answers.
+      DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS: ${DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS-0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc}
+      DRIZZLE_TREASURY_RAMP_BANK_SIM_URL: http://bank-sim:9161
+      # The signer link is the one mTLS link; ledger stays plaintext inside the private network.
+      DRIZZLE_TREASURY_TLS_CERT: /certs/treasury.pem
+      DRIZZLE_TREASURY_TLS_KEY: /certs/treasury-key.pem
+      DRIZZLE_TREASURY_TLS_CA: /certs/ca.pem
     ports:
       - "127.0.0.1:${DRIZZLE_TREASURY_PORT:-9131}:9131"
+    volumes:
+      - ../certs/dev:/certs:ro
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9131"]
@@ -302,13 +350,17 @@ services:
       DRIZZLE_POUR_TARGET: pour:9121
       DRIZZLE_TREASURY_TARGET: treasury:9131
       DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+      # The bank leg reads bank-sim's statement; no depends_on: a run that cannot reach it answers Unavailable.
+      DRIZZLE_RECON_BANK_SIM_TARGET: http://bank-sim:9161
     ports:
       - "127.0.0.1:${DRIZZLE_RECON_PORT:-9151}:9151"
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9151"]
 
-  # Reads only accounts-api, over REST (ADR 0058); no database, no keys.
+  # Reads accounts-api over REST (ADR 0058) and sends Add funds to bank-sim; no database, no keys. bank-sim is not a
+  # depends_on: only that button needs it. The ops view under /ops reads ledger, pour and recon over gRPC (ADR 0095);
+  # they are not depends_on either, since a page shows a notice while one is down.
   dashboard:
     <<: *service
     build:
@@ -320,6 +372,12 @@ services:
     environment:
       DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
       DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
+      DRIZZLE_DASHBOARD_BANK_SIM_URL: http://bank-sim:9161
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POUR_TARGET: pour:9121
+      DRIZZLE_RECON_TARGET: recon:9151
+      DRIZZLE_DASHBOARD_OPS_AUTH: ${DRIZZLE_DASHBOARD_OPS_AUTH:-}
+      DRIZZLE_DASHBOARD_EXPLORER_URL: ${DRIZZLE_DASHBOARD_EXPLORER_URL:-}
     ports:
       - "127.0.0.1:${DRIZZLE_DASHBOARD_PORT:-8092}:8092"
     healthcheck:

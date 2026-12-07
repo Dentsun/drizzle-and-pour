@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: card-auth
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: card-auth
+  template:
+    metadata:
+      labels:
+        app: card-auth
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: card-auth
+          image: drizzle-and-pour-card-auth:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_CARD_AUTH_ADDR
+              value: 0.0.0.0:8583
+            - name: DRIZZLE_CARD_AUTH_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_CARD_AUTH_PG_PASSWORD
+            - name: DRIZZLE_PAN_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_PAN_HMAC_KEY
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_POLICY_TARGET
+              value: policy:9111
+          ports:
+            - containerPort: 8583
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:8583"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: card-auth
+spec:
+  selector:
+    app: card-auth
+  ports:
+    - port: 8583

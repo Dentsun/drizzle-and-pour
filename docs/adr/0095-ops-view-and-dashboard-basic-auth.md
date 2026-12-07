@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by 0098 (timeline source, exception resolve without a confirm step, click memory)
 ---
 
 # Ops view and dashboard basic auth

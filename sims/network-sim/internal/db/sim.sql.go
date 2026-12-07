@@ -88,6 +88,17 @@ func (q *Queries) AnsweredReversals(ctx context.Context, lifecycleID string) ([]
 	return items, nil
 }
 
+const anyMerchantAllowsOrigin = `-- name: AnyMerchantAllowsOrigin :one
+select exists (select 1 from merchants where allowed_origins @> array[$1::text])
+`
+
+func (q *Queries) AnyMerchantAllowsOrigin(ctx context.Context, origin string) (bool, error) {
+	row := q.db.QueryRow(ctx, anyMerchantAllowsOrigin, origin)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const claimReply = `-- name: ClaimReply :one
 insert into idempotency_replies (scope, key, fingerprint, claimed_at, expires_at) values ($1, $2, $3, $4, $5)
 on conflict (scope, key) do nothing
@@ -125,6 +136,15 @@ func (q *Queries) ClearMerchantKeys(ctx context.Context) error {
 	return err
 }
 
+const clearMerchantOrigins = `-- name: ClearMerchantOrigins :exec
+update merchants set allowed_origins = '{}' where allowed_origins <> '{}'
+`
+
+func (q *Queries) ClearMerchantOrigins(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearMerchantOrigins)
+	return err
+}
+
 const dropClaim = `-- name: DropClaim :exec
 delete from idempotency_replies where scope = $1 and key = $2 and status_code is null
 `
@@ -140,7 +160,7 @@ func (q *Queries) DropClaim(ctx context.Context, arg DropClaimParams) error {
 }
 
 const findMerchantByKeyHash = `-- name: FindMerchantByKeyHash :one
-select merchant_id, name, mcc, api_key_hash from merchants where api_key_hash = $1
+select merchant_id, name, mcc, api_key_hash, allowed_origins from merchants where api_key_hash = $1
 `
 
 func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Merchant, error) {
@@ -151,6 +171,7 @@ func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Me
 		&i.Name,
 		&i.Mcc,
 		&i.ApiKeyHash,
+		&i.AllowedOrigins,
 	)
 	return i, err
 }
@@ -228,7 +249,7 @@ func (q *Queries) GetClearingFileBySource(ctx context.Context, source string) (C
 }
 
 const getMerchant = `-- name: GetMerchant :one
-select merchant_id, name, mcc, api_key_hash from merchants where merchant_id = $1
+select merchant_id, name, mcc, api_key_hash, allowed_origins from merchants where merchant_id = $1
 `
 
 func (q *Queries) GetMerchant(ctx context.Context, merchantID string) (Merchant, error) {
@@ -239,6 +260,7 @@ func (q *Queries) GetMerchant(ctx context.Context, merchantID string) (Merchant,
 		&i.Name,
 		&i.Mcc,
 		&i.ApiKeyHash,
+		&i.AllowedOrigins,
 	)
 	return i, err
 }
@@ -688,6 +710,22 @@ func (q *Queries) MatchSettlement(ctx context.Context, id int64) error {
 	return err
 }
 
+const merchantAllowsOrigin = `-- name: MerchantAllowsOrigin :one
+select exists (select 1 from merchants where merchant_id = $1 and allowed_origins @> array[$2::text])
+`
+
+type MerchantAllowsOriginParams struct {
+	MerchantID string
+	Origin     string
+}
+
+func (q *Queries) MerchantAllowsOrigin(ctx context.Context, arg MerchantAllowsOriginParams) (bool, error) {
+	row := q.db.QueryRow(ctx, merchantAllowsOrigin, arg.MerchantID, arg.Origin)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const nextLifecycleID = `-- name: NextLifecycleID :one
 select nextval('lifecycle_id_seq')::bigint
 `
@@ -747,6 +785,23 @@ type SetMerchantKeyParams struct {
 
 func (q *Queries) SetMerchantKey(ctx context.Context, arg SetMerchantKeyParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setMerchantKey, arg.KeyHash, arg.MerchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setMerchantOrigins = `-- name: SetMerchantOrigins :execrows
+update merchants set allowed_origins = $1::text[] where merchant_id = $2
+`
+
+type SetMerchantOriginsParams struct {
+	Origins    []string
+	MerchantID string
+}
+
+func (q *Queries) SetMerchantOrigins(ctx context.Context, arg SetMerchantOriginsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMerchantOrigins, arg.Origins, arg.MerchantID)
 	if err != nil {
 		return 0, err
 	}

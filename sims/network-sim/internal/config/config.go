@@ -34,6 +34,10 @@ type Config struct {
 	MerchantKeys map[string]string
 	// DevMerchantKeys is true when the variable was unset, so the public development key is in use.
 	DevMerchantKeys bool
+	// MerchantOrigins are the browser origins allowed to call the payment-token route, by merchant ID
+	// (DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS, `ID=origin,ID=origin`, an ID may repeat). Start-up makes them the only
+	// allowed origins. The default is Shop3's local page, http://localhost:8082.
+	MerchantOrigins map[string][]string
 	// Interchange is the starting value of the interchange switch: "off" or "flat" (DRIZZLE_NETWORK_SIM_INTERCHANGE,
 	// default off). The control API flips it at run time.
 	Interchange string
@@ -70,6 +74,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.DevMerchantKeys = os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS") == ""
+	if cfg.MerchantOrigins, err = parseMerchantOrigins(env("DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS", defaultMerchantOrigins)); err != nil {
+		return Config{}, err
+	}
 	if cfg.Interchange = env("DRIZZLE_NETWORK_SIM_INTERCHANGE", "off"); cfg.Interchange != "off" && cfg.Interchange != "flat" {
 		return Config{}, fmt.Errorf(`config: DRIZZLE_NETWORK_SIM_INTERCHANGE must be "off" or "flat", got %q`, cfg.Interchange)
 	}
@@ -112,6 +119,31 @@ var walletAddress = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
 const defaultMerchantKeys = "SHOP30000000001=dev-acquirer-key-not-a-secret-0000"
 
 const minMerchantKeyLen = 24
+
+// defaultMerchantOrigins is Shop3's page at its default port, the one its local stack and its browser tests use.
+const defaultMerchantOrigins = "SHOP30000000001=http://localhost:8082"
+
+// parseMerchantOrigins reads `ID=origin,ID=origin`. An origin is written exactly as a browser sends it: a lowercase
+// http or https scheme and host, an optional port other than the scheme's default (a browser drops :80 and :443),
+// nothing after. The browser's Origin is compared as a plain string, so any other spelling could never match, and `*`
+// or `null` would let any page in.
+func parseMerchantOrigins(s string) (map[string][]string, error) {
+	origins := map[string][]string{}
+	for _, pair := range strings.Split(s, ",") {
+		id, origin, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		u, err := url.Parse(origin)
+		if !ok || id == "" || err != nil || !slices.Contains([]string{"http", "https"}, u.Scheme) || u.Host == "" ||
+			origin != u.Scheme+"://"+u.Host || origin != strings.ToLower(origin) ||
+			u.Port() == map[string]string{"http": "80", "https": "443"}[u.Scheme] {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS entries are ID=origin, an origin such as http://localhost:8082 with no path, no trailing slash, no capitals and no default port")
+		}
+		if slices.Contains(origins[id], origin) {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS repeats an origin for a merchant")
+		}
+		origins[id] = append(origins[id], origin)
+	}
+	return origins, nil
+}
 
 // parseMerchantKeys reads `ID=key,ID=key`. Keys are at least minMerchantKeyLen characters and no two merchants share one.
 func parseMerchantKeys(s string) (map[string]string, error) {

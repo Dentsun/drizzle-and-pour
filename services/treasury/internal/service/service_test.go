@@ -105,6 +105,14 @@ func TestEnsureLiquidity_BadInput_InvalidArgument(t *testing.T) {
 	}
 }
 
+// With the ramp off (the default) a short answer is today's: no order, and no database read (the pool is nil).
+func TestRamp_Off_NoOrderNoDB(t *testing.T) {
+	resp := ensure(t, &stubChain{head: 100, balance: 20_000 * 10_000}, 20_000)
+	if resp.GetReady() || resp.GetShortfallMinor() != 5000 || resp.GetRampStatus() != "none" || resp.GetRampOrderKey() != "" {
+		t.Fatalf("got %+v, want short by the buffer with ramp_status none and no order key", resp)
+	}
+}
+
 func TestSendSettlement_BadInput_InvalidArgument(t *testing.T) {
 	s := newService(nil) // nil pool and chain: validation must fail before either is used
 	to := "0x00000000000000000000000000000000000000bb"

@@ -26,6 +26,20 @@ func (q *Queries) ClearMined(ctx context.Context, arg ClearMinedParams) error {
 	return err
 }
 
+const countOpenSettlements = `-- name: CountOpenSettlements :one
+select count(*)::int from transfers
+where kind = 'settlement' and (intent_key = $1::text or intent_key like $1::text || ':%')
+  and status not in ('failed', 'cancelled')
+`
+
+// The settlement intents of one business date that can still confirm: every one but failed and cancelled.
+func (q *Queries) CountOpenSettlements(ctx context.Context, firstKey string) (int32, error) {
+	row := q.db.QueryRow(ctx, countOpenSettlements, firstKey)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const finish = `-- name: Finish :one
 update transfers set status = $1, updated_at = $2
 where intent_key = $3 and status in ('intent', 'submitted')
@@ -297,6 +311,58 @@ type MarkSubmittedParams struct {
 func (q *Queries) MarkSubmitted(ctx context.Context, arg MarkSubmittedParams) error {
 	_, err := q.db.Exec(ctx, markSubmitted, arg.Now, arg.IntentKey)
 	return err
+}
+
+const moveStatus = `-- name: MoveStatus :one
+update transfers
+set status = $1, tx_hash = coalesce($2, tx_hash),
+    block_number = coalesce($3, block_number),
+    confirmations = coalesce($4, confirmations), updated_at = $5
+where intent_key = $6 and status = $7
+returning intent_key, kind, from_address, to_address, amount_base, nonce, call_to, call_data, gas_limit, status, tx_hash, confirmations, block_number, created_at, updated_at
+`
+
+type MoveStatusParams struct {
+	ToStatus      string
+	TxHash        *string
+	BlockNumber   *int64
+	Confirmations *int32
+	Now           time.Time
+	IntentKey     string
+	FromStatus    string
+}
+
+// An operator's recovery moves a transfer from one named status to the next; no row back means another call already
+// moved it. A confirmation also writes the mined hash, block and confirmations.
+func (q *Queries) MoveStatus(ctx context.Context, arg MoveStatusParams) (Transfer, error) {
+	row := q.db.QueryRow(ctx, moveStatus,
+		arg.ToStatus,
+		arg.TxHash,
+		arg.BlockNumber,
+		arg.Confirmations,
+		arg.Now,
+		arg.IntentKey,
+		arg.FromStatus,
+	)
+	var i Transfer
+	err := row.Scan(
+		&i.IntentKey,
+		&i.Kind,
+		&i.FromAddress,
+		&i.ToAddress,
+		&i.AmountBase,
+		&i.Nonce,
+		&i.CallTo,
+		&i.CallData,
+		&i.GasLimit,
+		&i.Status,
+		&i.TxHash,
+		&i.Confirmations,
+		&i.BlockNumber,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const nonceSeeded = `-- name: NonceSeeded :one

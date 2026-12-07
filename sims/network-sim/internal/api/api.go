@@ -38,11 +38,12 @@ type Handler struct {
 	clock      clock.Clock
 	staleAfter time.Duration
 	poll       time.Duration
+	tokens     *limiter
 }
 
 // New builds the handler. pool is the network_sim_app pool the simulator uses too.
 func New(s *sim.Sim, pool *pgxpool.Pool, clk clock.Clock) *Handler {
-	return &Handler{sim: s, q: db.New(pool), clock: clk, staleAfter: defaultStaleAfter, poll: defaultPoll}
+	return &Handler{sim: s, q: db.New(pool), clock: clk, staleAfter: defaultStaleAfter, poll: defaultPoll, tokens: newLimiter(clk)}
 }
 
 // Routes is the router.
@@ -59,7 +60,7 @@ func (h *Handler) Routes() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/faults", h.getFaults)
 	mux.HandleFunc("PUT /v1/faults", h.putFaults)
-	return traced(mux)
+	return h.logged(traced(mux))
 }
 
 type reply struct {

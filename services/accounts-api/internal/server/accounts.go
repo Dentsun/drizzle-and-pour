@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
@@ -37,10 +38,60 @@ func (s *Server) ownAccount(w http.ResponseWriter, r *http.Request, id uuid.UUID
 
 // GetAccount returns the account with its balance from the ledger.
 func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.AccountId) {
+	if account, ok := s.ownAccount(w, r, id); ok {
+		s.writeAccount(w, r, account)
+	}
+}
+
+const usdcVisible = string(api.UsdcVisible)
+
+// UpdateAccount sets the account mode (ADR 0090). Setting the mode the account already has changes nothing, so a repeat
+// is safe without an Idempotency-Key. The guard keeps client tokens out: the mode is the customer's alone.
+func (s *Server) UpdateAccount(w http.ResponseWriter, r *http.Request, id api.AccountId) {
+	var in api.AccountPatch
+	if err := decode(r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !api.AccountMode(in.Mode).Valid() {
+		writeError(w, http.StatusUnprocessableEntity, "invalid_mode", "mode must be usd or usdc_visible")
+		return
+	}
+	account, err := db.New(s.pool).SetAccountMode(r.Context(), db.SetAccountModeParams{Mode: in.Mode, ID: id, CustomerID: customerFrom(r.Context())})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found", "no such account")
+		return
+	}
+	if err != nil {
+		internalFailure("set account mode", err).write(w)
+		return
+	}
+	s.writeAccount(w, r, db.GetAccountForCustomerRow(account))
+}
+
+// GetDepositAddress returns the account's USDC deposit address from treasury, in usdc_visible only. In usd it writes
+// exactly what an unknown account gets, so the reply does not reveal that the account has a crypto side.
+func (s *Server) GetDepositAddress(w http.ResponseWriter, r *http.Request, id api.AccountId) {
 	account, ok := s.ownAccount(w, r, id)
 	if !ok {
 		return
 	}
+	if account.Mode != usdcVisible {
+		writeError(w, http.StatusNotFound, "not_found", "no such account")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), treasuryTimeout)
+	defer cancel()
+	resp, err := s.treasury.GetDepositAddress(ctx, &treasuryv1.GetDepositAddressRequest{AccountId: account.ID.String()})
+	if err != nil {
+		upstreamFailure("treasury", "treasury get deposit address", err).write(w)
+		return
+	}
+	writeValue(w, http.StatusOK, api.DepositAddress{Address: resp.GetAddress()})
+}
+
+// writeAccount writes the account with its balance from the ledger.
+func (s *Server) writeAccount(w http.ResponseWriter, r *http.Request, account db.GetAccountForCustomerRow) {
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
 	resp, err := s.ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{
@@ -55,6 +106,7 @@ func (s *Server) GetAccount(w http.ResponseWriter, r *http.Request, id api.Accou
 		Id: account.ID, CustomerId: account.CustomerID, Currency: b.GetCurrency(),
 		Mode: api.AccountMode(account.Mode), Status: api.AccountStatus(account.Status), FundingSource: api.AccountFundingSource(account.FundingSource),
 		PostedMinor: b.GetPostedMinor(), HeldMinor: b.GetHeldMinor(), AvailableMinor: b.GetAvailableMinor(),
+		Overdrawn: b.GetAvailableMinor() < 0,
 	})
 }
 
@@ -68,7 +120,7 @@ func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	s.writeActivity(w, r, account.LedgerAccountID, ledgerCode(account.ID), limit, cursor)
+	s.writeActivity(w, r, account.LedgerAccountID, ledgerCode(account.ID), limit, cursor, account.Mode != usdcVisible)
 }
 
 // activityPaging reads and checks the limit and cursor of an activity list.
@@ -91,20 +143,25 @@ func activityPaging(w http.ResponseWriter, limitParam *int, cursorParam *string)
 	return limit, cursor, true
 }
 
-// publicType is the posting type as the API names it. The ledger keeps its stored names (ADR 0077).
-func publicType(stored string) string {
+// publicType is the posting type as the API names it. The ledger keeps its stored names (ADR 0077). In usd mode a
+// deposit from the chain is a plain deposit: nothing in that mode names USDC (ADR 0090).
+func publicType(stored string, usd bool) string {
 	switch stored {
 	case "agent_allocate":
 		return "subaccount_allocate"
 	case "agent_return":
 		return "subaccount_return"
+	case "deposit_usdc":
+		if usd {
+			return "deposit"
+		}
 	}
 	return stored
 }
 
 // writeActivity lists a ledger account's active holds (first page only) and posted transactions, newest first. code is
-// the account's ledger code, which says which entries of a transaction are its own.
-func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, limit int, cursor string) {
+// the account's ledger code, which says which entries of a transaction are its own; usd names the postings for usd mode.
+func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, limit int, cursor string, usd bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
 	ledgerID := ledgerAccountID.String()
@@ -123,7 +180,8 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 			return
 		}
 		page.Transactions = append(page.Transactions, api.Transaction{
-			Id: tid, Type: publicType(tx.GetType()), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
+			Id: tid, Type: publicType(tx.GetType(), usd), BusinessDate: tx.GetBusinessDate(), AmountMinor: effectOn(code, tx), CreatedAt: tx.GetCreatedAt().AsTime(),
+			SubaccountId: referencedSubaccount(tx),
 		})
 	}
 	if next := txs.GetNextPageToken(); next != "" {
@@ -131,6 +189,7 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 	}
 	// Read after the transactions, in its own snapshot: a hold captured between the two reads drops out of both lists
 	// for one refresh, where the other order would list it twice (ADR 0041).
+	var active []*ledgerv1.Hold
 	if cursor == "" {
 		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
 			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
@@ -139,7 +198,8 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 			ledgerFailure("ledger list holds", err).write(w)
 			return
 		}
-		for _, h := range holds.GetHolds() {
+		active = holds.GetHolds()
+		for _, h := range active {
 			hid, err := uuid.Parse(h.GetId())
 			if err != nil {
 				internalFailure("hold id", err).write(w)
@@ -150,6 +210,10 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 				ExpiresAt: h.GetExpiresAt().AsTime(), CreatedAt: h.GetCreatedAt().AsTime(),
 			})
 		}
+	}
+	if fail := s.addMerchantNames(r.Context(), &page, txs.GetTransactions(), active); fail != nil {
+		fail.write(w)
+		return
 	}
 	writeValue(w, http.StatusOK, page)
 }

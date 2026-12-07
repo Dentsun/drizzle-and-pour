@@ -38,6 +38,11 @@ templ signupPage(p formPage) {
 			}
 			<input type="hidden" name="idem" value={ p.Idem }/>
 			<div class="fields">
+				<label class="field" for="display_name">
+					Name
+					<input type="text" id="display_name" name="display_name" value={ p.Name } maxlength="100" autocomplete="name"/>
+					<span class="caption">Optional. Shown at the top of your pages.</span>
+				</label>
 				<label class="field" for="email">
 					Email
 					<input type="email" id="email" name="email" value={ p.Email } required autocomplete="email"/>

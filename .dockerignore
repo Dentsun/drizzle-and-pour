@@ -14,3 +14,5 @@ docs/decisions-pending.md
 docs/environment.md
 docs/architecture.md
 docs/sessions
+# Dev mTLS keys reach containers by a read-only mount, never in an image
+deploy/certs

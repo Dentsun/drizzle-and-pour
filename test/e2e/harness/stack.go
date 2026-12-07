@@ -48,13 +48,19 @@ const (
 	pourAddr       = "127.0.0.1:9121"
 	treasuryAddr   = "127.0.0.1:9131"
 	reconAddr      = "127.0.0.1:9151"
-	// signerAddr is always a container: no host process listens here.
-	signerAddr = "127.0.0.1:9141"
+	bankSimAddr    = "127.0.0.1:9161"
+	// SignerAddr is always a container: no host process listens here. It serves only mTLS clients named treasury.
+	SignerAddr = "127.0.0.1:9141"
 )
 
 // chainURL is the Compose Anvil, which the host-process treasury and the tests share; DRIZZLE_ANVIL_PORT moves it like Compose.
 func chainURL() string {
 	return "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545"))
+}
+
+// prometheusURL is the obs stack's Prometheus; DRIZZLE_PROMETHEUS_PORT moves it like Compose.
+func prometheusURL() string {
+	return "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_PROMETHEUS_PORT", "9090"))
 }
 
 // InvariantInterval is how often the ledger checks its invariants in a harness run (its own default; each check scans
@@ -73,6 +79,10 @@ type Stack struct {
 	KafkaBrokers  []string
 	TempoURL      string
 	NetworkSimURL string
+	// BankSimURL is bank-sim, the customers' and Drizzle's simulated bank.
+	BankSimURL string
+	// PrometheusURL is the obs stack's Prometheus, which scrapes the services' OTel metrics from the Collector.
+	PrometheusURL string
 	// ChainURL is the Compose Anvil's JSON-RPC endpoint; treasury and the tests read the same chain.
 	ChainURL string
 	// MerchantKey is Shop3's acquirer API key for this run, random like the other secrets.
@@ -105,8 +115,8 @@ type proc struct {
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
-// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, pour, treasury and recon, in that order, and
-// waits for each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
+// Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, bank-sim, pour, treasury and recon, in
+// that order, and waits for each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
 // or the signer) is missing.
 func Start(ctx context.Context) (*Stack, error) {
 	if err := checkInfra(); err != nil {
@@ -115,7 +125,7 @@ func Start(ctx context.Context) (*Stack, error) {
 	if os.Getenv(ExternalEnv) == "1" {
 		return attach(ctx)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, bankSimAddr, pourAddr, treasuryAddr, reconAddr} {
 		if c, err := net.DialTimeout("tcp", a, 300*time.Millisecond); err == nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("harness: %s is already in use: stop the process that holds it before running the end-to-end tests", a)
@@ -130,9 +140,10 @@ func Start(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	// Both are random per run so no literal sits in the repo, and accounts-api, policy and card-auth all read the one value.
-	panKey, jwtKey, merchantKey := randomHex(32), randomHex(32), randomHex(16)
+	panKey, jwtKey, merchantKey, webhookSecret := randomHex(32), randomHex(32), randomHex(16), randomHex(16)
 	s := &Stack{
 		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey, dir: dir,
+		BankSimURL: "http://" + bankSimAddr, PrometheusURL: prometheusURL(),
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -145,6 +156,8 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"policy", "./services/policy/cmd/policy", policyAddr, []string{"DRIZZLE_POLICY_ADDR=" + policyAddr}},
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
+			"DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET=" + webhookSecret, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
+			"DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
 		}},
 		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{
 			"DRIZZLE_CARD_AUTH_ADDR=" + cardAuthAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
@@ -152,6 +165,9 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
 			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey, "DRIZZLE_NETWORK_SIM_RPC_URL=" + chainURL(),
+		}},
+		{"bank-sim", "./sims/bank-sim/cmd/bank-sim", bankSimAddr, []string{
+			"DRIZZLE_BANK_SIM_ADDR=" + bankSimAddr, "DRIZZLE_BANK_SIM_WEBHOOK_URL=http://" + accountsAddr + "/v1/webhooks/bank", "DRIZZLE_BANK_SIM_WEBHOOK_SECRET=" + webhookSecret,
 		}},
 		{"pour", "./services/pour/cmd/pour", pourAddr, []string{
 			"DRIZZLE_POUR_ADDR=" + pourAddr, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POLICY_TARGET=" + policyAddr,
@@ -162,12 +178,19 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		// The chain URL is set here, not inherited: a testnet URL in the developer's environment must not reach the e2e run.
 		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
-			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + signerAddr,
+			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + SignerAddr,
 			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
+			// The same dev certificates the signer container mounts (make certs, run by host-stack).
+			"DRIZZLE_TREASURY_TLS_CERT=" + filepath.Join(root, "deploy", "certs", "dev", "treasury.pem"),
+			"DRIZZLE_TREASURY_TLS_KEY=" + filepath.Join(root, "deploy", "certs", "dev", "treasury-key.pem"),
+			"DRIZZLE_TREASURY_TLS_CA=" + filepath.Join(root, "deploy", "certs", "dev", "ca.pem"),
+			// The local mock ramp provider, as in Compose; the chain stack's token-deploy gives it its float.
+			"DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS=" + RampProviderAddress().Hex(), "DRIZZLE_TREASURY_RAMP_BANK_SIM_URL=http://" + bankSimAddr,
 		}},
 		{"recon", "./services/recon/cmd/recon", reconAddr, []string{
 			"DRIZZLE_RECON_ADDR=" + reconAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_POUR_TARGET=" + pourAddr, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
 			"DRIZZLE_NETWORK_SIM_URL=http://" + networkSimAddr, "DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
+			"DRIZZLE_RECON_BANK_SIM_TARGET=http://" + bankSimAddr,
 		}},
 	}
 	for _, svc := range services {
@@ -207,13 +230,14 @@ func attach(ctx context.Context) (*Stack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
 	}
-	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, pourAddr, treasuryAddr, reconAddr, signerAddr} {
+	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, bankSimAddr, pourAddr, treasuryAddr, reconAddr, SignerAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
 			return nil, fmt.Errorf("harness: %s=1 but %s is not listening, is the services stack up? %w", ExternalEnv, a, err)
 		}
 	}
 	s := &Stack{
 		AccountsURL: "http://" + accountsAddr, NetworkSimURL: "http://" + networkSimAddr, ChainURL: chainURL(), MerchantKey: merchantKey,
+		BankSimURL: "http://" + bankSimAddr, PrometheusURL: prometheusURL(),
 		LedgerMetricsURL: "http://" + ledgerMetrics + "/metrics",
 		KafkaBrokers:     []string{net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092"))},
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
@@ -409,7 +433,7 @@ func checkInfra() error {
 		{"localhost", envOr("DRIZZLE_CONNECT_PORT", "19083")},
 		{"localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")},
 		{"127.0.0.1", envOr("DRIZZLE_ANVIL_PORT", "8545")},
-		{"127.0.0.1", strings.TrimPrefix(signerAddr, "127.0.0.1:")},
+		{"127.0.0.1", strings.TrimPrefix(SignerAddr, "127.0.0.1:")},
 	} {
 		c, err := net.DialTimeout("tcp", net.JoinHostPort(t.host, t.port), 2*time.Second)
 		if err != nil {

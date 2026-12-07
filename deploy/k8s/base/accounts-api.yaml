@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accounts-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: accounts-api
+  template:
+    metadata:
+      labels:
+        app: accounts-api
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: accounts-api
+          image: drizzle-and-pour-accounts-api:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_ACCOUNTS_ADDR
+              value: 0.0.0.0:8090
+            - name: DRIZZLE_ACCOUNTS_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_ACCOUNTS_PG_PASSWORD
+            - name: DRIZZLE_ACCOUNTS_JWT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_ACCOUNTS_JWT_KEY
+            - name: DRIZZLE_PAN_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_PAN_HMAC_KEY
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_KAFKA_BROKERS
+              value: kafka:9092
+            - name: DRIZZLE_TREASURY_TARGET
+              value: treasury:9131
+            # The same Secret key as bank-sim's DRIZZLE_BANK_SIM_WEBHOOK_SECRET, so the two always agree.
+            - name: DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_BANK_SIM_WEBHOOK_SECRET
+          ports:
+            - containerPort: 8090
+          readinessProbe:
+            exec:
+              command: ["/probe", "http://127.0.0.1:8090/readyz"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: accounts-api
+spec:
+  selector:
+    app: accounts-api
+  ports:
+    - port: 8090

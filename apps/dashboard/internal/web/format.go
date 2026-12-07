@@ -82,6 +82,57 @@ func sortByAvailable(subs []subaccount) {
 	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(available(b), available(a)) })
 }
 
+// sortByLastUsed puts the most recently used first; a sub-account never used goes last. The sort is stable, so ties keep
+// the order the list came in (newest first).
+func sortByLastUsed(subs []subaccount) {
+	slices.SortStableFunc(subs, func(a, b subaccount) int {
+		switch {
+		case a.LastUsedAt == nil && b.LastUsedAt == nil:
+			return 0
+		case a.LastUsedAt == nil:
+			return 1
+		case b.LastUsedAt == nil:
+			return -1
+		}
+		return b.LastUsedAt.Compare(*a.LastUsedAt)
+	})
+}
+
+// sortByActivity puts the most card transactions in the last seven days first; ties keep the order the list came in.
+func sortByActivity(subs []subaccount) {
+	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(b.Transactions7d, a.Transactions7d) })
+}
+
+// shelfFoot is the line under a shelf card: the week's transaction count when the sort is Most active, else when the
+// sub-account was last used.
+func shelfFoot(a subaccount, sort string, now time.Time) string {
+	if sort == "active" {
+		if a.Transactions7d == 1 {
+			return "1 transaction this week"
+		}
+		return fmt.Sprintf("%d transactions this week", a.Transactions7d)
+	}
+	if a.LastUsedAt == nil {
+		return "Not used yet"
+	}
+	return "Used " + when(*a.LastUsedAt, now)
+}
+
+// cardMask is a card as the pages show it: the last four digits behind a mask.
+func cardMask(c *cardSummary) string { return "•••• " + c.Last4 }
+
+// sortSubaccounts orders a list by the sort a page asked for; newest, the order accounts-api lists them in, changes nothing.
+func sortSubaccounts(subs []subaccount, sort string) {
+	switch sort {
+	case "balance":
+		sortByAvailable(subs)
+	case "recent":
+		sortByLastUsed(subs)
+	case "active":
+		sortByActivity(subs)
+	}
+}
+
 // statusLabel names a sub-account state that is not the normal one; active has no label.
 func statusLabel(status string) string {
 	if status == "active" || status == "" {
@@ -98,14 +149,25 @@ type activityRow struct {
 	at                              time.Time
 }
 
-// shortcut: holds carry no merchant and postings no counterparty, so a row is titled by its kind; name the merchant or
-// sub-account when accounts-api returns them.
+// shortcut: postings name no sub-account; title transfers by sub-account name when the page has the list.
 func holdRow(h hold, now time.Time) activityRow {
-	return activityRow{Title: "Card payment", When: when(h.CreatedAt, now), Expires: expiresIn(h.ExpiresAt, now), Ref: h.LifecycleID, Amount: -h.Held, Hold: true, at: h.CreatedAt}
+	title := "Card payment"
+	if h.MerchantName != "" {
+		title = h.MerchantName
+	}
+	return activityRow{Title: title, When: when(h.CreatedAt, now), Expires: expiresIn(h.ExpiresAt, now), Ref: h.LifecycleID, Amount: -h.Held, Hold: true, at: h.CreatedAt}
 }
 
 func postingRow(p posting, now time.Time) activityRow {
 	title, kind := postingLabel(p.Type)
+	if p.MerchantName != "" {
+		switch p.Type {
+		case "capture", "clearing":
+			title = p.MerchantName
+		case "refund":
+			title = "Refund from " + p.MerchantName
+		}
+	}
 	return activityRow{Title: title, When: when(p.CreatedAt, now), Kind: kind, Amount: p.Amount, at: p.CreatedAt}
 }
 
@@ -118,6 +180,11 @@ func postingLabel(typ string) (title, kind string) {
 		return "Refund", "Refund"
 	case "adjustment":
 		return "Adjustment", "Adjustment"
+	case "deposit_ach":
+		return "Bank deposit", "Deposit"
+	// accounts-api names a chain deposit "deposit" in usd mode; the stored name must not show USDC either.
+	case "deposit", "deposit_usdc":
+		return "Deposit", "Deposit"
 	case "ach_return":
 		return "Bank return", "Return"
 	case "subaccount_allocate":

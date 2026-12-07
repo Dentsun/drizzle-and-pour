@@ -5,7 +5,8 @@ info:
   description: >-
     The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the sub-accounts scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
-    email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error. The token decides the customer: an account
+    email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error,
+    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned, invalid_display_name. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -15,8 +16,8 @@ paths:
       operationId: createCustomer
       summary: Sign up. Creates the customer, the USD account and its ledger account.
       description: >-
-        Idempotency-Key is required. The same key with the same email and password replays the stored reply; the same
-        key with a different body is 409 idempotency_conflict. Only 201 replies are stored.
+        Idempotency-Key is required. The same key with the same email, password and display name replays the stored
+        reply; the same key with a different body is 409 idempotency_conflict. Only 201 replies are stored.
       security: []
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -25,7 +26,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Credentials'
+              $ref: '#/components/schemas/SignUp'
       responses:
         '201':
           description: Created, or the stored reply of the same request.
@@ -37,6 +38,12 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+        '422':
+          description: The display name is empty after trimming, longer than 100 characters or has control characters (reason invalid_display_name).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/Error'
         '503':
@@ -89,6 +96,64 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateAccount
+      summary: Set the account mode, usd or usdc_visible.
+      description: >-
+        Customer token only: a client token is 403 forbidden, because the mode is not a client's to change. The mode
+        decides what the customer sees. In usd nothing in the API or the dashboard shows an address, a transaction hash
+        or the word USDC; in usdc_visible the deposit-address route answers. Setting the mode the account already has
+        changes nothing and answers 200 with the account, so a repeat is safe and no Idempotency-Key is needed. A mode
+        that is not one of the two is 422 invalid_mode.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountPatch'
+            example:
+              mode: usdc_visible
+      responses:
+        '200':
+          description: The account after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example:
+                id: 0190a1b2-c3d4-7e5f-8a6b-000000000001
+                customer_id: 0190a1b2-c3d4-7e5f-8a6b-0000000000c1
+                currency: USD
+                mode: usdc_visible
+                status: active
+                funding_source: custodial
+                posted_minor: 10000
+                held_minor: 0
+                available_minor: 10000
+                overdrawn: false
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: The mode is not usd or usdc_visible (invalid_mode).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                reason: invalid_mode
+                message: mode must be usd or usdc_visible
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /v1/accounts/{id}/transactions:
     get:
       operationId: listAccountTransactions
@@ -121,6 +186,38 @@ paths:
         '400':
           $ref: '#/components/responses/Error'
         '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/deposit-address:
+    get:
+      operationId: getDepositAddress
+      summary: The account's USDC deposit address, in usdc_visible mode only.
+      description: >-
+        Customer token only (a client token is 403). This is the only place an address is returned. It answers 200 in
+        usdc_visible; in usd it answers 404 not_found, the same as an account that does not exist, so a page cannot tell
+        that the account has a crypto side. The first call creates the address at treasury, and a repeat returns the
+        same one.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The deposit address.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositAddress'
+              example:
+                address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
@@ -640,6 +737,88 @@ paths:
           $ref: '#/components/responses/Error'
         '500':
           $ref: '#/components/responses/Error'
+  /v1/webhooks/bank:
+    post:
+      operationId: receiveBankWebhook
+      summary: An ACH deposit or return from the bank.
+      description: >-
+        Called by bank-sim, never by a customer or a client. It carries no bearer token. The body is signed:
+        X-Drizzle-Signature is "sha256=" and the lowercase hex of HMAC-SHA256 over the raw request bytes, keyed by
+        DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET. There is no timestamp; the bank transfer ID is the dedupe key. A bad or
+        missing signature is 401 invalid_signature and touches nothing, before any database write. A deposit credits the
+        account once per bank_transfer_id: the first delivery answers 200 applied and every repeat, concurrent ones
+        included, answers 200 duplicate with no second posting. A return names an existing deposit in return_of and
+        reverses the whole of it: a deposit is returned at most once, and amount_minor must equal the deposit's amount.
+        A repeat of the same return_id answers 200 duplicate; it may leave the available balance negative, which the
+        account read then flags as overdrawn. A return of a deposit that was never applied is 422 unknown_transfer, a
+        return whose amount differs from its deposit's is 422 amount_mismatch, a return of a deposit that already has an
+        applied return under another return_id is 422 already_returned, and a deposit for an account that does not
+        exist is 422 unknown_account. bank-sim retries only on 5xx, network errors and 422 unknown_transfer (a return
+        that arrives before its deposit); any other 4xx is permanent, ends the delivery and is not retried. A ledger that
+        cannot be reached is 503 ledger_unavailable, which bank-sim retries.
+      security:
+        - bankSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BankWebhook'
+            examples:
+              deposit:
+                value:
+                  type: deposit
+                  bank_transfer_id: bt_0190a1b2c3d47e5f8a6b7c8d9e0f1a2b
+                  account_id: 0190a1b2-c3d4-7e5f-8a6b-000000000001
+                  amount_minor: 10000
+              return:
+                value:
+                  type: return
+                  return_id: ret_0190a1b2c3d47e5f8a6b7c8d9e0f1a2b
+                  return_of: bt_0190a1b2c3d47e5f8a6b7c8d9e0f1a2b
+                  amount_minor: 10000
+      responses:
+        '200':
+          description: Applied now, or already applied by an earlier delivery.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankWebhookResult'
+              example:
+                status: applied
+        '400':
+          description: The body is not valid JSON or does not match a deposit or a return (invalid_request).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                reason: invalid_request
+                message: body is not a deposit or a return
+        '401':
+          description: The signature is missing or does not match (invalid_signature).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                reason: invalid_signature
+                message: signature does not match
+        '422':
+          description: >-
+            The message is well formed but cannot be applied: unknown_transfer, amount_mismatch,
+            already_returned or unknown_account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                reason: unknown_transfer
+                message: return_of names no applied deposit
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearerAuth:
@@ -649,6 +828,11 @@ components:
     clientBasic:
       type: http
       scheme: basic
+    bankSignature:
+      type: apiKey
+      in: header
+      name: X-Drizzle-Signature
+      description: 'sha256= and the lowercase hex HMAC-SHA256 of the raw body, keyed by the shared webhook secret.'
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -710,6 +894,18 @@ components:
         password:
           type: string
           description: 8 to 128 bytes.
+    SignUp:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          description: 8 to 128 bytes.
+        display_name:
+          type: string
+          description: Optional. 1 to 100 characters after trimming, with no control characters. It cannot be changed afterwards.
     Customer:
       type: object
       required: [customer_id, account_id, email]
@@ -722,6 +918,9 @@ components:
           format: uuid
         email:
           type: string
+        display_name:
+          type: string
+          description: The trimmed name given at sign-up. Absent when none was given.
     Session:
       type: object
       required: [access_token, token_type, expires_in]
@@ -736,7 +935,7 @@ components:
           description: Seconds.
     Account:
       type: object
-      required: [id, customer_id, currency, mode, status, funding_source, posted_minor, held_minor, available_minor]
+      required: [id, customer_id, currency, mode, status, funding_source, posted_minor, held_minor, available_minor, overdrawn]
       properties:
         id:
           type: string
@@ -764,6 +963,81 @@ components:
         available_minor:
           type: integer
           format: int64
+          description: Can be negative after an ACH return, as clearing can also leave it.
+        overdrawn:
+          type: boolean
+          description: True when available_minor is below zero. Computed at read time, never stored.
+    AccountPatch:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          description: usd or usdc_visible. Any other value is 422 invalid_mode.
+    DepositAddress:
+      type: object
+      required: [address]
+      properties:
+        address:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+    BankWebhook:
+      oneOf:
+        - $ref: '#/components/schemas/BankDeposit'
+        - $ref: '#/components/schemas/BankReturn'
+      discriminator:
+        propertyName: type
+        mapping:
+          deposit: '#/components/schemas/BankDeposit'
+          return: '#/components/schemas/BankReturn'
+    BankDeposit:
+      type: object
+      required: [type, bank_transfer_id, account_id, amount_minor]
+      properties:
+        type:
+          type: string
+          enum: [deposit]
+        bank_transfer_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The dedupe key. Every delivery of one transfer carries the same value.
+        account_id:
+          type: string
+          format: uuid
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+    BankReturn:
+      type: object
+      required: [type, return_id, return_of, amount_minor]
+      properties:
+        type:
+          type: string
+          enum: [return]
+        return_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The return's own ID and dedupe key. The ledger key is "achr:<return_id>".
+        return_of:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The bank_transfer_id of the deposit being returned.
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+    BankWebhookResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [applied, duplicate]
     Transaction:
       type: object
       required: [id, type, business_date, amount_minor, created_at]
@@ -775,7 +1049,8 @@ components:
           type: string
           description: >-
             The posting type, such as adjustment, capture or clearing. A move between the main balance and a
-            sub-account is subaccount_allocate or subaccount_return.
+            sub-account is subaccount_allocate or subaccount_return. A deposit from the chain is deposit_usdc in
+            usdc_visible mode and deposit in usd mode, which names no USDC.
         business_date:
           type: string
           description: YYYY-MM-DD.
@@ -786,6 +1061,13 @@ components:
         created_at:
           type: string
           format: date-time
+        merchant_name:
+          type: string
+          description: Who was paid, from the card event of the transaction's lifecycle. Absent when unknown.
+        subaccount_id:
+          type: string
+          format: uuid
+          description: The sub-account a subaccount_allocate or subaccount_return moved money to or from. Absent otherwise.
     Hold:
       type: object
       required: [id, lifecycle_id, held_minor, expires_at, created_at]
@@ -804,6 +1086,9 @@ components:
         created_at:
           type: string
           format: date-time
+        merchant_name:
+          type: string
+          description: Who is being paid, from the card event. Absent when unknown.
     ActivityPage:
       type: object
       required: [holds, transactions]
@@ -991,7 +1276,28 @@ components:
         balance:
           allOf:
             - $ref: '#/components/schemas/Balance'
-          description: The sub-account's balance. Present on GET only.
+          description: The sub-account's balance. Present on GET and the list only.
+        card:
+          allOf:
+            - $ref: '#/components/schemas/CardSummary'
+          description: The sub-account's open card, never its number. Present on GET and the list only, and only once a card is issued.
+        last_used_at:
+          type: string
+          format: date-time
+          description: The time of the latest card authorization. Present on GET and the list only, and absent when never used.
+        transactions_7d:
+          type: integer
+          format: int64
+          description: Card transactions in the last seven UTC days, today included. Present on GET and the list only.
+    CardSummary:
+      type: object
+      required: [last4, status]
+      properties:
+        last4:
+          type: string
+        status:
+          type: string
+          enum: [active, frozen, closed]
     SubaccountWithCard:
       type: object
       required: [subaccount]
@@ -1026,6 +1332,9 @@ components:
         email:
           type: string
           description: The customer's email. Present only when the token is the customer's own, never an API client's.
+        display_name:
+          type: string
+          description: Present only when the token is the customer's own and a name was given at sign-up.
     ApiClientRequest:
       type: object
       required: [name, scopes]

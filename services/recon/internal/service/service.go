@@ -1,5 +1,5 @@
-// Package service implements recon.v1.ReconService: a run reads the date from pour, the ledger, treasury and the
-// network's advice, checks it (package match) and stores the run and the exceptions it opens.
+// Package service implements recon.v1.ReconService: a run reads the date from pour, the ledger, treasury, the
+// network's advice and the bank's statement, checks it (package match) and stores the run and the exceptions it opens.
 package service
 
 import (
@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,9 +39,11 @@ type Deps struct {
 	Ledger   ledgerv1.LedgerServiceClient
 	Pour     pourv1.PourServiceClient
 	Treasury treasuryv1.TreasuryServiceClient
-	// HTTP and NetworkSimURL read the network's settlement advice.
+	// HTTP reads the network's settlement advice from NetworkSimURL and the bank's statement from BankSimURL. An empty
+	// BankSimURL runs without the bank leg.
 	HTTP          *http.Client
 	NetworkSimURL string
+	BankSimURL    string
 }
 
 // Service is the ReconService server.
@@ -112,7 +115,8 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, date time.Time, key str
 	if err != nil {
 		return nil, err
 	}
-	findings := append(match.Check(day), stale(prev, day.Chain.GetPending())...)
+	pending := slices.Concat(day.Chain.GetPending(), match.BankPending(day))
+	findings := append(match.Check(day), stale(prev, pending)...)
 	now := s.clock.Now()
 	var opened int32
 	for _, f := range findings {
@@ -132,14 +136,14 @@ func (s *Service) record(ctx context.Context, tx pgx.Tx, date time.Time, key str
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range day.Chain.GetPending() {
+	for _, p := range pending {
 		if err := q.InsertPending(ctx, db.InsertPendingParams{RunID: id, Kind: p.GetKind(), Ref: p.GetRef(), AmountBase: p.GetAmountBase()}); err != nil {
 			return nil, err
 		}
 	}
 	ev, err := outbox.Enveloped("recon", day.Date, "recon.completed", now, otel.Traceparent(ctx), &eventsv1.ReconCompleted{
 		BusinessDate: day.Date, RunNo: runNo, BlockNumber: day.Chain.GetBlockNumber(), ExceptionsOpened: opened,
-		PendingCount: int32(len(day.Chain.GetPending())), //nolint:gosec // G115: a pending list never nears 2^31 items
+		PendingCount: int32(len(pending)), //nolint:gosec // G115: a pending list never nears 2^31 items
 	})
 	if err != nil {
 		return nil, err
@@ -185,20 +189,43 @@ func stored(ctx context.Context, q *db.Queries, run db.ReconRun) (*reconv1.Recon
 	return out, nil
 }
 
-// read takes the chain at the newest block with 10 confirmations first, then the ledger, then the rest of the day. The
-// ledger is read without as_of: the ledger refuses an as_of ahead of its database clock, and recon's clock may be.
+// read takes the chain at the newest block with 10 confirmations first, then the ledger's balances in one trial
+// balance, then the ledger's bank_cash transactions and the bank's statement, then the rest of the day. The bank
+// records an entry before the ledger posts it, so with bank_cash read before the statement every posted entry is on
+// the statement, and anything recorded between the two is in flight on the bank's side, which the bank leg explains.
+// The ledger is read without as_of: the ledger refuses an as_of ahead of its database clock, and recon's clock may be.
 func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	chain, err := s.deps.Treasury.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
 	if err != nil {
 		return match.Day{}, unavailable("treasury", err)
 	}
-	var assets match.Assets
-	for code, dst := range map[string]*int64{"treasury_usdc": &assets.TreasuryUSDCMinor, "deposit_usdc": &assets.DepositUSDCMinor} {
-		b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: code}})
-		if err != nil {
+	tb, err := s.deps.Ledger.TrialBalance(ctx, &ledgerv1.TrialBalanceRequest{})
+	if err != nil {
+		return match.Day{}, unavailable("ledger", err)
+	}
+	ids := map[string]string{}
+	for _, a := range tb.GetAccounts() {
+		ids[a.GetAccountCode()] = a.GetAccountId()
+	}
+	var bank *match.Statement
+	var bankCash []*ledgerv1.Transaction
+	if s.deps.BankSimURL != "" {
+		var err error
+		if bankCash, err = s.transactions(ctx, ids["bank_cash"]); err != nil {
 			return match.Day{}, unavailable("ledger", err)
 		}
-		*dst = b.GetBalance().GetPostedMinor()
+		// The closing balance is cumulative, like bank_cash, so it is read for today: the business date would miss
+		// the bank's entries since.
+		// shortcut: only today's entries can be in flight, so one still unposted from yesterday (or cut by bank-sim's
+		// clock onto the next day) is a bank_mismatch; read the previous day's entries too if webhooks lag past midnight.
+		bank = &match.Statement{}
+		found, err := s.getJSON(ctx, s.deps.BankSimURL+"/v1/statements/"+s.clock.Now().UTC().Format(queue.DateLayout), bank)
+		if err == nil && !found {
+			err = errors.New("no statement")
+		}
+		if err != nil {
+			return match.Day{}, unavailable("bank-sim", err)
+		}
 	}
 	batch, err := s.deps.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
 	if status.Code(err) == codes.NotFound {
@@ -211,73 +238,80 @@ func (s *Service) read(ctx context.Context, date string) (match.Day, error) {
 	if err != nil {
 		return match.Day{}, unavailable("pour", err)
 	}
-	np, err := s.networkPayable(ctx)
+	np := map[string]*ledgerv1.Transaction{}
+	txs, err := s.transactions(ctx, ids["network_payable"])
 	if err != nil {
 		return match.Day{}, unavailable("ledger", err)
 	}
-	advice, err := s.advice(ctx, date)
+	for _, tx := range txs {
+		np[tx.GetId()] = tx
+	}
+	advice := &match.Advice{}
+	found, err := s.getJSON(ctx, s.deps.NetworkSimURL+"/v1/settlement-advice/"+url.PathEscape(date), advice)
 	if err != nil {
 		return match.Day{}, unavailable("network-sim", err)
 	}
+	if !found {
+		advice = nil
+	}
+	// The batch names its current intent: after an operator's retry it is settlement:<date>:<n>, not the first one.
 	var transfer *treasuryv1.Transfer
-	t, err := s.deps.Treasury.GetTransfer(ctx, &treasuryv1.GetTransferRequest{IntentKey: "settlement:" + date})
-	switch {
-	case err == nil:
-		transfer = t.GetTransfer()
-	case status.Code(err) != codes.NotFound:
-		return match.Day{}, unavailable("treasury", err)
+	if key := batch.GetBatch().GetTransferIntentKey(); key != "" {
+		t, err := s.deps.Treasury.GetTransfer(ctx, &treasuryv1.GetTransferRequest{IntentKey: key})
+		switch {
+		case err == nil:
+			transfer = t.GetTransfer()
+		case status.Code(err) != codes.NotFound:
+			return match.Day{}, unavailable("treasury", err)
+		}
 	}
 	return match.Day{
 		Date: date, Batch: batch.GetBatch(), Records: records.GetRecords(), NetworkPayable: np, Advice: advice,
-		Transfer: transfer, Chain: chain, Ledger: assets,
+		Transfer: transfer, Chain: chain, Ledger: match.LedgerBalances(tb.GetAccounts()), Bank: bank, BankCash: bankCash,
 	}, nil
 }
 
-// networkPayable reads every transaction on network_payable.
+// transactions reads every transaction on the ledger account; none for an account the trial balance did not list.
 // shortcut: it pages the account's whole history on each run; add a ledger read by transaction ID when that gets slow.
-func (s *Service) networkPayable(ctx context.Context) (map[string]*ledgerv1.Transaction, error) {
-	b, err := s.deps.Ledger.GetBalance(ctx, &ledgerv1.GetBalanceRequest{Account: &ledgerv1.GetBalanceRequest_AccountCode{AccountCode: "network_payable"}})
-	if err != nil {
-		return nil, err
+func (s *Service) transactions(ctx context.Context, accountID string) ([]*ledgerv1.Transaction, error) {
+	var out []*ledgerv1.Transaction
+	if accountID == "" {
+		return out, nil
 	}
-	out := map[string]*ledgerv1.Transaction{}
 	page := ""
 	for {
-		resp, err := s.deps.Ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{Limit: 200, PageToken: page, AccountId: b.GetBalance().GetAccountId()})
+		resp, err := s.deps.Ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{Limit: 200, PageToken: page, AccountId: accountID})
 		if err != nil {
 			return nil, err
 		}
-		for _, tx := range resp.GetTransactions() {
-			out[tx.GetId()] = tx
-		}
+		out = append(out, resp.GetTransactions()...)
 		if page = resp.GetNextPageToken(); page == "" {
 			return out, nil
 		}
 	}
 }
 
-// advice fetches the network's settlement advice; nil when the network has none for the date.
-func (s *Service) advice(ctx context.Context, date string) (*match.Advice, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.deps.NetworkSimURL+"/v1/settlement-advice/"+url.PathEscape(date), nil)
+// getJSON decodes a 200 reply into out; found is false on a 404.
+func (s *Service) getJSON(ctx context.Context, u string, out any) (found bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	resp, err := s.deps.HTTP.Do(req) //nolint:gosec // G704: the configured network-sim URL
+	resp, err := s.deps.HTTP.Do(req) //nolint:gosec // G704: a configured simulator URL
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusNotFound:
-		return nil, nil
+		return false, nil
 	case http.StatusOK:
-		var a match.Advice
-		if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
-			return nil, fmt.Errorf("decode settlement advice: %w", err)
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return false, fmt.Errorf("decode %s: %w", u, err)
 		}
-		return &a, nil
+		return true, nil
 	}
-	return nil, fmt.Errorf("settlement advice: status %d", resp.StatusCode)
+	return false, fmt.Errorf("%s: status %d", u, resp.StatusCode)
 }
 
 // ListExceptions returns the exceptions in the order they opened, filtered by date and status when given.

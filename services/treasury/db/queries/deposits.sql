@@ -50,12 +50,13 @@ update deposits set status = 'credited', updated_at = @now
 where tx_hash = @tx_hash and log_index = @log_index and status = 'confirmed';
 
 -- name: ListToSweep :many
--- A sweep whose transfer failed or was cancelled ended for good and waits for the operator: starting it again after
--- Temporal forgot the closed run would send that intent a second time.
+-- A sweep whose transfer failed, was cancelled or ended unverified ended for good and waits for the operator: starting
+-- it again after Temporal forgot the closed run would send that intent a second time (an unverified one may still mine
+-- on its nonce).
 select d.* from deposits d where d.status = 'credited' and d.kind = 'deposit'
   and not exists (
     select 1 from transfers t
-    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled')
+    where t.intent_key = 'sweep:' || d.tx_hash || ':' || d.log_index and t.status in ('failed', 'cancelled', 'unverified')
   )
 order by d.block_number, d.tx_hash, d.log_index;
 
@@ -86,9 +87,13 @@ select (coalesce(sum(dust_base) filter (where status in ('credited', 'swept')), 
 from deposits where block_number <= sqlc.arg(block)::bigint and kind <> 'sweep';
 
 -- name: ListPendingDeposits :many
--- Inflows on chain at or below a block that the ledger has not been told about yet.
+-- Inflows on chain at or below a block that the ledger has not been told about yet. A ramp transfer is never posted by
+-- the scanner: it stays pending until its order is confirmed, which is when the Ramp workflow has posted ramp_in.
 select tx_hash, log_index, amount_base from deposits
 where block_number <= sqlc.arg(block)::bigint and status in ('detected', 'confirmed') and kind <> 'sweep'
+  and not (kind = 'ramp' and exists (
+    select 1 from ramp_orders o where o.provider_tx_hash = deposits.tx_hash and o.status = 'confirmed'
+  ))
 order by block_number, tx_hash, log_index;
 
 -- name: ListPendingTransfers :many

@@ -1,0 +1,80 @@
+# The only chain client: the gRPC server, the Transfer and Sweep worker and the block scanner in one binary. The chain
+# URL comes from the overlay (Anvil in the local one; a testnet URL carries its provider key, so the hosted overlay will
+# read it from a Secret). Boot exits while no token is deployed or the signer is not answering, and the pod restarts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: treasury
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: treasury
+  template:
+    metadata:
+      labels:
+        app: treasury
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: treasury
+          image: drizzle-and-pour-treasury:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_TREASURY_ADDR
+              value: 0.0.0.0:9131
+            - name: DRIZZLE_TREASURY_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_TREASURY_PG_PASSWORD
+            - name: DRIZZLE_TEMPORAL_TARGET
+              value: temporal:7233
+            - name: DRIZZLE_SIGNER_TARGET
+              value: signer:9141
+            - name: DRIZZLE_LEDGER_TARGET
+              value: ledger:9101
+            - name: DRIZZLE_TREASURY_RAMP_BANK_SIM_URL
+              value: http://bank-sim:9161
+            # The signer link is the one mutual TLS link; ledger stays plaintext inside the cluster.
+            - name: DRIZZLE_TREASURY_TLS_CERT
+              value: /certs/treasury.pem
+            - name: DRIZZLE_TREASURY_TLS_KEY
+              value: /certs/treasury-key.pem
+            - name: DRIZZLE_TREASURY_TLS_CA
+              value: /certs/ca.pem
+          ports:
+            - containerPort: 9131
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9131"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: certs
+          secret:
+            secretName: mtls-certs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: treasury
+spec:
+  selector:
+    app: treasury
+  ports:
+    - port: 9131

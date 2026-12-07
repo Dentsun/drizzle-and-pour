@@ -21,8 +21,9 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// SettlementConfirmed (settlement.confirmed): the day's net was paid on chain, the settlement was posted to the ledger
-// and the network confirmed it.
+// SettlementConfirmed (settlement.confirmed): the day's net was paid: our transfer confirmed on chain and the settlement
+// was posted to the ledger. The network's confirmation may still be missing; if it does not come in time, a
+// settlement.exception{network_unconfirmed} records that.
 type SettlementConfirmed struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate      string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -92,7 +93,8 @@ func (x *SettlementConfirmed) GetTxHash() string {
 }
 
 // SettlementBlocked (settlement.blocked): the close stopped and waits for an operator's ResumeDay. reason is the
-// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall or transfer_failed.
+// batch's block_reason: unknown_card, advice_mismatch, liquidity_shortfall, transfer_failed, transfer_cancelled or
+// transfer_unverified.
 type SettlementBlocked struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -146,9 +148,11 @@ func (x *SettlementBlocked) GetReason() string {
 }
 
 // SettlementException (settlement.exception): a settlement step found a difference. type is advice_mismatch (the
-// network's advice differs from the day's net), liquidity_shortfall (treasury holds less than needed) or
-// network_unconfirmed (the network did not confirm the payment in time; the close goes on and does not block).
-// expected_minor is what Drizzle needs or computed and actual_minor what it found; both are 0 for network_unconfirmed.
+// network's advice differs from the day's net), liquidity_shortfall (treasury holds less than needed),
+// ramp_failed (the Ramp order for the shortfall failed three times; published once when the failed order blocks the
+// day) or network_unconfirmed (the network did not confirm the payment in time; the close goes on and does not
+// block). expected_minor is what Drizzle needs or computed and actual_minor what it found; both are 0 for
+// network_unconfirmed. For ramp_failed, expected_minor is the shortfall treasury reported and actual_minor is 0.
 type SettlementException struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`

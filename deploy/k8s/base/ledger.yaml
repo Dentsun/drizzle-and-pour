@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ledger
+  template:
+    metadata:
+      labels:
+        app: ledger
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: ledger
+          image: drizzle-and-pour-ledger:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_LEDGER_ADDR
+              value: 0.0.0.0:9101
+            - name: DRIZZLE_LEDGER_METRICS_ADDR
+              value: 0.0.0.0:9102
+            - name: DRIZZLE_LEDGER_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_LEDGER_PG_PASSWORD
+          ports:
+            - containerPort: 9101
+            - containerPort: 9102
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9101"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger
+spec:
+  selector:
+    app: ledger
+  ports:
+    - name: grpc
+      port: 9101
+    - name: metrics
+      port: 9102

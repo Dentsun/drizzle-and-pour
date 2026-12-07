@@ -14,7 +14,10 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,6 +27,7 @@ import (
 	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/treasurytest"
 )
@@ -518,4 +522,220 @@ func TestTransfer_SignerRefused_CancelsNonce_NextTransferConfirms(t *testing.T) 
 			Nonce: uint64(b.Nonce), TxHash: ob.TxHash, BlockNumber: ob.BlockNumber, //nolint:gosec // G115: as above
 		}},
 	)
+}
+
+// runTransfer runs the whole Transfer workflow on e's real activities, mining ten blocks whenever Await starts, and
+// returns the workflow's error.
+func runTransfer(t *testing.T, e *treasurytest.Env, key string) error {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.RegisterActivity(e.Acts)
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info.ActivityType.Name == "Await" {
+			e.Anvil.Mine(10)
+		}
+	})
+	env.ExecuteWorkflow(transfer.Transfer, key)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("workflow did not complete")
+	}
+	return env.GetWorkflowError()
+}
+
+func TestTransfer_BadReceipt_NeverLeftSubmitted(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 400)
+	// The signed call data still moves the planned amount, so the mined Transfer log no longer matches the row.
+	if _, err := e.DB.Owner.Exec(context.Background(), `update transfers set amount_base = amount_base + 1 where intent_key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+
+	err := runTransfer(t, e, key)
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeUnverified {
+		t.Fatalf("workflow error = %v, want an application error of type %s", err, transfer.ErrTypeUnverified)
+	}
+	if s := e.Transfer(t, key).Status; s != "unverified" {
+		t.Fatalf("status %s after %v, want unverified, never left submitted", s, err)
+	}
+	requireEvents(t, e, treasurytest.Event{AggregateID: key, Type: "transfer.failed", Payload: &eventsv1.TransferFailed{
+		IntentKey: key, Reason: "unverified", Kind: "settlement", BusinessDate: "2026-12-05",
+	}})
+}
+
+func requireUnverifiedOutcome(t *testing.T, o transfer.Outcome, err error) {
+	t.Helper()
+	if err != nil || o.Verdict != transfer.Unverified {
+		t.Fatalf("await = %+v, %v, want unverified and no error", o, err)
+	}
+}
+
+// markUnverified runs MarkUnverified twice, the second as a retry after the commit.
+func markUnverified(t *testing.T, e *treasurytest.Env, key string) {
+	t.Helper()
+	for range 2 {
+		if err := e.Acts.MarkUnverified(context.Background(), key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func unverifiedEvent(key, kind, date string) treasurytest.Event {
+	return treasurytest.Event{AggregateID: key, Type: "transfer.failed", Payload: &eventsv1.TransferFailed{
+		IntentKey: key, Reason: "unverified", Kind: kind, BusinessDate: date,
+	}}
+}
+
+func TestTransfer_ForeignReceipt_Unverified(t *testing.T) {
+	e := treasurytest.Start(t)
+	planned := e.Settle(t, key, recipient(t), 300)
+	// Another transaction from the treasury key takes the nonce first, so the transfer can never have a receipt.
+	other := "cancel:" + key
+	if err := db.New(e.DB.Owner).InsertCancel(context.Background(), db.InsertCancelParams{
+		IntentKey: other, Address: planned.FromAddress, Nonce: planned.Nonce, GasLimit: 21_000, Now: e.Clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.SignAndSubmit(t, other, 1)
+	e.Anvil.Mine(10)
+
+	e.SignAndSubmit(t, key, 1)
+	e.Anvil.Mine(1)
+	o, err := e.Acts.Await(context.Background(), key)
+	requireUnverifiedOutcome(t, o, err)
+}
+
+func TestTransfer_WaitTimeout_Unverified(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	e.SignAndSubmit(t, key, 1)
+	e.Clock.Advance(e.Acts.ConfirmTimeout)
+
+	o, err := e.Acts.Await(context.Background(), key)
+	requireUnverifiedOutcome(t, o, err)
+	markUnverified(t, e, key)
+	if s := e.Transfer(t, key).Status; s != "unverified" {
+		t.Fatalf("status %s, want unverified", s)
+	}
+	requireEvents(t, e, unverifiedEvent(key, "settlement", "2026-12-05"))
+}
+
+func TestTransfer_ResignCap_Unverified(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	n := e.Acts.MaxAttempts
+	for i := 1; i <= n; i++ {
+		e.SignAndSubmit(t, key, i)
+		e.Clock.Advance(e.Acts.StuckAfter)
+		o, err := e.Acts.Await(context.Background(), key)
+		if i < n {
+			if err != nil || o.Verdict != transfer.Stuck {
+				t.Fatalf("attempt %d: await = %+v, %v, want stuck", i, o, err)
+			}
+			continue
+		}
+		requireUnverifiedOutcome(t, o, err)
+	}
+	if got := e.Signer.Signings(); got != n {
+		t.Fatalf("the signer signed %d times, want %d", got, n)
+	}
+	if got := len(e.Attempts(t, key)); got != n {
+		t.Fatalf("%d attempts, want %d: none past the cap", got, n)
+	}
+}
+
+func cancelRows(t *testing.T, e *treasurytest.Env, key string) int {
+	t.Helper()
+	var n int
+	if err := e.DB.Owner.QueryRow(context.Background(), `select count(*) from transfers where intent_key = $1`, "cancel:"+key).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func requireRefused(t *testing.T, err error) {
+	t.Helper()
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != transfer.ErrTypeRefused {
+		t.Fatalf("sign: %v, want %s", err, transfer.ErrTypeRefused)
+	}
+}
+
+func TestTransfer_RefusalOnRetry_Unverified(t *testing.T) {
+	e := treasurytest.Start(t)
+	to := recipient(t)
+	e.Settle(t, key, to, 300)
+	e.SignAndSubmit(t, key, 1)
+	e.Clock.Advance(e.Acts.StuckAfter)
+	if o, err := e.Acts.Await(context.Background(), key); err != nil || o.Verdict != transfer.Stuck {
+		t.Fatalf("await = %+v, %v, want stuck", o, err)
+	}
+	e.Signer.Refuse(to, signerv1.SignerReason_SIGNER_REASON_RECIPIENT_NOT_ALLOWED)
+	_, err := e.Acts.Sign(context.Background(), key, 2)
+	requireRefused(t, err)
+
+	markUnverified(t, e, key)
+	if s := e.Transfer(t, key).Status; s != "unverified" {
+		t.Fatalf("status %s, want unverified", s)
+	}
+	requireEvents(t, e, unverifiedEvent(key, "settlement", "2026-12-05"))
+	if n := cancelRows(t, e, key); n != 0 {
+		t.Fatalf("%d cancel rows, want none: attempt 1 may still be mined on the nonce", n)
+	}
+}
+
+func TestTransfer_RefusalOnCancel_Unverified(t *testing.T) {
+	e := treasurytest.Start(t)
+	to := recipient(t)
+	e.Settle(t, key, to, 300)
+	e.Signer.Refuse(to, signerv1.SignerReason_SIGNER_REASON_RECIPIENT_NOT_ALLOWED)
+	_, err := e.Acts.Sign(context.Background(), key, 1)
+	requireRefused(t, err)
+	cancelKey, err := e.Acts.Refuse(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Signer.Refuse(e.Treasury, signerv1.SignerReason_SIGNER_REASON_RECIPIENT_NOT_ALLOWED)
+	_, err = e.Acts.Sign(context.Background(), cancelKey, 1)
+	requireRefused(t, err)
+
+	markUnverified(t, e, cancelKey)
+	if c := e.Transfer(t, cancelKey); c.Status != "unverified" || c.Kind != "cancel" {
+		t.Fatalf("cancel row is %s %s, want an unverified cancel", c.Status, c.Kind)
+	}
+	if s := e.Transfer(t, key).Status; s != "cancelled" {
+		t.Fatalf("the refused intent is %s, want it still cancelled", s)
+	}
+	requireEvents(t, e,
+		treasurytest.Event{AggregateID: key, Type: "transfer.failed", Payload: &eventsv1.TransferFailed{
+			IntentKey: key, Reason: "refused", CancelIntentKey: cancelKey, Kind: "settlement", BusinessDate: "2026-12-05",
+		}},
+		unverifiedEvent(cancelKey, "cancel", "2026-12-06"), // a cancel key carries no date: the clock's UTC day
+	)
+}
+
+func TestTransfer_Unverified_EventAndStatusInOneTransaction(t *testing.T) {
+	e := treasurytest.Start(t)
+	e.Settle(t, key, recipient(t), 300)
+	e.SignAndSubmit(t, key, 1)
+	if _, err := e.DB.Owner.Exec(context.Background(), `revoke insert on outbox from treasury_app`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Acts.MarkUnverified(context.Background(), key); err == nil {
+		t.Fatal("MarkUnverified succeeded without the outbox, want an error")
+	}
+	if s := e.Transfer(t, key).Status; s != "submitted" {
+		t.Fatalf("status %s after the event failed, want submitted: status and event commit together", s)
+	}
+	requireEvents(t, e)
+
+	if _, err := e.DB.Owner.Exec(context.Background(), `grant insert on outbox to treasury_app`); err != nil {
+		t.Fatal(err)
+	}
+	markUnverified(t, e, key)
+	if s := e.Transfer(t, key).Status; s != "unverified" {
+		t.Fatalf("status %s, want unverified", s)
+	}
+	requireEvents(t, e, unverifiedEvent(key, "settlement", "2026-12-05"))
 }

@@ -20,7 +20,7 @@ With `bank-sim` in place, recon can compare the books with the bank as well as w
 
 ## Decision
 
-- Bank leg: the closing balance on the bank's statement for the run's date must equal ledger `bank_cash` exactly, in cents. Otherwise recon records `bank_mismatch`, with the expected and actual amounts.
+- Bank leg: the closing balance on the bank's statement must equal ledger `bank_cash` exactly, in cents. Otherwise recon records `bank_mismatch`, with the expected and actual amounts. The closing balance is cumulative, so recon reads the statement for its own day (UTC), not the business date.
 - A bank transfer with no ledger posting yet is a pending item. If it is still pending at the next run, it becomes `pending_stale`, which is the existing rule.
 - INV-8, checked at each run and by a minute job: the sum of `customer:*` credits, times 10,000, must be at most (`treasury_usdc` plus `deposit_usdc`) times 10,000, plus `dust_base`, plus (`bank_cash` plus `ramp_in_transit`) times 10,000. All values are base units taken from ledger balances. A failure records `backing_shortfall`, with liabilities as the expected amount and assets as the actual amount.
 - The minute job exports `drizzle_invariant_ok{invariant="INV-8"}`, which is 1 when the invariant holds and 0 when it does not.

@@ -35,3 +35,6 @@ coverage.*
 
 # Load run reports (make load)
 test/load/results/
+
+# Dev mTLS certificates (make certs, ADR 0083): local only
+deploy/certs/

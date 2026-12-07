@@ -1,7 +1,10 @@
 package sim
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -66,5 +69,19 @@ func TestLoadRequest_Validate(t *testing.T) {
 		} else if strings.Contains(err.Error(), card.PAN) {
 			t.Errorf("%s: the error repeats a card number", name)
 		}
+	}
+}
+
+func TestTokenRequest_LogsNeverHoldTheCardNumber(t *testing.T) {
+	var in TokenRequest
+	in.Card = TokenCard{Number: "9999420000000012", Expiry: "2912"}
+	in.Allowance.MerchantID = "SHOP30000000001"
+	var buf bytes.Buffer
+	for _, h := range []slog.Handler{slog.NewTextHandler(&buf, nil), slog.NewJSONHandler(&buf, nil)} {
+		slog.New(h).Info("x", "request", in, "card", in.Card)
+	}
+	fmt.Fprintf(&buf, "%v %+v %#v %s", in, in, in, in.Card)
+	if out := buf.String(); strings.Contains(out, "999942000000") || !strings.Contains(out, "0012") || !strings.Contains(out, "SHOP30000000001") {
+		t.Errorf("want the last four and the merchant only, got:\n%s", out)
 	}
 }

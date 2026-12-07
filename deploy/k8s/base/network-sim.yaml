@@ -1,0 +1,58 @@
+# The card network simulator. Its chain settings (the settlement watcher reads the token's logs) come from the overlay:
+# Anvil's in the local one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: network-sim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: network-sim
+  template:
+    metadata:
+      labels:
+        app: network-sim
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: network-sim
+          image: drizzle-and-pour-network-sim:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_NETWORK_SIM_ADDR
+              value: 0.0.0.0:8091
+            - name: DRIZZLE_NETWORK_SIM_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_NETWORK_SIM_PG_PASSWORD
+            - name: DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR
+              value: card-auth:8583
+          ports:
+            - containerPort: 8091
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:8091"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: network-sim
+spec:
+  selector:
+    app: network-sim
+  ports:
+    - port: 8091

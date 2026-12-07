@@ -41,17 +41,23 @@ type standIns struct {
 	netFor      dayclose.FileRef
 	netFails    int
 
-	net             dayclose.Net
-	unknownCard     bool // ComputeNet answers blocked while set
-	adviceMismatch  bool // CheckAdvice answers a mismatch while set
-	liquidityShort  int  // EnsureLiquidity fails retryably this many times
-	sendFails       int  // SendSettlement fails this many times after treasury stored the intent
-	sends           []dayclose.SendInput
-	transferPending int  // WaitTransfer fails retryably this many times
-	transferFailed  bool // WaitTransfer answers failed while set
-	posts           []dayclose.PostInput
-	unconfirmed     bool
-	confirmSince    time.Time
+	net                dayclose.Net
+	unknownCard        bool     // ComputeNet answers blocked while set
+	adviceMismatch     bool     // CheckAdvice answers a mismatch while set
+	liquidityShort     int      // EnsureLiquidity fails retryably this many times
+	liquidity          []string // then answers these in order: "failed" (ramp_failed, non-retryable) or "pending" (retryable)
+	rearms             []int32  // the Rearm of every EnsureLiquidity call
+	sendFails          int      // SendSettlement fails this many times after treasury stored the intent
+	sends              []dayclose.SendInput
+	transferPending    int                                // WaitTransfer fails retryably this many times
+	transferFailed     bool                               // WaitTransfer answers failed while set
+	transferUnverified bool                               // WaitTransfer answers unverified while set
+	transferCancelled  bool                               // WaitTransfer answers cancelled while set
+	waits              map[string]dayclose.TransferResult // WaitTransfer's answer per intent key, before the flags above
+	waitKeys           []string
+	posts              []dayclose.PostInput
+	unconfirmed        bool
+	confirmSince       time.Time
 }
 
 func newStandIns() *standIns { return &standIns{net: dayclose.Net{NetMinor: netPaid}} }
@@ -122,11 +128,20 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 	})
 	reg("EnsureLiquidity", func(_ context.Context, in dayclose.LiquidityInput) error {
 		s.calls, s.keys = append(s.calls, "EnsureLiquidity"), append(s.keys, in.Key)
+		s.rearms = append(s.rearms, in.Rearm)
 		if s.liquidityShort > 0 {
 			s.liquidityShort--
 			return errors.New("treasury is short")
 		}
-		return nil
+		if len(s.liquidity) == 0 {
+			return nil
+		}
+		answer := s.liquidity[0]
+		s.liquidity = s.liquidity[1:]
+		if answer == "failed" {
+			return temporal.NewNonRetryableApplicationError("ramp order failed", dayclose.ErrTypeRampFailed, nil)
+		}
+		return errors.New("ramp order in progress")
 	})
 	reg("SendSettlement", func(_ context.Context, in dayclose.SendInput) error {
 		s.calls, s.keys = append(s.calls, "SendSettlement"), append(s.keys, in.Key)
@@ -138,7 +153,10 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		return nil
 	})
 	reg("WaitTransfer", func(_ context.Context, in dayclose.TransferInput) (dayclose.TransferResult, error) {
-		s.calls = append(s.calls, "WaitTransfer")
+		s.calls, s.waitKeys = append(s.calls, "WaitTransfer"), append(s.waitKeys, in.Key)
+		if r, ok := s.waits[in.Key]; ok {
+			return r, nil
+		}
 		if s.transferPending > 0 {
 			s.transferPending--
 			return dayclose.TransferResult{}, errors.New("transfer submitted, not confirmed yet")
@@ -146,10 +164,24 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		if s.transferFailed {
 			return dayclose.TransferResult{Failed: true}, nil
 		}
+		if s.transferUnverified {
+			return dayclose.TransferResult{Unverified: true}, nil
+		}
+		if s.transferCancelled {
+			return dayclose.TransferResult{Cancelled: true}, nil
+		}
 		return dayclose.TransferResult{TxHash: txHash}, nil
 	})
 	reg("BlockTransferFailed", func(_ context.Context, _ string) error {
 		s.calls = append(s.calls, "BlockTransferFailed")
+		return nil
+	})
+	reg("BlockTransferUnverified", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "BlockTransferUnverified")
+		return nil
+	})
+	reg("BlockTransferCancelled", func(_ context.Context, _ string) error {
+		s.calls = append(s.calls, "BlockTransferCancelled")
 		return nil
 	})
 	reg("PostSettlement", func(_ context.Context, in dayclose.PostInput) error {
@@ -344,6 +376,62 @@ func TestDailyClose_RetryAfterSendSettlement_OneTransfer(t *testing.T) {
 	}
 }
 
+// A failed Ramp order stops the close until an operator resumes; each resume re-arms the order once, by asking again
+// with the next rearm count.
+func TestRamp_ResumeAfterFailed_RearmsOnce(t *testing.T) {
+	s := newStandIns()
+	s.liquidity = []string{"failed", "failed"}
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			if !slices.Equal(s.rearms, []int32{0}) {
+				t.Errorf("rearms before the first resume = %v, want one call with 0 and a wait", s.rearms)
+			}
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			if !slices.Equal(s.rearms, []int32{0, 1}) {
+				t.Errorf("rearms before the second resume = %v, want 0 then 1 and a wait", s.rearms)
+			}
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, 2*time.Hour)
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.rearms, []int32{0, 1, 2}) {
+		t.Fatalf("rearms = %v, want 0, 1, 2: one more per resume", s.rearms)
+	}
+	requireCalls(t, s.calls, joined(closeSteps[:7], []string{"EnsureLiquidity", "EnsureLiquidity"}, settleSteps[2:])...)
+}
+
+// A resume sent while the re-armed order is still working (the batch stays blocked, so ResumeDay accepts it: a double
+// click, or a retry after a lost reply) must not re-arm the order again when it fails again.
+func TestRamp_ResumeDuringRearmedOrder_DoesNotApproveTheNextFailure(t *testing.T) {
+	s := newStandIns()
+	s.liquidity = []string{"failed", "pending", "pending", "pending", "pending", "pending", "pending", "pending", "failed"}
+	waitsAfter := func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, nil) }, time.Hour)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, nil) }, time.Hour+10*time.Second)
+		env.RegisterDelayedCallback(func() {
+			if len(s.liquidity) != 0 {
+				t.Errorf("%d scripted answers left, want the second failure reached", len(s.liquidity))
+			}
+			for _, r := range s.rearms[1:] {
+				if r != 1 {
+					t.Errorf("rearms = %v, want 1 after the first failure and no re-arm without a resume after the second", s.rearms)
+					break
+				}
+			}
+			env.CancelWorkflow()
+		}, 3*time.Hour)
+	}
+	env := start(t, s, waitsAfter)
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting for a new resume after the second failure", err)
+	}
+}
+
 func TestDailyClose_AdviceMismatch_BlocksAndPaysNothing(t *testing.T) {
 	s := newStandIns()
 	s.adviceMismatch = true
@@ -411,6 +499,30 @@ func TestDailyClose_TransferFailed_Blocks(t *testing.T) {
 	}
 	if len(s.sends) != 1 {
 		t.Fatalf("%d SendSettlement calls, want 1: a failed transfer is never sent again", len(s.sends))
+	}
+}
+
+func TestDailyClose_UnverifiedTransfer_BlocksDay(t *testing.T) {
+	s := newStandIns()
+	s.transferUnverified = true
+	blocked := []string{"FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+		"EnsureLiquidity", "SendSettlement", "WaitTransfer", "BlockTransferUnverified"}
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, blocked...)
+			env.SignalWorkflow(dayclose.ResumeSignal, nil)
+		}, time.Hour)
+		env.RegisterDelayedCallback(func() {
+			requireCalls(t, s.calls, joined(blocked, []string{"WaitTransfer", "BlockTransferUnverified"})...)
+			env.CancelWorkflow()
+		}, 2*time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting on the unverified transfer", err)
+	}
+	if len(s.sends) != 1 {
+		t.Fatalf("%d SendSettlement calls, want 1: an unverified transfer is never sent again", len(s.sends))
 	}
 }
 
@@ -482,6 +594,87 @@ func TestDailyClose_StaleResumeDoesNotPreapproveALaterBlock(t *testing.T) {
 	var canceled *temporal.CanceledError
 	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
 		t.Fatalf("workflow error = %v, want still waiting on the failed transfer", err)
+	}
+}
+
+func TestDailyClose_RetryKeySignal_SendsNewIntentAndPostsIt(t *testing.T) {
+	s := newStandIns()
+	first, retry := "settlement:"+date, "settlement:"+date+":2"
+	s.waits = map[string]dayclose.TransferResult{first: {Failed: true}}
+	err := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, retry) }, time.Hour)
+	}).GetWorkflowError()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice", "EnsureLiquidity",
+		"SendSettlement", "WaitTransfer", "BlockTransferFailed", "SendSettlement", "WaitTransfer", "PostSettlement", "ConfirmSettled", "RunRecon")
+	want := dayclose.SendInput{Key: retry, BusinessDate: date, To: address, NetMinor: netPaid}
+	if len(s.sends) != 2 || s.sends[1] != want {
+		t.Fatalf("SendSettlement calls = %+v, want the first, then %+v: the same net to the same address", s.sends, want)
+	}
+	if !slices.Equal(s.waitKeys, []string{first, retry}) {
+		t.Fatalf("WaitTransfer keys = %v, want %s then %s", s.waitKeys, first, retry)
+	}
+	post := dayclose.PostInput{Key: "stl:" + date, BusinessDate: date, NetMinor: netPaid, IntentKey: retry, TxHash: txHash}
+	if len(s.posts) != 1 || s.posts[0] != post {
+		t.Fatalf("PostSettlement calls = %+v, want one %+v", s.posts, post)
+	}
+}
+
+func TestDailyClose_RetryKeysBufferedTogether_NewestWinsOlderIgnored(t *testing.T) {
+	s := newStandIns()
+	first, third := "settlement:"+date, "settlement:"+date+":3"
+	s.waits = map[string]dayclose.TransferResult{first: {Failed: true}}
+	err := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(dayclose.ResumeSignal, third)
+			env.SignalWorkflow(dayclose.ResumeSignal, "settlement:"+date+":2") // older than :3, so ignored
+		}, time.Hour)
+	}).GetWorkflowError()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sends) != 2 || s.sends[1].Key != third {
+		t.Fatalf("SendSettlement calls = %+v, want the first, then %s only", s.sends, third)
+	}
+	if !slices.Equal(s.waitKeys, []string{first, third}) {
+		t.Fatalf("WaitTransfer keys = %v, want %s then %s", s.waitKeys, first, third)
+	}
+}
+
+func TestDailyClose_ResumeWithOtherDateOrOlderKey_Ignored(t *testing.T) {
+	s := newStandIns()
+	s.transferFailed = true
+	env := start(t, s, func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, "settlement:2026-12-04:2") }, time.Hour)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, "settlement:"+date) }, 2*time.Hour)
+		env.RegisterDelayedCallback(func() { env.SignalWorkflow(dayclose.ResumeSignal, "settlement:"+date+":02") }, 3*time.Hour)
+		env.RegisterDelayedCallback(func() {
+			if n := countIn(s.calls, "WaitTransfer"); n != 4 {
+				t.Errorf("%d WaitTransfer calls, want 4: each resume re-checks the same transfer", n)
+			}
+			env.CancelWorkflow()
+		}, 4*time.Hour)
+	})
+	var canceled *temporal.CanceledError
+	if err := env.GetWorkflowError(); !errors.As(err, &canceled) {
+		t.Fatalf("workflow error = %v, want still waiting on the failed transfer", err)
+	}
+	if len(s.sends) != 1 {
+		t.Fatalf("SendSettlement calls = %+v, want only the first: no signal named a later intent of this date", s.sends)
+	}
+}
+
+func TestDailyClose_CancelledTransfer_BlocksTransferCancelled(t *testing.T) {
+	s := newStandIns()
+	s.transferCancelled = true
+	waitsForResume(t, s, func() {
+		requireCalls(t, s.calls, "FetchFile", "ValidateFile", "PostRecords", "ExpireHolds", "ComputeNet", "CheckAdvice",
+			"EnsureLiquidity", "SendSettlement", "WaitTransfer", "BlockTransferCancelled")
+	})
+	if len(s.posts) != 0 {
+		t.Fatalf("PostSettlement calls = %+v, want none: a cancelled transfer paid nothing", s.posts)
 	}
 }
 

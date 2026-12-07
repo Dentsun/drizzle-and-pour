@@ -1,0 +1,63 @@
+# The simulated bank (ADR 0089). It sends each ACH webhook to accounts-api until it answers 2xx, signed with the
+# drizzle-app Secret's DRIZZLE_BANK_SIM_WEBHOOK_SECRET, the value accounts-api verifies with.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bank-sim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bank-sim
+  template:
+    metadata:
+      labels:
+        app: bank-sim
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: bank-sim
+          image: drizzle-and-pour-bank-sim:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://otel-collector:4318
+            - name: DRIZZLE_BANK_SIM_ADDR
+              value: 0.0.0.0:9161
+            - name: DRIZZLE_BANK_SIM_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_BANK_SIM_PG_PASSWORD
+            - name: DRIZZLE_BANK_SIM_WEBHOOK_URL
+              value: http://accounts-api:8090/v1/webhooks/bank
+            - name: DRIZZLE_BANK_SIM_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_BANK_SIM_WEBHOOK_SECRET
+          ports:
+            - containerPort: 9161
+          readinessProbe:
+            exec:
+              command: ["/probe", "127.0.0.1:9161"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bank-sim
+spec:
+  selector:
+    app: bank-sim
+  ports:
+    - port: 9161

@@ -1,0 +1,56 @@
+# The Compose configuration files as ConfigMaps for the Kubernetes manifests (deploy/k8s, ADR 0094), so a cluster mounts
+# the same files Compose does. Kustomize reads generator files only from below a kustomization, hence this file here;
+# Compose ignores it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: postgres-init
+    files:
+      - postgres/init/01-databases.sql
+      - postgres/init/02-ledger-role.sh
+      - postgres/init/03-accounts-role.sh
+      - postgres/init/04-policy-role.sh
+      - postgres/init/05-card-auth-role.sh
+      - postgres/init/06-network-sim-role.sh
+      - postgres/init/07-pour-role.sh
+      - postgres/init/08-signer-role.sh
+      - postgres/init/09-treasury-role.sh
+      - postgres/init/10-recon-role.sh
+      - postgres/init/11-bank-sim-role.sh
+  - name: debezium
+    files:
+      - debezium/register.sh
+      - debezium/outbox.json
+      - debezium/outbox-accounts.json
+      - debezium/outbox-card-auth.json
+      - debezium/outbox-pour.json
+      - debezium/outbox-recon.json
+      - debezium/outbox-treasury.json
+  - name: temporal-scripts
+    files:
+      - temporal/setup-schema.sh
+      - temporal/create-namespace.sh
+  - name: temporal-dynamic-config
+    files:
+      - temporal/development-sql.yaml
+  - name: otel-collector
+    files:
+      - obs/otel-collector.yml
+  - name: tempo
+    files:
+      - obs/tempo.yml
+  - name: grafana-datasources
+    files:
+      - obs/grafana/provisioning/datasources/datasources.yml
+  - name: grafana-dashboard-provider
+    files:
+      - obs/grafana/provisioning/dashboards/dashboards.yml
+  - name: grafana-alerting
+    files:
+      - obs/grafana/provisioning/alerting/rules.yml
+  - name: grafana-dashboards
+    files:
+      - obs/grafana/dashboards/authorization.json
+      - obs/grafana/dashboards/ledger.json
+      - obs/grafana/dashboards/pour.json
+      - obs/grafana/dashboards/treasury.json

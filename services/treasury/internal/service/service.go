@@ -26,6 +26,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/db"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/ramp"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/transfer"
 )
 
@@ -47,6 +48,8 @@ type Options struct {
 	Clock       clock.Clock
 	// Signer creates the deposit keys.
 	Signer signerv1.SignerServiceClient
+	// Ramp is true when a ramp provider is configured: a short EnsureLiquidity then buys the shortfall.
+	Ramp bool
 }
 
 // Service is the TreasuryService server.
@@ -65,11 +68,12 @@ func New(pool *pgxpool.Pool, c chain.Adapter, wf Starter, o Options) *Service {
 
 // SendSettlement stores the settlement intent with its nonce, starts its Transfer workflow and returns the stored row
 // without waiting for the chain. The intent key is the workflow ID under REJECT_DUPLICATE, so a repeat, even a
-// concurrent one or one after a start that failed, makes no second intent, nonce or run (INV-7).
+// concurrent one or one after a start that failed, makes no second intent, nonce or run (INV-7). A retry key is
+// refused while another intent of its date can still confirm.
 func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettlementRequest) (*treasuryv1.SendSettlementResponse, error) {
 	key := req.GetIntentKey()
 	if _, ok := transfer.SettlementDate(key); !ok {
-		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>"`)
+		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>" or "settlement:<YYYY-MM-DD>:<n>"`)
 	}
 	if !common.IsHexAddress(req.GetToAddress()) {
 		return nil, status.Error(codes.InvalidArgument, "to_address must be a 0x-prefixed hex address")
@@ -89,6 +93,8 @@ func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettle
 	switch {
 	case errors.Is(err, transfer.ErrIntentMismatch):
 		return nil, status.Error(codes.FailedPrecondition, "this intent key was used with another amount or recipient")
+	case errors.Is(err, transfer.ErrSettlementOpen):
+		return nil, status.Error(codes.FailedPrecondition, "another settlement intent of this business date can still confirm")
 	case errors.Is(err, transfer.ErrChain):
 		slog.Warn("treasury: plan settlement", "intent_key", key, "err", err)
 		return nil, status.Error(codes.Unavailable, "the chain cannot be reached; retry")
@@ -107,6 +113,47 @@ func (s *Service) SendSettlement(ctx context.Context, req *treasuryv1.SendSettle
 	return &treasuryv1.SendSettlementResponse{Transfer: transferOf(row)}, nil
 }
 
+// CancelUnverified runs the operator's recovery of an unverified settlement transfer (transfer.CancelUnverified) and,
+// whenever the transfer is cancelling, starts its Resolve workflow under "cancel:<intent_key>" with REJECT_DUPLICATE,
+// so a repeat sends no second cancel. A refusal is FailedPrecondition whose message starts with its reason.
+func (s *Service) CancelUnverified(ctx context.Context, req *treasuryv1.CancelUnverifiedRequest) (*treasuryv1.CancelUnverifiedResponse, error) {
+	key := req.GetIntentKey()
+	if _, ok := transfer.SettlementDate(key); !ok {
+		return nil, status.Error(codes.InvalidArgument, `intent_key must be "settlement:<YYYY-MM-DD>" or "settlement:<YYYY-MM-DD>:<n>"`)
+	}
+	row, err := transfer.CancelUnverified(ctx, s.pool, s.chain, s.o.Clock, s.o.Confirmations, key)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, status.Error(codes.NotFound, "no transfer has this intent key")
+	case errors.Is(err, transfer.ErrNotUnverified), errors.Is(err, transfer.ErrStillPending), errors.Is(err, transfer.ErrNonceUsed),
+		errors.Is(err, transfer.ErrBadReceipt), errors.Is(err, transfer.ErrCancelUnverified):
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, transfer.ErrChain):
+		slog.Warn("treasury: cancel unverified", "intent_key", key, "err", err)
+		return nil, status.Error(codes.Unavailable, "the chain cannot be reached; retry")
+	case err != nil:
+		return nil, internal("cancel unverified", err)
+	}
+	cancelKey := "cancel:" + key
+	if row.Status == transfer.Cancelling {
+		_, err = s.wf.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+			ID: cancelKey, TaskQueue: s.o.TaskQueue, WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		}, transfer.Resolve, key)
+		var done *serviceerror.WorkflowExecutionAlreadyStarted
+		if err != nil && !errors.As(err, &done) {
+			slog.Warn("treasury: start resolve", "intent_key", key, "err", err)
+			return nil, status.Error(codes.Unavailable, "the cancel is stored but could not be started; retry")
+		}
+	}
+	resp := &treasuryv1.CancelUnverifiedResponse{Transfer: transferOf(row)}
+	if _, err := db.New(s.pool).GetTransfer(ctx, cancelKey); err == nil {
+		resp.CancelIntentKey = cancelKey
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, internal("cancel unverified", err)
+	}
+	return resp, nil
+}
+
 // GetTransfer returns the stored transfer; NotFound for an unknown key.
 func (s *Service) GetTransfer(ctx context.Context, req *treasuryv1.GetTransferRequest) (*treasuryv1.GetTransferResponse, error) {
 	row, err := db.New(s.pool).GetTransfer(ctx, req.GetIntentKey())
@@ -119,11 +166,14 @@ func (s *Service) GetTransfer(ctx context.Context, req *treasuryv1.GetTransferRe
 	return &treasuryv1.GetTransferResponse{Transfer: transferOf(row)}, nil
 }
 
-// EnsureLiquidity compares treasury's whole cents of USDC at the newest final block with the net plus the buffer. It
-// moves no money.
+// EnsureLiquidity compares treasury's whole cents of USDC at the newest final block with the net plus the buffer. With
+// the ramp off it moves no money. With it on, a short call stores the date's one Ramp order for the shortfall (a later
+// call keeps the stored amount), re-arms a failed order when rearm is above the order's count, and starts the order's
+// Ramp workflow while it is in progress; a ready call only reports an existing order.
 func (s *Service) EnsureLiquidity(ctx context.Context, req *treasuryv1.EnsureLiquidityRequest) (*treasuryv1.EnsureLiquidityResponse, error) {
-	date, ok := strings.CutPrefix(req.GetIntentKey(), "liq:")
-	if _, err := time.Parse("2006-01-02", date); !ok || err != nil {
+	day, ok := strings.CutPrefix(req.GetIntentKey(), "liq:")
+	date, err := time.Parse("2006-01-02", day)
+	if !ok || err != nil {
 		return nil, status.Error(codes.InvalidArgument, `intent_key must be "liq:<YYYY-MM-DD>"`)
 	}
 	if req.GetNetMinor() < 0 || req.GetNetMinor() > math.MaxInt64-s.o.BufferMinor {
@@ -141,11 +191,60 @@ func (s *Service) EnsureLiquidity(ctx context.Context, req *treasuryv1.EnsureLiq
 	}
 	cents, _ := usdc.SplitBase(base)
 	need := req.GetNetMinor() + s.o.BufferMinor
-	resp := &treasuryv1.EnsureLiquidityResponse{Ready: cents >= need, BalanceMinor: cents}
+	resp := &treasuryv1.EnsureLiquidityResponse{Ready: cents >= need, BalanceMinor: cents, RampStatus: ramp.StatusNone}
 	if !resp.Ready {
 		resp.ShortfallMinor = need - cents
 	}
+	if !s.o.Ramp {
+		return resp, nil
+	}
+	o, err := s.rampOrder(ctx, req, date, resp)
+	if err != nil {
+		return nil, err
+	}
+	if o != nil {
+		resp.RampStatus, resp.RampOrderKey = ramp.Status(o), o.IntentKey
+	}
 	return resp, nil
+}
+
+// rampOrder is the liquidity key's Ramp order, nil when there is none. A ready answer only reads it. A short one plans
+// it, re-arms it for a new operator resume, and starts its workflow while it is in progress, even for a stored order:
+// an earlier call may have stored it and then failed to start.
+func (s *Service) rampOrder(ctx context.Context, req *treasuryv1.EnsureLiquidityRequest, date time.Time, resp *treasuryv1.EnsureLiquidityResponse) (*db.RampOrder, error) {
+	key := ramp.Key(req.GetIntentKey())
+	if resp.GetReady() {
+		o, err := db.New(s.pool).GetRampOrder(ctx, key)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, internal("ensure liquidity", err)
+		}
+		return &o, nil
+	}
+	now := s.o.Clock.Now()
+	o, err := ramp.Plan(ctx, s.pool, key, date, resp.GetShortfallMinor(), now)
+	if err != nil {
+		return nil, internal("ensure liquidity", err)
+	}
+	if req.GetRearm() > 0 {
+		if o, _, err = ramp.Rearm(ctx, s.pool, key, req.GetRearm(), now); err != nil {
+			return nil, internal("ensure liquidity", err)
+		}
+	}
+	if !ramp.InProgress(o) {
+		return &o, nil
+	}
+	_, err = s.wf.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID: key, TaskQueue: s.o.TaskQueue, WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, ramp.Ramp, key)
+	var running *serviceerror.WorkflowExecutionAlreadyStarted
+	if err != nil && !errors.As(err, &running) {
+		slog.Warn("treasury: start ramp", "intent_key", key, "err", err)
+		return nil, status.Error(codes.Unavailable, "the order is stored but could not be started; retry")
+	}
+	return &o, nil
 }
 
 func transferOf(t db.Transfer) *treasuryv1.Transfer {

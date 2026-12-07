@@ -24,12 +24,13 @@ const (
 // capture queues a purchase clearing record on network-sim's open business date, as a scripted merchant would. The
 // control route does not cap it at the authorized amount, so it can clear a tip.
 func (a *app) capture(ctx context.Context, args []string) error {
-	var lifecycle, amount string
+	var lifecycle, amount, key string
 	final := true
 	if _, err := flags("capture", args, []string{"lifecycle", "amount"}, func(fs *flag.FlagSet) {
 		fs.StringVar(&lifecycle, "lifecycle", "", "")
 		fs.StringVar(&amount, "amount", "", "")
 		fs.BoolVar(&final, "final", true, "")
+		fs.StringVar(&key, "key", "", "")
 	}); err != nil {
 		return err
 	}
@@ -40,12 +41,15 @@ func (a *app) capture(ctx context.Context, args []string) error {
 	if cents == 0 {
 		return usageError{"capture: the amount must be above zero"}
 	}
+	if key == "" {
+		key = uuid.NewString()
+	}
 	var out struct {
 		CaptureID    string `json:"capture_id"`
 		BusinessDate string `json:"business_date"`
 	}
 	body := map[string]any{"lifecycle_id": lifecycle, "amount_minor": cents, "final": final}
-	if err := a.call(ctx, "POST", a.simURL+"/v1/captures", "", uuid.NewString(), body, &out); err != nil {
+	if err := a.call(ctx, "POST", a.simURL+"/v1/captures", "", key, body, &out); err != nil {
 		return err
 	}
 	a.printf("capture_id %s\nbusiness_date %s\n", out.CaptureID, out.BusinessDate)

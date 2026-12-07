@@ -2,7 +2,7 @@
 
 A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
-> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) are built and run end to end on a local chain (Anvil with a mock USDC). The bank leg and the ramp (M6) are not. Testnet only, no real cards or money.
+> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) and USD account mode with a simulated bank, ACH and the just-in-time ramp (M6) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). Testnet only, no real cards or money.
 
 ## Two paths: Drizzle and Pour
 
@@ -49,7 +49,7 @@ flowchart TB
 
   net -->|"ISO 8583"| ca
   bank -->|ACH| api
-  shop -->|"acquirer API, REST"| net
+  shop -->|"acquirer API, REST<br/>(payment tokens from the payer's browser)"| net
   net -->|"watches its settlement wallet"| chain
   allow -->|"sub-account API, client token"| api
   ca --> pol
@@ -61,7 +61,8 @@ flowchart TB
   pr -->|"liquidity, settlement transfer"| tre
   pr -->|"run recon"| rec
   rec -->|"on-chain balances"| tre
-  tre --> sig
+  rec -->|statement| bank
+  tre -->|"sign, mTLS"| sig
   tre -->|USDC| chain
   tre -->|"deposits, sweeps"| led
   tre -->|ramp| bank
@@ -77,8 +78,9 @@ flowchart TB
 
 Not drawn, to keep the picture readable:
 
-- **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy` and `ledger` consume them, and the dashboard will use them for live updates (from M7; v0 polls `accounts-api`, ADR 0058).
-- **Read-only and ops calls:** `recon` reads `ledger`, `treasury` and `pour`. The dashboard reads `accounts-api` only for now (v0, ADR 0058); its ops view will read `ledger`, `pour` and `recon`. `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056).
+- **Events:** `card-auth`, `ledger`, `accounts-api`, `treasury`, `pour` and `recon` each write events to their own outbox table, and Debezium publishes them to Kafka. `policy`, `ledger`, `recon` and `accounts-api` consume them (accounts-api reads card events for activity and merchant names, ADR 0096), and the dashboard will use them for live updates (from M7; v0 polls `accounts-api`, ADR 0058).
+- **Read-only and ops calls:** `recon` reads `ledger`, `treasury`, `pour` and `bank-sim`. The dashboard reads `accounts-api` (v0, ADR 0058) and sends its Add funds transfers to `bank-sim`; its ops view reads `ledger`, `pour` and `recon` and moves a blocked day through `pour` (ADR 0095). `drizzlectl` also drives `recon`, `network-sim` and `bank-sim`, and funds accounts by posting to `ledger` over gRPC (operator funding, ADR 0056) or by an ACH transfer from `bank-sim` (`fund --via ach`).
+- **Internal links:** treasury to signer is the one mutual-TLS link (ADR 0083): the signer, which holds the keys, answers only a client with treasury's certificate. Every other internal link is plaintext inside the private network.
 - **Smaller calls:** `accounts-api` asks `treasury` for deposit addresses, `pour` asks `policy` to resolve force posts, `pour` runs `recon`, and `recon` reads the bank statement.
 
 ### Drizzle: one tap
@@ -123,7 +125,7 @@ sequenceDiagram
   PR->>N: fetch the settlement advice, compare its net
   Note over PR: net zero: settled, nothing paid. Negative: receivable. Either way straight to recon
   PR->>T: EnsureLiquidity (liq:date): net plus buffer on chain?
-  Note over PR,T: short: blocked (liquidity_shortfall) until an operator tops treasury up; the ramp from the bank comes in M6
+  Note over PR,T: short: treasury's Ramp order (ramp:liq:date) debits the bank once and the mock provider sends the shortfall; the close waits for it. A failed order blocks the day (liquidity_shortfall, ramp_failed) until an operator tops treasury up and resumes
   PR->>T: SendSettlement (settlement:date), batch settling
   T->>S: sign the USDC transfer
   T->>CH: submit, wait 10 confirmations
@@ -132,8 +134,8 @@ sequenceDiagram
   O->>PR: GetBatch until settled, receivable or blocked
   CH-->>N: payment seen at 10 confirmations
   PR->>N: GET /v1/settlements/date until settled (bounded wait)
-  PR->>R: Run (recon:date): records, transfer, advice, assets
-  Note over O,R: an unknown card, an advice mismatch or a failed transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks
+  PR->>R: Run (recon:date): records, transfer, advice, assets, bank, INV-8
+  Note over O,R: an unknown card, an advice mismatch, a failed, cancelled or unverified transfer blocks the batch until drizzlectl resume-day (ResumeDay) re-runs the step's checks. After transfer_failed or transfer_cancelled, drizzlectl retry-settlement (RetrySettlement) pays the day once more under settlement:date:n. After transfer_unverified, drizzlectl resolve-unverified (ResolveUnverified) has treasury confirm the transfer or spend its nonce
 ```
 
 ## Repository layout
@@ -153,7 +155,7 @@ platform/        shared Go packages, no business rules
 proto/, gen/     gRPC and event contracts, generated code
 contracts/       Foundry project for the mock USDC token
 deploy/          Docker Compose and k3s manifests
-test/            end-to-end, chaos and load suites
+test/            end-to-end, chaos, load and browser (ui) suites
 docs/adr/        architecture decision records
 ```
 
@@ -168,6 +170,20 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 - Daily three-way reconciliation (ledger, clearing, chain) with an exception queue
 - Idempotency and crash safety: no double hold, posting or on-chain transfer
 - Demo surface: web dashboard and the `drizzlectl` CLI
+
+## Run the demo
+
+`make demo` starts the whole local stack in Compose (Postgres, Kafka, Temporal, the observability stack, Anvil with the mock token and every service), builds `drizzlectl` into `bin/` and runs [`scripts/demo.sh`](scripts/demo.sh). It needs Docker, Make and a POSIX shell (Git Bash on Windows). The script calls `drizzlectl` and nothing else, and tells one story ([ADR 0093](docs/adr/0093-make-demo-is-a-script-over-drizzlectl.md)):
+
+1. Ada signs up and gets a card.
+2. Her bank sends $100.00 by ACH, and the script waits until it is posted.
+3. She taps $4.50 for a coffee, and the issuer holds it.
+4. Three taps are declined: more than she has, a blocked category, over her daily limit.
+5. The same coffee sent three more times is still one purchase.
+6. The merchant clears it at $5.40 with a tip, the day is closed, and treasury pays the net in USDC on the local chain.
+7. The script prints her balance and the links: the dashboard (sign in as `ada@example.test`; the generated password is in the state file the script names), the ops view, Grafana and the Temporal UI.
+
+Running it again is safe. Sign-up replays by email, the bank transfer, the coffee tap and the clearing record carry keys derived from Ada's account and card, and the closed day is remembered, so the second run repeats the checks and changes nothing. The API shows a card number once, so the script keeps the card, the password and the closed day in an owner-only file under `~/.config/drizzlectl-demo/` (set `DRIZZLE_DEMO_STATE` to move it). After `make down STACKS="postgres kafka temporal obs chain services"` the file no longer matches the new database, and the story starts over. `make demo-check` checks the script's syntax and line endings and runs as part of `make test`.
 
 ## Planned stack
 
