@@ -32,6 +32,8 @@ make hosted-down      # deletes that cluster
 make hosted-images    # the images the VM install builds (k3d-up's, less token-deploy)
 ```
 
+The Compose fallback has two more: `make hosted-compose-check` (brings it up locally, runs the reset once and the edge tests through Caddy, takes it down) and `make hosted-compose-down`.
+
 ## The `.secrets` files
 
 `make hosted-secrets` writes these files once, with mode 0600. Each value comes from the environment if it is set there, and is random otherwise. A re-run keeps the files and prints nothing. If only one of `app.env` and `edge.env` exists, it refuses to run.
