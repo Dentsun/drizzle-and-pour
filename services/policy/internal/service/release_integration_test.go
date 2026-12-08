@@ -95,7 +95,7 @@ func TestRelease_Concurrent(t *testing.T) {
 	}
 }
 
-func TestRelease_UnknownReservation_NoOp(t *testing.T) {
+func TestRelease_UnknownReservation_LeavesTombstoneAndCounterUntouched(t *testing.T) {
 	e := newEnv(t)
 	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
 	e.mustAuthorize(tap(s, "L1", "000001", 500))
@@ -104,6 +104,9 @@ func TestRelease_UnknownReservation_NoOp(t *testing.T) {
 
 	if err != nil || resp.ReleasedMinor != 0 || e.d.Used(s.ID) != 500 {
 		t.Fatalf("resp %v, err %v, counter %d; want 0 released, no error and the counter untouched", resp, err, e.d.Used(s.ID))
+	}
+	if status, open := e.d.Reservation("NOPE", "000001"); status != "released" || open != 0 {
+		t.Fatalf("reservation %s with %d open; want the released tombstone", status, open)
 	}
 }
 

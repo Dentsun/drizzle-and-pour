@@ -48,7 +48,7 @@ At the production budgets the line does not yet fit a 20-tap burst inside the de
 - Crash after the hold but before the reply: a network retry or a reversal (through the stale takeover) resolves it, because both paths are keyed by lifecycle ID and STAN; the void loop handles only rows already marked `void_pending`.
 - Panic in a handler: logged (type and stack only), no reply, the connection survives.
 - Shutdown: new messages are dropped, handlers in flight get up to 5 s, then the server closes and the void loop stops. Handler goroutines are unbounded and connections have no read idle timeout (both inherited from `platform/iso8583`, ADR 0046).
-- Known leaks: a stale `in_flight` row with no retry is not swept, and a `policy.Release` that overtakes its `Authorize` leaves a reservation counted (ADR 0045).
+- Known leak: a stale `in_flight` row with no retry is not swept. (A `policy.Release` that overtakes its `Authorize` no longer leaves a reservation counted: closed by ADR 0116.)
 - Nothing logs, returns in an error or puts on a span the card number, its hash or a raw message.
 
 ## Run it
