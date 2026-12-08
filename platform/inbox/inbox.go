@@ -63,7 +63,8 @@ func Prune(ctx context.Context, pool *pgxpool.Pool, before time.Time, batch int)
 	}
 	var total int64
 	for {
-		// No order and no index on processed_at: the scan stops after batch matches, and old rows lead the heap.
+		// shortcut: no index on processed_at, so each batch rescans the rows earlier batches deleted and a run costs about the
+		// square of its rows; add an index or a keyset on the primary key when a day's prune deletes millions.
 		tag, err := pool.Exec(ctx,
 			`delete from inbox where (consumer, event_id) in
 			   (select consumer, event_id from inbox where processed_at < $1 limit $2)`, before, batch)
