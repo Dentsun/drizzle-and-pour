@@ -6,7 +6,7 @@ Before you start: `make demo` on a fresh stack (`make down STACKS="postgres kafk
 
 | Step | Do | Say | Proved by |
 | --- | --- | --- | --- |
-| 1. Sign up | `drizzlectl signup --email ada@example.test`, then `drizzlectl card issue --account <id>` | "Ada gets a dollar account and a normal card. She never sees crypto." | `TestScenario_ApprovedTap_HoldsTheAmount` |
+| 1. Sign up | `drizzlectl signup --email ada@example.test --password <password>`, then `drizzlectl card issue --account <id>` | "Ada gets a dollar account and a normal card. She never sees crypto." | `TestScenario_ApprovedTap_HoldsTheAmount` |
 | 2. Fund | `drizzlectl fund --via ach --account <id> --amount 100.00` | "Her bank sends $100.00. The ledger credits it once, even when the bank sends the same transfer twice." | `TestScenario_BankTransferSentTwice_CreditsOnce` |
 | 3. Tap | `drizzlectl tap --card <number> --expiry <expiry> --amount 4.50 --key coffee` | "A coffee. The answer comes back in under 100 ms and the issuer holds $4.50: posted stays $100.00, available is $95.50." | `TestScenario_ApprovedTap_HoldsTheAmount` |
 | 4. Declines | Tap $400.00; `drizzlectl card update --card <id> --block-mcc 7995 --daily-limit 50.00`, then tap $9.00 with `--merchant SIMCASINO000001` (network-sim's casino) and $50.01 anywhere | "Three declines, each with its own code: not enough money (51), a blocked category (57), over the daily limit (61). None leaves a hold." | `TestScenario_DeclineMatrix_CodesInOrderAndNoHold` |

@@ -112,8 +112,9 @@ var (
 	makeRule   = regexp.MustCompile(`(?m)^([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)[ \t]*:(?:[^=]|$)`)
 	makefiles  = []string{"Makefile"}
 	targetsDir = "make"
-	// siblingTargets are Allowance's and Shop3's, which the VM install README names (deploy/hosted/install).
+	// siblingTargets are Allowance's and Shop3's, which only the VM install README names.
 	siblingTargets = map[string]bool{"images": true, "image": true}
+	siblingReadme  = "deploy/hosted/install/README.md"
 )
 
 func targets(t *testing.T) map[string]bool {
@@ -143,7 +144,7 @@ func TestDocs_MakeTargetsExist(t *testing.T) {
 	for _, f := range readmes(tracked(t)) {
 		for i, line := range strings.Split(read(t, f), "\n") {
 			for _, m := range makeCall.FindAllStringSubmatch(line, -1) {
-				if !have[m[1]] && !siblingTargets[m[1]] {
+				if !have[m[1]] && !(f == siblingReadme && siblingTargets[m[1]]) {
 					t.Errorf("%s:%d names `make %s`, which no Makefile defines", f, i+1, m[1])
 				}
 			}
@@ -152,11 +153,13 @@ func TestDocs_MakeTargetsExist(t *testing.T) {
 }
 
 var (
-	envName   = regexp.MustCompile(`\bDRIZZLE_[A-Z][A-Z0-9_]*`)
-	goLiteral = regexp.MustCompile(`"(DRIZZLE_[A-Z0-9_]*|_[A-Z][A-Z0-9_]+)"`)
+	envName = regexp.MustCompile(`\bDRIZZLE_[A-Z][A-Z0-9_]*`)
+	// composeRead is a Compose interpolation; a manifest that only sets a variable does not read it.
+	composeRead = regexp.MustCompile(`\$\{(DRIZZLE_[A-Z][A-Z0-9_]*)`)
+	goLiteral   = regexp.MustCompile(`"(DRIZZLE_[A-Z0-9_]*|_[A-Z][A-Z0-9_]+)"`)
 )
 
-// envRead returns the variable names code reads: whole names in Go string literals, shell scripts, Makefiles, Compose files and the browser tests, and the
+// envRead returns the variable names code reads: whole names in Go string literals, shell scripts, Makefiles, Compose interpolations and the browser tests, and the
 // prefix and suffix halves a Go call joins (crashpoint.Load("DRIZZLE_POUR", ...) reads <prefix>_CRASH_POINT).
 func envRead(t *testing.T, files []string) (whole map[string]bool, prefixes, suffixes []string) {
 	t.Helper()
@@ -174,7 +177,11 @@ func envRead(t *testing.T, files []string) (whole map[string]bool, prefixes, suf
 					prefixes = append(prefixes, m[1])
 				}
 			}
-		case ext == ".sh", ext == ".mk", f == "Makefile", ext == ".templ", ext == ".yml", ext == ".yaml", ext == ".ts", ext == ".js":
+		case ext == ".yml", ext == ".yaml":
+			for _, m := range composeRead.FindAllStringSubmatch(read(t, f), -1) {
+				whole[m[1]] = true
+			}
+		case ext == ".sh", ext == ".mk", f == "Makefile", ext == ".templ", ext == ".ts", ext == ".js":
 			for _, m := range envName.FindAllString(read(t, f), -1) {
 				whole[m] = true
 			}

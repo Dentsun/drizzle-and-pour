@@ -2,7 +2,7 @@
 
 A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
-> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4), on-chain settlement with reconciliation (M5), USD account mode with a simulated bank, ACH and the just-in-time ramp (M6), and the demo and deploy work (M7: sub-accounts for agents, interchange rules, crash tests, the hosted setup) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). The hosted setup is verified on a local k3d cluster, not yet on a VM. Testnet only, no real cards or money.
+> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4), on-chain settlement with reconciliation (M5), USD account mode with a simulated bank, ACH and the just-in-time ramp (M6) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). The M7 work (agent sub-accounts, interchange rules, crash tests, the hosted setup) is built; the hosted setup's k3d check and the VM install are still to run (see `docs/hosting.md`). Testnet only, no real cards or money.
 
 ## Two paths: Drizzle and Pour
 
@@ -203,7 +203,7 @@ What is reachable from outside:
 | The Temporal UI, the rest of `network-sim` (its control API), and the dashboard's `/ops` | Basic auth, one password |
 | `pour` and `recon` (ops gRPC), `ledger`, `policy`, `card-auth`, `signer`, `treasury`, `bank-sim`, Postgres, Kafka | No route. The ops gRPC checks basic auth inside the service |
 
-The table in `docs/hosting.md` is the only list of exposed paths, and `test/k8s` fails when the manifests and that table differ. A nightly job resets the demo databases and seeds Ada's story, and a second one sends load. The cluster is verified on k3d; the VM install, Let's Encrypt and the Base Sepolia settlement are untested, and `docs/hosting.md` lists what else.
+The table in `docs/hosting.md` is the only list of exposed paths, and `test/k8s` fails when the manifests and that table differ. A nightly job resets the demo databases and seeds Ada's story, and a second one sends load. The k3d check, the VM install, Let's Encrypt and the Base Sepolia settlement have not been run, and `docs/hosting.md` lists what else.
 
 ## Stack
 
@@ -224,7 +224,7 @@ CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit an
 | M4 | Treasury |
 | M5 | Settlement and reconciliation (Pour, part 2) |
 | M6 | USD account mode |
-| M7 | Demo and deploy (built; the VM install and testnet runs are still to do) |
+| M7 | Demo and deploy (built; the k3d check, the VM install and testnet runs are still to do) |
 
 ## Out of scope for v1
 
