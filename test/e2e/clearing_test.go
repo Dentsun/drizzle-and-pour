@@ -59,13 +59,21 @@ func wantNoHolds(t *testing.T, cust harness.Customer) {
 	}
 }
 
-// played funds a card as the scenario needs and plays it: the steps of apps/drizzlectl/scenarios, which check the tap
-// and increment codes, that each day closes, and the customer's balance and holds after each step. The tests below
-// add what only the test stack can read: pour's clearing records, the exception events and the trial balance.
+// played funds an account and, unless the scenario brings its own cards, a card as the scenario needs, and plays it: the
+// steps of apps/drizzlectl/scenarios, which check the codes, that each day closes, and the balances and holds the
+// customer sees after each step. The tests add what only the test stack can read: pour's clearing records, the
+// exception events, the ledger and the trial balance.
 func played(t *testing.T, sc scenarios.Scenario) scenarios.Result {
 	t.Helper()
-	cust, c := funded(t, sc.Funding)
-	return stack.Play(t, sc, cust, c)
+	if !sc.NoCard {
+		cust, c := funded(t, sc.Funding)
+		return stack.Play(t, sc, cust, c)
+	}
+	cust := stack.NewCustomer(t)
+	if sc.Funding > 0 {
+		stack.Fund(t, cust, sc.Funding)
+	}
+	return stack.Play(t, sc, cust, harness.Card{})
 }
 
 // Tip: $4.50 authorized and $5.40 cleared posts $5.40 and ends the hold. The tap is approved and the record is posted,

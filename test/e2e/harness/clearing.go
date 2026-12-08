@@ -21,14 +21,16 @@ const retryBlockedFor = 10 * time.Second
 // Day is one closed business day: what network-sim cut and what pour made of it.
 type Day = scenarios.Day
 
-// Scenarios is how the card scenarios of apps/drizzlectl/scenarios reach this stack.
+// Scenarios is how the scenarios of apps/drizzlectl/scenarios reach this stack. The poll is drizzlectl's, so a wait
+// for policy gets the same minute (scenarios.MaxProbes taps) as ProbeUntil.
 func (s *Stack) Scenarios() scenarios.Stack {
-	return scenarios.Stack{HTTP: http.DefaultClient, NetworkSimURL: s.NetworkSimURL, AccountsURL: s.AccountsURL, CardAuthAddr: cardAuthAddr,
-		Pour: s.Pour, Clock: clock.System(), Poll: 100 * time.Millisecond}
+	return scenarios.Stack{HTTP: http.DefaultClient, NetworkSimURL: s.NetworkSimURL, AccountsURL: s.AccountsURL, BankSimURL: s.BankSimURL,
+		CardAuthAddr: cardAuthAddr, MerchantKey: s.MerchantKey, Pour: s.Pour, Clock: clock.System(), Poll: 250 * time.Millisecond}
 }
 
-// Play runs a card scenario of apps/drizzlectl/scenarios, the steps drizzlectl's scenario command runs, on the customer's
-// funded card. It logs each day it closed and fails the test on the first wrong step.
+// Play runs a scenario of apps/drizzlectl/scenarios, the steps drizzlectl's scenario command runs, on the customer's
+// account and, unless the scenario brings its own cards, funded card. It logs each day it closed and fails the test on
+// the first wrong step.
 func (s *Stack) Play(t testing.TB, sc scenarios.Scenario, cust Customer, c Card) scenarios.Result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute) // hold expiry closes eight days
