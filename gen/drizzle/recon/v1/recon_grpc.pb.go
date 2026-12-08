@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	ReconService_Run_FullMethodName              = "/drizzle.recon.v1.ReconService/Run"
 	ReconService_ListExceptions_FullMethodName   = "/drizzle.recon.v1.ReconService/ListExceptions"
+	ReconService_GetRun_FullMethodName           = "/drizzle.recon.v1.ReconService/GetRun"
 	ReconService_ResolveException_FullMethodName = "/drizzle.recon.v1.ReconService/ResolveException"
 )
 
@@ -37,8 +38,12 @@ type ReconServiceClient interface {
 	// return the first run and open nothing twice; another key starts the next run (run_no + 1).
 	Run(ctx context.Context, in *RunRequest, opts ...grpc.CallOption) (*RunResponse, error)
 	// ListExceptions returns exceptions in the order they opened. An empty business_date means every date, an empty
-	// status means either.
+	// status means either, an empty lifecycle_id means any payment.
 	ListExceptions(ctx context.Context, in *ListExceptionsRequest, opts ...grpc.CallOption) (*ListExceptionsResponse, error)
+	// GetRun returns the latest run for a business date, the one with the highest run_no. It only reads: it starts no
+	// run and opens no exception. NotFound when the date has no run; InvalidArgument for a malformed date. The ops
+	// timeline reads a payment's reconciled stage from it.
+	GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*GetRunResponse, error)
 	// ResolveException closes an exception with the operator's note. A repeat with the same idempotency key returns the
 	// exception unchanged; resolving a resolved exception under another key is FailedPrecondition. NotFound for an
 	// unknown ID.
@@ -73,6 +78,16 @@ func (c *reconServiceClient) ListExceptions(ctx context.Context, in *ListExcepti
 	return out, nil
 }
 
+func (c *reconServiceClient) GetRun(ctx context.Context, in *GetRunRequest, opts ...grpc.CallOption) (*GetRunResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetRunResponse)
+	err := c.cc.Invoke(ctx, ReconService_GetRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *reconServiceClient) ResolveException(ctx context.Context, in *ResolveExceptionRequest, opts ...grpc.CallOption) (*ResolveExceptionResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ResolveExceptionResponse)
@@ -96,8 +111,12 @@ type ReconServiceServer interface {
 	// return the first run and open nothing twice; another key starts the next run (run_no + 1).
 	Run(context.Context, *RunRequest) (*RunResponse, error)
 	// ListExceptions returns exceptions in the order they opened. An empty business_date means every date, an empty
-	// status means either.
+	// status means either, an empty lifecycle_id means any payment.
 	ListExceptions(context.Context, *ListExceptionsRequest) (*ListExceptionsResponse, error)
+	// GetRun returns the latest run for a business date, the one with the highest run_no. It only reads: it starts no
+	// run and opens no exception. NotFound when the date has no run; InvalidArgument for a malformed date. The ops
+	// timeline reads a payment's reconciled stage from it.
+	GetRun(context.Context, *GetRunRequest) (*GetRunResponse, error)
 	// ResolveException closes an exception with the operator's note. A repeat with the same idempotency key returns the
 	// exception unchanged; resolving a resolved exception under another key is FailedPrecondition. NotFound for an
 	// unknown ID.
@@ -117,6 +136,9 @@ func (UnimplementedReconServiceServer) Run(context.Context, *RunRequest) (*RunRe
 }
 func (UnimplementedReconServiceServer) ListExceptions(context.Context, *ListExceptionsRequest) (*ListExceptionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListExceptions not implemented")
+}
+func (UnimplementedReconServiceServer) GetRun(context.Context, *GetRunRequest) (*GetRunResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRun not implemented")
 }
 func (UnimplementedReconServiceServer) ResolveException(context.Context, *ResolveExceptionRequest) (*ResolveExceptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveException not implemented")
@@ -178,6 +200,24 @@ func _ReconService_ListExceptions_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ReconService_GetRun_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRunRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ReconServiceServer).GetRun(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ReconService_GetRun_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ReconServiceServer).GetRun(ctx, req.(*GetRunRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ReconService_ResolveException_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ResolveExceptionRequest)
 	if err := dec(in); err != nil {
@@ -210,6 +250,10 @@ var ReconService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListExceptions",
 			Handler:    _ReconService_ListExceptions_Handler,
+		},
+		{
+			MethodName: "GetRun",
+			Handler:    _ReconService_GetRun_Handler,
 		},
 		{
 			MethodName: "ResolveException",

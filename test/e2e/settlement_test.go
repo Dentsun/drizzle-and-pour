@@ -205,7 +205,33 @@ func TestScenario_ReconCleanDay(t *testing.T) {
 	if again.GetRunNo() < 2 || again.GetExceptionsOpened() != 0 {
 		t.Errorf("rerun %d opened %d, want a later run that opens nothing", again.GetRunNo(), again.GetExceptionsOpened())
 	}
+	wantTimelineStages(t, tap.LifecycleID, d.BusinessDate)
 	wantBalancedLedger(t)
+}
+
+// wantTimelineStages reads what the ops timeline reads for a payment on a settled, reconciled day, each from the service
+// that owns it: a posted clearing record on the date (cleared), the date's batch settled, a recon run for the date, and
+// no open exception naming the payment (reconciled). The hold is captured, which the caller's Capture made so.
+func wantTimelineStages(t *testing.T, lifecycleID, date string) {
+	t.Helper()
+	var posted []string
+	for _, r := range stack.ClearingRecords(t, lifecycleID) {
+		if r.GetStatus() == "posted" {
+			posted = append(posted, r.GetBusinessDate())
+		}
+	}
+	if len(posted) != 1 || posted[0] != date {
+		t.Errorf("payment %s has posted clearing records on %v, want one on %s (cleared)", lifecycleID, posted, date)
+	}
+	if got := stack.Batch(t, date).GetStatus(); got != "settled" {
+		t.Errorf("%s is %s, want settled", date, got)
+	}
+	if run := stack.LatestRun(t, date); run.GetBusinessDate() != date || run.GetRunNo() < 1 {
+		t.Errorf("recon's latest run for %s is %v, want a run for the date", date, run)
+	}
+	if open := stack.OpenExceptionsFor(t, date, lifecycleID); len(open) != 0 {
+		t.Errorf("open exceptions naming %s: %v, want none (reconciled)", lifecycleID, describe(open))
+	}
 }
 
 // Shortfall the bank cannot cover, then a top-up: a day whose net is more than treasury holds above its buffer starts a

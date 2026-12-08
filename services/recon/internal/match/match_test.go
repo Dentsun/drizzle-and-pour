@@ -3,6 +3,7 @@ package match_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -110,6 +111,21 @@ func TestCheck_Records(t *testing.T) {
 				t.Fatalf("findings %v, want [%s]", got, c.want)
 			}
 		})
+	}
+}
+
+// The ops timeline finds a payment's exceptions by its lifecycle ID in the detail.
+func TestCheck_UnmatchedClearing_DetailNamesTheLifecycle(t *testing.T) {
+	missing, wrong := cleanDay(), cleanDay()
+	delete(missing.NetworkPayable, "tx2")
+	missing.Records[1].LifecycleId = "lc-refund"
+	wrong.NetworkPayable["tx1"].Entries[1].AmountMinor = 540
+	wrong.Records[0].LifecycleId = "lc-purchase"
+	for lifecycle, day := range map[string]match.Day{"lc-refund": missing, "lc-purchase": wrong} {
+		got := match.Check(day)
+		if len(got) != 1 || !strings.Contains(got[0].Detail, lifecycle) {
+			t.Errorf("findings %v, want one whose detail names %s", got, lifecycle)
+		}
 	}
 }
 

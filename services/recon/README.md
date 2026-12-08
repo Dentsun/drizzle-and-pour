@@ -8,7 +8,7 @@ The daily match of the ledger against the chain, the network's advice and the ba
 
 ## Interfaces
 
-- **Serves:** gRPC `drizzle.recon.v1.ReconService` on `DRIZZLE_RECON_ADDR` (default `127.0.0.1:9151`): `Run`, `ListExceptions`, `ResolveException`. Ops only, never public.
+- **Serves:** gRPC `drizzle.recon.v1.ReconService` on `DRIZZLE_RECON_ADDR` (default `127.0.0.1:9151`): `Run`, `GetRun`, `ListExceptions`, `ResolveException`. Ops only, never public.
 - **Calls**, read only, never writing to them:
   - `treasury.GetOnChainBalances` and `GetTransfer`: recon's only view of the chain; it has no RPC URL.
   - `ledger.TrialBalance` and `ListTransactions`.
@@ -65,6 +65,8 @@ It also exports `drizzle_replication_slot_lag_bytes{slot}` (WAL each Debezium sl
 ## Failure modes
 
 - **Repeats.** Runs are serialized by an advisory lock. A stored key returns its run, built from the stored rows, without reading anything; a repeat or a concurrent call opens nothing twice. The same key for another date is FailedPrecondition. A new key makes `run_no + 1` with the same findings, and an exception already there, open or resolved, is not opened again (`exceptions_opened` counts only new ones).
+- **`GetRun(business_date)`:** the date's latest run (highest `run_no`), built from its stored rows like a repeat of `Run`; NotFound when the date has no run, InvalidArgument for a malformed date. It only reads. A run is stored in one transaction, so a stored run is a finished one. The dashboard's ops timeline reads a payment's reconciled stage from it (ADR 0111).
+- **`ListExceptions(business_date, status, lifecycle_id)`:** each filter is optional. A `lifecycle_id` keeps the exceptions whose detail names it: `unmatched_clearing` details start `lifecycle <id>: `, and the event-fed record exceptions say `lifecycle <id>`. Exceptions opened before this change lack it in `unmatched_clearing`. The match is a substring scan of the rows the date and status leave, so pass the date (the timeline does); a `lifecycle` column is the upgrade if it must run without one.
 - **A service it reads is down:** `Unavailable` and nothing is stored, so the caller retries. A date pour never closed is FailedPrecondition.
 - **`ResolveException`:** a blank note, an empty key or a malformed ID is InvalidArgument; an unknown ID NotFound. A repeat with the same key returns the exception unchanged; another key on a resolved one is FailedPrecondition. A resolved exception never reopens, even when the next run finds the same difference.
 - **A redelivered event** opens nothing (inbox); a different event about the same (date, type, ref) opens nothing either. An undecodable event is permanent and goes to the dead-letter topic.
