@@ -51,7 +51,7 @@ The basic-auth password is the same for the control paths, the Temporal UI and t
 - `hosted-check` creates cluster `drizzle-hosted` (context `k3d-drizzle-hosted`). It maps Traefik to `127.0.0.1:18080` (HTTP) and `127.0.0.1:18443` (HTTPS). Override them with `HOSTED_HTTP_PORT` and `HOSTED_HTTPS_PORT`.
 - A second cluster on the same ports fails at create time.
 - Run one k3d cluster at a time. Stop the local `drizzle` cluster (`make k3d-down`) and any Compose stack first, because they share the memory.
-- Then run `go test -tags k3d -count=1 -timeout 20m -run TestK3d ./test/k8s/`. The tests call each route from outside the cluster with the route's host name.
+- Then run `go test -tags k3d -count=1 -timeout 60m -run TestK3d ./test/k8s/`. The edge tests call each route from outside the cluster with the route's host name. The nightly-job tests run the reset twice, which takes most of that hour at worst.
 
 ## Nightly jobs
 

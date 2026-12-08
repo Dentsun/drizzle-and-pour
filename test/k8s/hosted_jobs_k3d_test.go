@@ -119,15 +119,17 @@ func TestK3d_NightlyLoadWritesTaps(t *testing.T) {
 	if dbCount(t, "accounts", "select count(*) from cards") == 0 {
 		runCronJob(t, "demo-reset", 20*time.Minute) // the load taps the card the reset seeds
 	}
+	// The load's taps are the only 1-cent ones: the seed's are dollars.
+	const loadApproved = "select count(*) from authorizations where amount_minor = 1 and response_code = '00'"
 	before := dbCount(t, "network_sim", "select count(*) from authorizations")
+	approvedBefore := dbCount(t, "network_sim", loadApproved)
 	runCronJob(t, "demo-load", 10*time.Minute)
 	after := dbCount(t, "network_sim", "select count(*) from authorizations")
 	// The CronJob runs 5 taps a second for 60 seconds; a generator that falls behind may send a few fewer.
 	if after-before < 250 {
 		t.Errorf("the load wrote %d authorizations, want about 300", after-before)
 	}
-	approved := dbCount(t, "network_sim", "select count(*) from authorizations where response_code = '00'")
-	if approved == 0 {
-		t.Error("no tap was approved: the load did not use the seed's card")
+	if dbCount(t, "network_sim", loadApproved) == approvedBefore {
+		t.Error("no load tap was approved: the load did not use the seed's card")
 	}
 }

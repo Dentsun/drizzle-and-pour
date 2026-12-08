@@ -91,7 +91,7 @@ Each repo resets its own demo data; none touches another's databases. The times 
 | Time | Job | Owner |
 | --- | --- | --- |
 | 02:00 | `demo-reset`: Drizzle's demo databases dropped and created again, then Ada's story seeded (`deploy/hosted/jobs`) | Drizzle |
-| 03:00 | Allowance's reset, which re-creates its Drizzle accounts on the fresh Drizzle | Allowance |
+| 03:00 | Allowance's reset of its own schema. After Drizzle's, so no Allowance row outlives the Drizzle accounts it points at by more than an hour | Allowance |
 | 04:00 | `demo-load`: taps on Ada's card through network-sim's load generator | Drizzle |
 
 Drizzle's reset drops only the databases its Postgres init script creates. Shop3's `shop3` database is not on that list.
