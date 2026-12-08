@@ -16,6 +16,7 @@ The hosted demo on one k3s node (ADRs 0084, 0103 and 0104): the Kustomize base f
 | `jobs/` | A Kustomize component that the VM and k3d share: the nightly reset and load CronJobs, their scripts, and the `demo-reset` ConfigMap. See [Nightly jobs](#nightly-jobs). |
 | `k3d/` | The edge on a local k3d cluster: `../../k8s/overlays/local` (Anvil) plus `edge` and `jobs`, with no certificate resolver, so Traefik serves its default certificate and never calls Let's Encrypt. The reset's seed tops treasury up on Anvil. Only `make hosted-check` and the k3d tests use it. |
 | `staging/` | A component that switches every route to `le-staging`. Add it to `kustomization.yaml` for a first run on a new host. |
+| `compose/` | The Compose fallback behind Caddy, for a host where k3s does not fit. See [Compose fallback](#compose-fallback). |
 | `secrets.example.env` | Every key of every Secret, grouped by Secret, with names only. |
 
 Host names end in the placeholder suffix `localhost`, and the install replaces it with the hosted domain.
@@ -82,7 +83,7 @@ The `demo-reset` ServiceAccount may only get and scale those ten Deployments and
 
 **If a reset fails for good** (6 retries, or an hour), the ten services may stay at zero replicas, and the demo is down until a reset succeeds. `kubectl -n drizzle get jobs` shows the failed Job, and its pod's logs name the step. Fix the cause, then start a new reset with `kubectl -n drizzle create job demo-reset-manual --from=cronjob/demo-reset`.
 
-**`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state` and posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run instead of tapping again. Inside the cluster no edge asks for basic auth, so the CronJob sends none. Behind Caddy, the Compose fallback, the script sends `DRIZZLE_LOAD_AUTH` when it is set.
+**`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state` and posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run instead of tapping again. Inside the cluster no edge asks for basic auth, so the CronJob sends none. Behind an edge that asks for basic auth, the script sends `DRIZZLE_LOAD_AUTH` when it is set. The Compose fallback does not need it: its cron runs the script on the host against network-sim's loopback port.
 
 **On k3d**, after `make hosted-check`, start either job now with `kubectl --context k3d-drizzle-hosted -n drizzle create job <name> --from=cronjob/<demo-reset or demo-load>`. The k3d tests do the same:
 
@@ -90,3 +91,56 @@ The `demo-reset` ServiceAccount may only get and scale those ten Deployments and
 - `TestK3d_NightlyLoadWritesTaps`: the load writes approved taps.
 
 A reset takes several minutes.
+
+## Compose fallback
+
+If k3s does not fit on the VM, the same Compose stack runs behind Caddy (ADRs 0084 and 0105). It enforces the same rules as the cluster, in the same code: the rate limits and the ops gRPC auth are in the services, and the control paths are behind basic auth at the edge. `compose/` holds:
+
+| File | Holds |
+| --- | --- |
+| `compose.hosted.yml` | The overlay on `deploy/compose/compose.*.yml`. It adds Caddy (pinned, `caddy:2.11.9`) and sets what `edge/services.yaml` and `edge/grafana.yaml` set: ops credentials required on pour and recon and sent by them and the dashboard, the dashboard's `/ops` auth, the merchant key and origin, forwarded-for trusted from the pinned network only, and read-only Grafana. It also holds the `seed` service (profile `seed`, never started by `up`) that runs `scripts/demo.sh` in the migrate image. Only Caddy publishes on a public interface (80 and 443); the services keep their 127.0.0.1 ports. |
+| `Caddyfile` | One site per host, one `handle` block per route: the acquirer prefix public, the rest of `network.` and the Temporal UI behind `basic_auth`, which drops the `Authorization` header before it forwards. `TestCaddyfile_ProtectsControlPaths` fails unless these routes equal the k3d ingress and the public-surface table. |
+| `env.sh` | Sourced by the scripts: the one `docker compose` command (project directory `deploy/compose`, the Secrets as `--env-file`s, all six stacks and the overlay). |
+| `install.sh` | The one command. |
+| `nightly.sh` | `seed`, `reset` and `load`, the jobs cron runs. |
+| `check.sh` | `make hosted-compose-check`. |
+
+### Install
+
+```sh
+DRIZZLE_DOMAIN=<domain> sh deploy/hosted/compose/install.sh --dry-run   # every step, no value printed
+DRIZZLE_DOMAIN=<domain> sh deploy/hosted/compose/install.sh
+```
+
+Run it from a checkout, as the user who should own the cron lines. It needs docker with compose, make, Go (for `make certs`), openssl, curl, flock and crontab. The steps, in order:
+
+1. Check the host tools.
+2. `make hosted-secrets`, when `.secrets/pg.env` and `app.env` are missing; it prints the basic-auth password once. The same files feed Compose as `--env-file`s, so no development default (`admin`, `ledger_app`) survives.
+3. `make certs`: the dev mTLS certificates for the signer link.
+4. Caddy cannot read the apr1 hash Traefik uses, so `caddy hash-password` hashes the password from `app.env` in the pinned image, and the hash goes to `.secrets/caddy-users` (mode 0600). Caddy holds only the hash.
+5. The chain stack, then the whole stack with the seed image built, then `nightly.sh seed`: Ada's story, with her state in `.secrets/demo-state/ada.env`.
+6. A cron block between `# BEGIN drizzle-demo` and `# END drizzle-demo`, replaced on every run. It sets `CRON_TZ=UTC` and runs `nightly.sh reset` at 02:00 (with `DRIZZLE_DEMO_RESET_CONFIRM=drizzle-demo`) and `nightly.sh load` at 04:00, each under `flock -n` so the two never overlap. No password is in the crontab.
+
+`--no-cron` leaves the crontab alone. `install.sh --down` (or `make hosted-compose-down`) removes the block, the containers and their volumes.
+
+Point A records for `drizzle.`, `accounts.drizzle.`, `network.drizzle.`, `temporal.drizzle.` and `grafana.drizzle.` plus the domain at the host. Caddy gets the certificates on first use.
+
+### The nightly reset on Compose
+
+`nightly.sh reset` runs the cluster's reset steps through `jobs/reset.sh`, with Compose in place of the Kubernetes API (`DRIZZLE_DEMO_COMPOSE` and `DRIZZLE_DEMO_TEMPORAL` select the Compose forms). In order:
+
+1. `reset.sh stop`: the outbox connectors, through Connect's loopback port.
+2. `reset.sh scale-down`: `docker compose stop` on the ten services with a database.
+3. `reset.sh databases`: the demo databases only, through `docker compose exec -T postgres psql -U drizzle -d postgres`.
+4. `reset.sh temporal`: every workflow, with the temporal CLI of the admin-tools image through `docker compose run`.
+5. `docker compose run --rm migrate`, then `connectors`. They are run, because `up` leaves a one-shot that already exited alone.
+6. `reset.sh start`: the connectors running, then `docker compose up -d --wait` on the ten services, in their `depends_on` order.
+7. `nightly.sh seed`.
+
+Every `reset.sh` step refuses unless `DRIZZLE_DEMO_RESET_CONFIRM` equals the value `nightly.sh` sets, the one in the cluster's ConfigMap. Run by hand, `nightly.sh reset` therefore refuses; the cron line is the one place that sets the confirm value. `nightly.sh load` posts `POST /v1/load` to `127.0.0.1:8091` with Ada's card.
+
+### Check
+
+`make hosted-compose-check` (Docker lock; stop other stacks and k3d first) runs `install.sh --no-cron` on Caddy ports 28080 and 28443, then the reset once (Ada's customer must be a new one afterwards), then the edge tests of `test/k8s` through Caddy, and last `install.sh --down --no-cron`. Those are the k3d edge tests run with `go test -tags compose`: control paths answer 401 with a Basic challenge, the acquirer path answers, nothing routes to the ops gRPC, and Grafana is read-only. `go test ./test/k8s/ -run 'TestCaddyfile|TestComposeFallback'` checks the same files with no Docker.
+
+After a reboot the containers do not come back by themselves (the base stack's restart policy is `no`): run `install.sh` again, which keeps the Secrets and the data volumes.
