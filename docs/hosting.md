@@ -84,6 +84,18 @@ Notes on the Drizzle rows:
 - **Grafana.** Visitors are anonymous Viewers. Log-in, basic auth and sign-up are all off.
 - **No route.** The ops gRPC of pour and recon has no route; pour and recon check basic auth in the app. No other internal service has a route either: ledger, policy, card-auth, signer, treasury, bank-sim, Postgres, Kafka, Connect, Temporal's frontend, Prometheus, Tempo and the collector.
 
+## Nightly jobs
+
+Each repo resets its own demo data; none touches another's databases. The times are UTC, and each job must finish before the next starts:
+
+| Time | Job | Owner |
+| --- | --- | --- |
+| 02:00 | `demo-reset`: Drizzle's demo databases dropped and created again, then Ada's story seeded (`deploy/hosted/jobs`) | Drizzle |
+| 03:00 | Allowance's reset, which re-creates its Drizzle accounts on the fresh Drizzle | Allowance |
+| 04:00 | `demo-load`: taps on Ada's card through network-sim's load generator | Drizzle |
+
+Drizzle's reset drops only the databases its Postgres init script creates. Shop3's `shop3` database is not on that list.
+
 ## Open items for the install
 
 - Shop3's `shop3` database and role: Drizzle's base does not create them.
@@ -98,4 +110,5 @@ Notes on the Drizzle rows:
 - The `drizzle-chain` Secret against Base Sepolia.
 - The public rate limits under real traffic.
 - Grafana on the public address.
+- **The reset's seed on the testnet.** `drizzlectl treasury topup` mints only on the local chain. On the VM, the seed's day close needs treasury already funded with testnet USDC above $100.00, or the seed stops.
 - **Untested on k3d too.** The cluster check (`make hosted-check` and the k3d tests) has not run, because the local guard hook still denies `kubectl` against a k3d context.
