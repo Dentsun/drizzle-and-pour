@@ -55,37 +55,6 @@ The basic-auth password is the same for the control paths, the Temporal UI and t
 
 ## Nightly jobs
 
-`jobs/` holds two CronJobs in namespace `drizzle`. `docs/hosting.md` has their times next to Allowance's reset.
-
-**`demo-reset`, 02:00 UTC.** It puts the demo back to the state `make demo` leaves. One pod runs these steps in order, and a failed step is retried in place:
-
-1. `stop`: each `outbox-*` connector is stopped, its offsets are deleted, and it is removed. The slot can then be dropped, and the connector starts over on the new database.
-2. `scale-down`: the ten services with a database are scaled to zero, and the step waits until their pods are gone.
-3. `databases`: the demo databases' replication slots are dropped, then each database is dropped and created again. The demo databases are the ones in the Postgres init script, `01-databases.sql`. Temporal's databases and `postgres` are never touched.
-4. `temporal`: every workflow is deleted. The new day's close and settlement start new runs under the same workflow IDs, so they never get back the old day's result.
-5. `migrate` and `connectors`: the setup Job's two steps.
-6. `start`: the step waits until the connectors run, then scales the services back to one replica each and waits until they are ready.
-7. `seed`: `scripts/demo.sh`, Ada's story, with drizzlectl. It runs as Connect's user, so the load can read the state file. The state file is on volume `demo-state` and holds Ada's password, card and closed day. A new database means a new customer, so the script drops the old card and starts the story over.
-
-Steps 1 to 4 and 6 are `jobs/reset.sh`. Each refuses, before it calls any tool, unless `DRIZZLE_DEMO_RESET_CONFIRM` equals `DRIZZLE_DEMO_RESET_EXPECT`. The expected value comes from the `demo-reset` ConfigMap, so a cluster without that ConfigMap resets nothing. `DRIZZLE_DEMO_PSQL` is the psql command. Compose passes `docker compose exec -T postgres psql -U drizzle -d postgres`.
-
-The reset runs only images the base already runs:
-
-| Image | Steps |
-| --- | --- |
-| Connect | curl, for steps 1, 2 and 6 |
-| Postgres | psql. It has no curl, so it runs step 3 alone |
-| `temporalio/admin-tools` | step 4 |
-| migrate | step 5's migrations, plus drizzlectl and `demo.sh`, which `deploy/docker/go-service.Dockerfile` adds |
-
-The `demo-reset` ServiceAccount may get and scale only those ten Deployments and list pods.
-
-**`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state`. It then posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run and does not tap again. The basic auth comes from Secret `drizzle-app`. Inside the cluster no edge asks for it. The same script can run behind Caddy, which does ask.
-
-**On k3d**, after `make hosted-check`, run a job now with `kubectl --context k3d-drizzle-hosted -n drizzle create job <name> --from=cronjob/demo-reset`. The k3d tests do that. `TestK3d_ResetTwiceReturnsToSeed` checks that a visitor's sign-up and tap are gone after a second reset and that the counts equal the seed's. `TestK3d_NightlyLoadWritesTaps` checks that the load writes approved taps.
-
-## Nightly jobs
-
 `jobs/` holds two CronJobs in namespace `drizzle`. `docs/hosting.md` lists their times next to Allowance's reset.
 
 **`demo-reset`, 02:00 UTC.** It puts the demo back to the state `make demo` leaves. One pod runs these steps in order, and a failed step is retried in place:
@@ -98,7 +67,7 @@ The `demo-reset` ServiceAccount may get and scale only those ten Deployments and
 6. `start`: waits until the connectors run, then scales the services back to one replica each and waits until they are ready.
 7. `seed`: `scripts/demo.sh`, Ada's story, told with drizzlectl. Its state file is on the `demo-state` volume and holds Ada's password, card and closed day. A new database means a new customer, so the script drops the old card and tells the story again. It runs as Connect's user, so the load can read the state file.
 
-Steps 1 to 4 and 6 are `jobs/reset.sh`. Each step refuses, before it calls any tool, unless `DRIZZLE_DEMO_RESET_CONFIRM` equals `DRIZZLE_DEMO_RESET_EXPECT`. The expected value comes from the `demo-reset` ConfigMap, so a cluster without that ConfigMap resets nothing. `DRIZZLE_DEMO_PSQL` is the psql command; Compose passes `docker compose exec -T postgres psql -U drizzle -d postgres`.
+Steps 1 to 4 and 6 are `jobs/reset.sh`. Each step refuses, before it calls any tool, unless `DRIZZLE_DEMO_RESET_CONFIRM` equals `DRIZZLE_DEMO_RESET_EXPECT`. That guard protects a run by hand or from Compose. In the cluster it always passes, because the `jobs` component ships both values: the `demo-reset` ConfigMap and the CronJob's confirm value. What keeps a cluster safe is where the component is included, which is only the VM overlay and `k3d/`. `DRIZZLE_DEMO_PSQL` is the psql command; Compose passes `docker compose exec -T postgres psql -U drizzle -d postgres`.
 
 Every step runs in an image the base already runs:
 
@@ -109,11 +78,13 @@ Every step runs in an image the base already runs:
 | `temporalio/admin-tools` | step 4, with the temporal CLI |
 | migrate | step 5's migrations, and the seed. `deploy/docker/go-service.Dockerfile` adds drizzlectl and `demo.sh` to it |
 
-The `demo-reset` ServiceAccount may only get and scale those ten Deployments and list pods.
+The `demo-reset` ServiceAccount may only get and scale those ten Deployments and list pods. Its token is mounted only in the three steps that call the Kubernetes API: `stop`, `scale-down` and `start`.
 
-**`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state` and posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run instead of tapping again. The basic auth comes from Secret `drizzle-app`. No edge asks for it inside the cluster, but Caddy does when the same script runs behind it.
+**If a reset fails for good** (6 retries, or an hour), the ten services may stay at zero replicas, and the demo is down until a reset succeeds. `kubectl -n drizzle get jobs` shows the failed Job, and its pod's logs name the step. Fix the cause, then start a new reset with `kubectl -n drizzle create job demo-reset-manual --from=cronjob/demo-reset`.
 
-**On k3d**, after `make hosted-check`, start either job now with `kubectl --context k3d-drizzle-hosted -n drizzle create job <name> --from=cronjob/demo-reset`. The k3d tests do the same:
+**`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state` and posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run instead of tapping again. Inside the cluster no edge asks for basic auth, so the CronJob sends none. Behind Caddy, the Compose fallback, the script sends `DRIZZLE_LOAD_AUTH` when it is set.
+
+**On k3d**, after `make hosted-check`, start either job now with `kubectl --context k3d-drizzle-hosted -n drizzle create job <name> --from=cronjob/<demo-reset or demo-load>`. The k3d tests do the same:
 
 - `TestK3d_ResetTwiceReturnsToSeed`: after a second reset, a visitor's sign-up and tap are gone and the counts equal the seed's.
 - `TestK3d_NightlyLoadWritesTaps`: the load writes approved taps.

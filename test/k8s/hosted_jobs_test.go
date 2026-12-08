@@ -179,6 +179,9 @@ func TestHostedOverlay_RunsTheNightlyJobs(t *testing.T) {
 			if d.name == "demo-reset" {
 				reset = body
 			}
+			if d.name == "demo-load" && strings.Contains(body, "secretKeyRef") {
+				t.Errorf("%s: demo-load mounts a Secret; inside the cluster it needs none", name)
+			}
 			if m := regexp.MustCompile(`(?m)^  schedule: "?([^"\n]+)"?$`).FindStringSubmatch(body); m != nil {
 				schedules[d.name] = m[1]
 			}
@@ -198,6 +201,11 @@ func TestHostedOverlay_RunsTheNightlyJobs(t *testing.T) {
 		if steps != 5 || len(confirmed) != steps || len(expected) != steps {
 			t.Errorf("%s: %d reset.sh steps, %d given DRIZZLE_DEMO_RESET_CONFIRM=%s and %d the demo-reset ConfigMap; want 5 of each",
 				name, steps, len(confirmed), expect, len(expected))
+		}
+		// Only stop, scale-down and start call the Kubernetes API, so only they get the token.
+		if !strings.Contains(reset, "automountServiceAccountToken: false") ||
+			strings.Count(reset, "mountPath: /var/run/secrets/kubernetes.io/serviceaccount") != 3 {
+			t.Errorf("%s: demo-reset's token must be mounted in exactly the 3 steps that call the Kubernetes API", name)
 		}
 		resetAt, loadAt := schedules["demo-reset"], schedules["demo-load"]
 		// The load runs on the data the reset seeds.

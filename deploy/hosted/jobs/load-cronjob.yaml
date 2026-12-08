@@ -33,12 +33,6 @@ spec:
                   valueFrom:
                     fieldRef:
                       fieldPath: metadata.labels['batch.kubernetes.io/job-name']
-                # The control paths' basic auth. Inside the cluster no edge asks for it; behind Caddy one does.
-                - name: DRIZZLE_LOAD_AUTH
-                  valueFrom:
-                    secretKeyRef:
-                      name: drizzle-app
-                      key: DRIZZLE_DASHBOARD_OPS_AUTH
               resources:
                 requests:
                   cpu: 10m

@@ -199,7 +199,8 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 				}
 				for _, ref := range configMapRefs(d) {
 					refs++
-					if !configMaps[ref] {
+					// Kubernetes publishes kube-root-ca.crt in every namespace (the API server's CA for a projected token).
+					if !configMaps[ref] && ref != "kube-root-ca.crt" {
 						t.Errorf("%s %s reads ConfigMap %q, which the overlay does not render", d.kind, d.name, ref)
 					}
 				}

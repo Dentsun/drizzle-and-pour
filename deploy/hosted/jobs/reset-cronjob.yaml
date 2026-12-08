@@ -1,8 +1,8 @@
 # The nightly demo reset (ADR 0103): reset.sh's steps in order, each in an image the base already runs (curl from
 # Debezium Connect's, psql from Postgres's, the temporal CLI from admin-tools), the setup Job's migrate and connectors
 # steps, then Ada's story (scripts/demo.sh, in the migrate image). Ada's card stays in the demo-state volume for the
-# nightly load. Every reset.sh step refuses unless DRIZZLE_DEMO_RESET_CONFIRM equals the demo-reset ConfigMap's value,
-# so this CronJob resets nothing in a cluster without that ConfigMap.
+# nightly load. Every reset.sh step refuses unless DRIZZLE_DEMO_RESET_CONFIRM equals the demo-reset ConfigMap's value;
+# this component ships both, so in a cluster the guard always passes and safety comes from which overlays include it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -68,6 +68,8 @@ spec:
       template:
         spec:
           serviceAccountName: demo-reset
+          # The token goes only to the steps that call the Kubernetes API (stop, scale-down, start), as volume kube-api.
+          automountServiceAccountToken: false
           enableServiceLinks: false
           # A failed step is retried in the same pod; each step is safe to run again.
           restartPolicy: OnFailure
@@ -92,6 +94,9 @@ spec:
                 - name: jobs
                   mountPath: /jobs
                   readOnly: true
+                - name: kube-api
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
             - name: scale-down
               image: quay.io/debezium/connect:3.7.1.Final
               imagePullPolicy: IfNotPresent
@@ -111,6 +116,9 @@ spec:
               volumeMounts:
                 - name: jobs
                   mountPath: /jobs
+                  readOnly: true
+                - name: kube-api
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
                   readOnly: true
             - name: databases
               image: postgres:18.7-trixie
@@ -223,6 +231,9 @@ spec:
                 - name: jobs
                   mountPath: /jobs
                   readOnly: true
+                - name: kube-api
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
           containers:
             # Ada's story, as make demo tells it. It runs as Connect's user, so the load (in Connect's image) can read
             # the owner-only state file.
@@ -274,6 +285,21 @@ spec:
                 - name: work
                   mountPath: /work
           volumes:
+            - name: kube-api
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items:
+                        - key: ca.crt
+                          path: ca.crt
+                  - downwardAPI:
+                      items:
+                        - path: namespace
+                          fieldRef:
+                            fieldPath: metadata.namespace
             - name: jobs
               configMap:
                 name: demo-jobs
