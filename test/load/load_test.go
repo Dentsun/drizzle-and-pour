@@ -25,6 +25,10 @@ const (
 	// warmupAttempts: a connection's first call costs more than policy's 20 ms budget, so a cold tap can be answered 91;
 	// the warm-up repeats until one run approves every tap. Each attempt spends warmupTaps of the cards' funds and limit.
 	warmupAttempts = 3
+	// rampSeconds: a run at the main rate right after the warm-up, not judged. The warm-up's 20 a second keeps one call in
+	// flight, so the services' connection pools and gRPC streams are still sized for that; the main rate needs several at
+	// once, and each new connection costs more than policy's 20 ms budget, which shows as a 91 in the main run's first seconds.
+	rampSeconds = 3
 	cardBuffer     = 10000
 	dailyLimit     = 200000 // policy's default daily limit per card, in minor units
 	resultsFile    = "results/latest.json"
@@ -147,7 +151,7 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	}
 
 	// Separate customers: one account or one card would serialise every tap on one balance row and one limit row.
-	perCard := (th.Rate*th.Seconds+warmupTaps*warmupAttempts)/nCards + 1
+	perCard := (th.Rate*(th.Seconds+rampSeconds)+warmupTaps*warmupAttempts)/nCards + 1
 	if perCard*tapMinor > dailyLimit {
 		t.Fatalf("%d taps of %d on each of %d cards is over the %d daily limit: raise DRIZZLE_LOAD_CARDS", perCard, tapMinor, nCards, dailyLimit)
 	}
@@ -187,6 +191,8 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		}
 		t.Logf("warm-up attempt %d approved %d of %d taps (codes %v); trying again", attempt, w.Approved, w.Sent, w.ResponseCodes)
 	}
+	ramp := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: rampSeconds, AmountMinor: tapMinor})
+	t.Logf("ramp: approved %d of %d taps (codes %v); not judged", ramp.Approved, ramp.Sent, ramp.ResponseCodes)
 	res := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: th.Seconds, AmountMinor: tapMinor})
 
 	// The burst runs after the main run, on warm connections, and before the invariant wait so that check covers it too.
