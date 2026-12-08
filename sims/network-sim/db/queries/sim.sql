@@ -79,6 +79,13 @@ update payment_tokens set used_at = @now
    and checkout_session_id = @checkout_session_id and currency = @currency and max_amount_minor >= @amount_minor
 returning pan, expiry;
 
+-- name: StoreTokenRequest :exec
+update authorizations set request = @request, token_hash = @token_hash, call_hash = @call_hash
+ where lifecycle_id = @lifecycle_id;
+
+-- name: GetTokenAuthorization :one
+select * from authorizations where token_hash = @token_hash and call_hash = @call_hash;
+
 -- name: GetPaymentToken :one
 select * from payment_tokens where token_hash = @token_hash;
 

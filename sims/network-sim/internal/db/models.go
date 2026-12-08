@@ -28,6 +28,9 @@ type Authorization struct {
 	UpdatedAt     time.Time
 	BusinessDate  time.Time
 	Presence      string
+	Request       []byte
+	TokenHash     []byte
+	CallHash      []byte
 }
 
 type BusinessDate struct {
