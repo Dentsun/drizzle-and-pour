@@ -88,6 +88,7 @@ services:
       DRIZZLE_POUR_TARGET: pour:9121
       DRIZZLE_TREASURY_TARGET: treasury:9131
       DRIZZLE_RECON_TARGET: recon:9151
+      DRIZZLE_CHAIN_RPC_URL: ${DRIZZLE_CHAIN_RPC_URL:-http://anvil:8545}
       DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
       DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}
     volumes:
