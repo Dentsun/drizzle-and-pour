@@ -64,30 +64,6 @@ func (q *Queries) AnswerReversal(ctx context.Context, arg AnswerReversalParams) 
 	return err
 }
 
-const answeredReversals = `-- name: AnsweredReversals :many
-select new_total_minor from reversals where lifecycle_id = $1 and status = 'answered' and response_code = '00'
-`
-
-func (q *Queries) AnsweredReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
-	rows, err := q.db.Query(ctx, answeredReversals, lifecycleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*int64
-	for rows.Next() {
-		var new_total_minor *int64
-		if err := rows.Scan(&new_total_minor); err != nil {
-			return nil, err
-		}
-		items = append(items, new_total_minor)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const anyMerchantAllowsOrigin = `-- name: AnyMerchantAllowsOrigin :one
 select exists (select 1 from merchants where allowed_origins @> array[$1::text])
 `
@@ -177,7 +153,7 @@ func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Me
 }
 
 const getAuthorization = `-- name: GetAuthorization :one
-select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence from authorizations where lifecycle_id = $1
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence, request, token_hash, call_hash from authorizations where lifecycle_id = $1
 `
 
 func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Authorization, error) {
@@ -201,6 +177,9 @@ func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Aut
 		&i.UpdatedAt,
 		&i.BusinessDate,
 		&i.Presence,
+		&i.Request,
+		&i.TokenHash,
+		&i.CallHash,
 	)
 	return i, err
 }
@@ -365,6 +344,43 @@ func (q *Queries) GetSettlementStatus(ctx context.Context, businessDate time.Tim
 	row := q.db.QueryRow(ctx, getSettlementStatus, businessDate)
 	var i GetSettlementStatusRow
 	err := row.Scan(&i.NetMinor, &i.TxHash)
+	return i, err
+}
+
+const getTokenAuthorization = `-- name: GetTokenAuthorization :one
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence, request, token_hash, call_hash from authorizations where token_hash = $1 and call_hash = $2
+`
+
+type GetTokenAuthorizationParams struct {
+	TokenHash []byte
+	CallHash  []byte
+}
+
+func (q *Queries) GetTokenAuthorization(ctx context.Context, arg GetTokenAuthorizationParams) (Authorization, error) {
+	row := q.db.QueryRow(ctx, getTokenAuthorization, arg.TokenHash, arg.CallHash)
+	var i Authorization
+	err := row.Scan(
+		&i.LifecycleID,
+		&i.Pan,
+		&i.Expiry,
+		&i.MerchantID,
+		&i.AmountMinor,
+		&i.Currency,
+		&i.AuthType,
+		&i.AcquirerID,
+		&i.Stan,
+		&i.TransmittedAt,
+		&i.Status,
+		&i.ResponseCode,
+		&i.ApprovalCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.BusinessDate,
+		&i.Presence,
+		&i.Request,
+		&i.TokenHash,
+		&i.CallHash,
+	)
 	return i, err
 }
 
@@ -949,6 +965,32 @@ func (q *Queries) SpendPaymentToken(ctx context.Context, arg SpendPaymentTokenPa
 	return i, err
 }
 
+const standingReversals = `-- name: StandingReversals :many
+select new_total_minor from reversals
+where lifecycle_id = $1 and (status = 'sent' or (status = 'answered' and response_code = '00'))
+`
+
+// Approved reversals, and those still on the wire: the issuer may approve one after a capture has checked.
+func (q *Queries) StandingReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
+	rows, err := q.db.Query(ctx, standingReversals, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*int64
+	for rows.Next() {
+		var new_total_minor *int64
+		if err := rows.Scan(&new_total_minor); err != nil {
+			return nil, err
+		}
+		items = append(items, new_total_minor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const storeReply = `-- name: StoreReply :exec
 update idempotency_replies set status_code = $1, body = $2 where scope = $3 and key = $4
 `
@@ -966,6 +1008,28 @@ func (q *Queries) StoreReply(ctx context.Context, arg StoreReplyParams) error {
 		arg.Body,
 		arg.Scope,
 		arg.Key,
+	)
+	return err
+}
+
+const storeTokenRequest = `-- name: StoreTokenRequest :exec
+update authorizations set request = $1, token_hash = $2, call_hash = $3
+ where lifecycle_id = $4
+`
+
+type StoreTokenRequestParams struct {
+	Request     []byte
+	TokenHash   []byte
+	CallHash    []byte
+	LifecycleID string
+}
+
+func (q *Queries) StoreTokenRequest(ctx context.Context, arg StoreTokenRequestParams) error {
+	_, err := q.db.Exec(ctx, storeTokenRequest,
+		arg.Request,
+		arg.TokenHash,
+		arg.CallHash,
+		arg.LifecycleID,
 	)
 	return err
 }

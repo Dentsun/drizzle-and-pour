@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 )
@@ -172,21 +173,61 @@ func (r TokenAuthRequest) Validate() error {
 	return nil
 }
 
-// AuthorizeToken spends the token and stores the 0100 in one transaction, then sends it. A token that fails a check is
-// refused with ErrTokenRejected before any card message. Once the transaction commits the call always ends in an
-// Outcome (a timeout when no answer is in hand), so the API can store a reply. shortcut: a crash between the commit and
-// the stored reply, or a deliver error after it (a 0100 that cannot be built), leaves the token spent with an
-// authorization row in 'sent', and a retry under the same key answers 422 token_rejected; add a recovery that resends
-// the stored 0100 when a use needs it.
-func (s *Sim) AuthorizeToken(ctx context.Context, in TokenAuthRequest) (Outcome, error) {
-	a, m, err := s.spendAndStore(ctx, in)
+// AuthorizeToken spends the token and stores the authorization with its packed 0100 in one transaction, then sends
+// it. key names the caller's call (its idempotency scope and key). A token that fails a check is refused with
+// ErrTokenRejected before any card message, unless this same call spent it: that is a retry after a crash, and it
+// answers the authorization the spend made (ADR 0118). Once the transaction commits the call always ends in an
+// Outcome (a timeout when no answer is in hand), so the API can store a reply.
+func (s *Sim) AuthorizeToken(ctx context.Context, in TokenAuthRequest, key string) (Outcome, error) {
+	a, m, err := s.spendAndStore(ctx, in, key)
+	if errors.Is(err, ErrTokenRejected) {
+		prior, lookupErr := s.q.GetTokenAuthorization(ctx, db.GetTokenAuthorizationParams{TokenHash: KeyHash(in.Token), CallHash: callHash(in, key)})
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			return Outcome{}, err
+		}
+		if lookupErr != nil {
+			return Outcome{}, lookupErr
+		}
+		return s.resume(ctx, prior)
+	}
 	if err != nil {
 		return Outcome{}, err
 	}
 	return s.deliver(ctx, a, m, s.losing())
 }
 
-func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Authorization, db.Merchant, error) {
+// callHash identifies one acquirer call: its key and every field of its body but the token, which the row holds as
+// token_hash. Only a retry of that same call may resume the authorization its spend made.
+func callHash(in TokenAuthRequest, key string) []byte {
+	return KeyHash(fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s", key, in.MerchantID, in.CheckoutSessionID, in.AmountMinor, in.Currency))
+}
+
+// resume answers a token authorization whose call ended before its reply was stored. A recorded answer or timeout is
+// answered from the row: after a timeout the reversal has gone out, so nothing is sent again. An unanswered one resends
+// its stored 0100, which card-auth dedupes by STAN (INV-5).
+func (s *Sim) resume(ctx context.Context, a db.Authorization) (Outcome, error) {
+	out := Outcome{LifecycleID: a.LifecycleID, STAN: a.Stan}
+	switch a.Status {
+	case "answered":
+		if a.ResponseCode != nil {
+			out.ResponseCode = *a.ResponseCode
+		}
+		if a.ApprovalCode != nil {
+			out.ApprovalCode = *a.ApprovalCode
+		}
+		return out, nil
+	case "timed_out":
+		out.TimedOut = true
+		return out, nil
+	}
+	m, err := s.merchant(ctx, a.MerchantID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	return s.deliver(ctx, a, m, s.losing())
+}
+
+func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest, key string) (db.Authorization, db.Merchant, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err
@@ -212,6 +253,21 @@ func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Author
 		Presence: entryModeOnline,
 	})
 	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	// Built and packed before the commit, so a 0100 that cannot be built leaves the token unspent.
+	msg, err := authMessage(a, m)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	a.Request, err = iso8583.Pack(msg)
+	if err != nil {
+		return db.Authorization{}, db.Merchant{}, err
+	}
+	a.TokenHash, a.CallHash = KeyHash(in.Token), callHash(in, key)
+	if err := q.StoreTokenRequest(ctx, db.StoreTokenRequestParams{
+		Request: a.Request, TokenHash: a.TokenHash, CallHash: a.CallHash, LifecycleID: a.LifecycleID,
+	}); err != nil {
 		return db.Authorization{}, db.Merchant{}, err
 	}
 	return a, m, tx.Commit(ctx)
@@ -258,13 +314,31 @@ func (s *Sim) ReverseForMerchant(ctx context.Context, merchant, lifecycleID stri
 	if err != nil {
 		return Outcome{}, err
 	}
-	// shortcut: not under the business-date lock queue() takes, so a racing capture can land in the file after this 0400; only the simulator can race, add the lock if a test needs it.
-	if t, err := s.q.LifecycleTotals(ctx, lifecycleID); err != nil {
+	// The check and the reversal's row share the business-date lock queue() takes, so a capture and a reversal commit one
+	// after the other and the second sees the first: approved() counts a reversal still on the wire. The 0400 goes out
+	// after the commit, so no send holds the lock.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	if _, err := q.LockBusinessDate(ctx); err != nil {
+		return Outcome{}, err
+	}
+	if t, err := q.LifecycleTotals(ctx, lifecycleID); err != nil {
 		return Outcome{}, err
 	} else if t.CapturedMinor > 0 {
 		return Outcome{}, fmt.Errorf("%w: the authorization has been captured, refund it instead", ErrInvalidState)
 	}
-	return s.reverse(ctx, a, m, nil, "merchant")
+	r, err := s.insertReversal(ctx, q, lifecycleID, nil, "merchant")
+	if err != nil {
+		return Outcome{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Outcome{}, err
+	}
+	return s.sendReversal(ctx, a, m, r)
 }
 
 // MerchantForKey returns the merchant whose API key this is, or ErrNotFound.
