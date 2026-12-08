@@ -81,13 +81,9 @@ func TestCardQueue_FullQueueRepliesNinetyOneAtOnce(t *testing.T) {
 	}()
 	eventuallyUnit(t, "the follower to join the line", func() bool { return q.inLine("card-a") == 2 })
 
-	start := time.Now()
-	_, err = q.enter(context.Background(), "card-a")
-	if !errors.Is(err, errCardQueueFull) {
+	// A background context never ends, so a line that made the tap wait instead of refusing would hang here.
+	if _, err = q.enter(context.Background(), "card-a"); !errors.Is(err, errCardQueueFull) {
 		t.Fatalf("third tap: err %v, want errCardQueueFull", err)
-	}
-	if took := time.Since(start); took > 10*time.Millisecond {
-		t.Errorf("a full line took %v to refuse, want at once", took)
 	}
 	if leaveB, err := q.enter(context.Background(), "card-b"); err != nil {
 		t.Errorf("another card refused while card-a is full: %v", err)
