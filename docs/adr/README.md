@@ -130,6 +130,16 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0097 arm64 signer image under emulation (extends 0012)
 - 0098 Ops timeline from ledger holds (amends 0095)
 
+## Sprint 5 decisions
+
+- 0099 Refund take-back (builds on 0088)
+- 0100 Interchange inputs: presence and the agent flag (builds on 0088)
+- 0101 Sub-account card range (supersedes the single-prefix part of 0042)
+- 0102 Chaos and the full run on dev before the release
+- 0103 Hosted deployment on one k3s node (builds on 0084 and 0094)
+- 0104 Edge controls: basic auth and rate limits (builds on 0076 and 0095)
+- 0105 Caddy as the Compose fallback's front (builds on 0084)
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.
