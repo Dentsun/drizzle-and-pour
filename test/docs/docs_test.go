@@ -144,7 +144,7 @@ func TestDocs_MakeTargetsExist(t *testing.T) {
 	for _, f := range readmes(tracked(t)) {
 		for i, line := range strings.Split(read(t, f), "\n") {
 			for _, m := range makeCall.FindAllStringSubmatch(line, -1) {
-				if !have[m[1]] && !(f == siblingReadme && siblingTargets[m[1]]) {
+				if !have[m[1]] && (f != siblingReadme || !siblingTargets[m[1]]) {
 					t.Errorf("%s:%d names `make %s`, which no Makefile defines", f, i+1, m[1])
 				}
 			}
