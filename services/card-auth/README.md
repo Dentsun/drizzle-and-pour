@@ -35,6 +35,9 @@ A burst of taps on one card would otherwise wait at the card's rows in policy an
 
 The queue only orders work: it never approves or declines. Policy's limit upsert and the ledger's conditional update still decide (INV-4). With one replica the line is exact; with several, each has its own line, so two taps of one card can reach the ledger together and the ledger refuses the second approval.
 
+At the production budgets the line does not yet fit a 20-tap burst inside the deadline: the tail answers 91, and the race test there asserts at most one approval rather than exactly one ([ADR 0119](../../docs/adr/0119-same-card-burst-race-split-at-production-budgets.md)).
+
+## Failure modes
 
 - Duplicate request: the stored reply is returned and no second hold is placed.
 - Live duplicate while the original is in flight: it waits for the row to settle and resends that reply, never a 91. If the original died, the first waiter past deadline plus 20 ms takes the row over and runs it again with a fresh deadline; every downstream call is keyed, so that is safe. The wait is capped, and past the cap there is no reply.
