@@ -91,7 +91,8 @@ func TestAuth_DeclineCodes(t *testing.T) {
 	}{
 		{commonv1.Reason_REASON_CARD_NOT_FOUND, "14"}, {commonv1.Reason_REASON_CARD_INACTIVE, "62"}, {commonv1.Reason_REASON_CARD_EXPIRED, "54"},
 		{commonv1.Reason_REASON_SPENDER_EXPIRED, "54"}, {commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "12"}, {commonv1.Reason_REASON_MCC_BLOCKED, "57"},
-		{commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED, "57"}, {commonv1.Reason_REASON_LIMIT_EXCEEDED, "61"}, {commonv1.Reason_REASON_UNBALANCED, "96"},
+		{commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED, "57"}, {commonv1.Reason_REASON_LIMIT_EXCEEDED, "61"}, {commonv1.Reason_REASON_LIFECYCLE_REVERSED, "05"},
+		{commonv1.Reason_REASON_UNBALANCED, "96"},
 	} {
 		reason := tc.reason
 		e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {

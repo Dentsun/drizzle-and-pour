@@ -50,6 +50,7 @@ func TestDeclineCode_PerReason(t *testing.T) {
 		commonv1.Reason_REASON_MCC_BLOCKED:            "57",
 		commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED:   "57",
 		commonv1.Reason_REASON_LIMIT_EXCEEDED:         "61",
+		commonv1.Reason_REASON_LIFECYCLE_REVERSED:     "05",
 		commonv1.Reason_REASON_UNSPECIFIED:            "96",
 		commonv1.Reason_REASON_INSUFFICIENT_FUNDS:     "96",
 	} {
