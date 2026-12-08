@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -173,11 +174,17 @@ func New(t *testing.T) *DB {
 // that takes a second connection inside a transaction.
 func (d *DB) Pool(user, password string, maxConns int32) *pgxpool.Pool {
 	d.t.Helper()
+	return d.pool(user, password, maxConns, nil)
+}
+
+func (d *DB) pool(user, password string, maxConns int32, tracer pgx.QueryTracer) *pgxpool.Pool {
+	d.t.Helper()
 	cfg, err := pgxpool.ParseConfig(pg.Config{Host: shared.conn.Host, Port: shared.conn.Port, User: user, Password: password, Database: d.Name}.DSN())
 	if err != nil {
 		d.t.Fatal(err)
 	}
 	cfg.MaxConns = maxConns
+	cfg.ConnConfig.Tracer = tracer
 	p, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		d.t.Fatal(err)
@@ -206,6 +213,12 @@ func closeWithin(p *pgxpool.Pool, wait time.Duration) {
 func (d *DB) AppPool(maxConns int32) *pgxpool.Pool {
 	d.t.Helper()
 	return d.Pool(shared.cfg.AppRole, shared.cfg.AppRole, maxConns)
+}
+
+// TracedAppPool is AppPool with tracer on every connection, a *Statements for instance.
+func (d *DB) TracedAppPool(maxConns int32, tracer pgx.QueryTracer) *pgxpool.Pool {
+	d.t.Helper()
+	return d.pool(shared.cfg.AppRole, shared.cfg.AppRole, maxConns, tracer)
 }
 
 // Up applies every migration as the table owner.
