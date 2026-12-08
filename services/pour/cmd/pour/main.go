@@ -94,7 +94,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = treasuryConn.Close() }()
-	reconConn, err := dial(cfg.ReconTarget)
+	reconConn, err := dial(cfg.ReconTarget, cfg.OpsAuth.DialOption())
 	if err != nil {
 		return err
 	}
@@ -129,14 +129,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	srv := grpcx.NewServer()
+	srv := grpcx.NewServer(cfg.OpsAuth.ServerOptions()...)
 	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk, treasuryv1.NewTreasuryServiceClient(treasuryConn)))
 	slog.Info("pour listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "temporal", cfg.TemporalTarget)
 	return srv.Serve(ctx, lis)
 }
 
-func dial(target string) (*grpc.ClientConn, error) {
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+func dial(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	conn, err := grpc.NewClient(target, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler())}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", target, err)
 	}

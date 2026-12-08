@@ -117,6 +117,8 @@ services:
       DRIZZLE_TREASURY_TARGET: treasury:9131
       # The same variable and placeholder as bank-sim's below, so the two always agree.
       DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET: ${DRIZZLE_BANK_SIM_WEBHOOK_SECRET:-dev-bank-webhook-secret-not-a-secret}
+      # Empty keeps the per-address burst of 20; make test-e2e raises it, because the suite signs every customer up from one address.
+      DRIZZLE_ACCOUNTS_IP_BURST: ${DRIZZLE_ACCOUNTS_IP_BURST:-}
     ports:
       - "127.0.0.1:${DRIZZLE_ACCOUNTS_PORT:-8090}:8090"
     healthcheck:

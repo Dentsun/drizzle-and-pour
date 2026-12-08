@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -15,14 +16,16 @@ func setRequired(t *testing.T) {
 
 func TestLoad_Defaults(t *testing.T) {
 	setRequired(t)
-	for _, v := range []string{"DRIZZLE_ACCOUNTS_ADDR", "DRIZZLE_ACCOUNTS_PG_USER", "DRIZZLE_ACCOUNTS_PG_PASSWORD", "DRIZZLE_ACCOUNTS_PG_DATABASE", "DRIZZLE_LEDGER_TARGET", "DRIZZLE_TREASURY_TARGET", "DRIZZLE_KAFKA_BROKERS"} {
+	for _, v := range []string{"DRIZZLE_ACCOUNTS_ADDR", "DRIZZLE_ACCOUNTS_PG_USER", "DRIZZLE_ACCOUNTS_PG_PASSWORD", "DRIZZLE_ACCOUNTS_PG_DATABASE", "DRIZZLE_LEDGER_TARGET", "DRIZZLE_TREASURY_TARGET", "DRIZZLE_KAFKA_BROKERS",
+		"DRIZZLE_TRUST_FORWARDED_FOR", "DRIZZLE_TRUSTED_PROXIES", "DRIZZLE_ACCOUNTS_IP_BURST"} {
 		t.Setenv(v, "")
 	}
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Addr != "127.0.0.1:8090" || cfg.PG.User != "accounts_app" || cfg.PG.Database != "accounts" || cfg.LedgerTarget != "localhost:9101" || cfg.TreasuryTarget != "localhost:9131" || !slices.Equal(cfg.Brokers, []string{"localhost:19092"}) {
+	if cfg.Addr != "127.0.0.1:8090" || cfg.PG.User != "accounts_app" || cfg.PG.Database != "accounts" || cfg.LedgerTarget != "localhost:9101" || cfg.TreasuryTarget != "localhost:9131" || !slices.Equal(cfg.Brokers, []string{"localhost:19092"}) ||
+		cfg.TrustedProxies != nil || cfg.IPBurst != 0 {
 		t.Fatalf("defaults: %+v", cfg)
 	}
 }
@@ -82,5 +85,43 @@ func TestLoad_Brokers(t *testing.T) {
 	}
 	if !slices.Equal(cfg.Brokers, []string{"a:1", "b:2"}) {
 		t.Fatalf("brokers %q", cfg.Brokers)
+	}
+}
+
+// X-Forwarded-For is read only from the listed proxies, and only when the flag says so: a flag without a list, or a list
+// without the flag, is a mistake that refuses to start rather than a silent default.
+func TestLoad_TrustForwardedFor(t *testing.T) {
+	setRequired(t)
+	for name, env := range map[string][2]string{ // flag, list
+		"the flag without a list": {"1", ""},
+		"a list without the flag": {"", "10.42.0.0/16"},
+		"a list that is not CIDR": {"1", "10.42.0.1"},
+		"a flag that is not bool": {"yes", "10.42.0.0/16"},
+	} {
+		t.Setenv("DRIZZLE_TRUST_FORWARDED_FOR", env[0])
+		t.Setenv("DRIZZLE_TRUSTED_PROXIES", env[1])
+		if _, err := Load(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	t.Setenv("DRIZZLE_TRUST_FORWARDED_FOR", "1")
+	t.Setenv("DRIZZLE_TRUSTED_PROXIES", "10.42.0.0/16, 127.0.0.1/32")
+	cfg, err := Load()
+	if err != nil || len(cfg.TrustedProxies) != 2 || cfg.TrustedProxies[0] != netip.MustParsePrefix("10.42.0.0/16") {
+		t.Fatalf("TrustedProxies = %v (%v)", cfg.TrustedProxies, err)
+	}
+}
+
+func TestLoad_IPBurst(t *testing.T) {
+	setRequired(t)
+	for _, v := range []string{"0", "-1", "many"} {
+		t.Setenv("DRIZZLE_ACCOUNTS_IP_BURST", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("burst %q accepted", v)
+		}
+	}
+	t.Setenv("DRIZZLE_ACCOUNTS_IP_BURST", "500")
+	if cfg, err := Load(); err != nil || cfg.IPBurst != 500 {
+		t.Fatalf("IPBurst = %d (%v), want 500", cfg.IPBurst, err)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 )
 
 func main() { os.Exit(run()) }
@@ -48,15 +49,14 @@ func run() int {
 			return ledgerv1.NewLedgerServiceClient(conn), conn.Close, nil
 		},
 		DialPour: func(target string) (closeday.Pour, func() error, error) {
-			// Plaintext gRPC, like the ledger: pour's ops port is local or on the demo network.
-			conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			conn, err := dialOps(target)
 			if err != nil {
 				return nil, nil, err
 			}
 			return pourv1.NewPourServiceClient(conn), conn.Close, nil
 		},
 		DialPourOps: func(target string) (cli.PourOps, func() error, error) {
-			conn, err := dialPlain(target)
+			conn, err := dialOps(target)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -70,7 +70,7 @@ func run() int {
 			return treasuryv1.NewTreasuryServiceClient(conn), conn.Close, nil
 		},
 		DialRecon: func(target string) (cli.Recon, func() error, error) {
-			conn, err := dialPlain(target)
+			conn, err := dialOps(target)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -89,4 +89,14 @@ func run() int {
 // dialPlain opens a plaintext gRPC connection: the ops ports are local or on the demo network, like the ledger's.
 func dialPlain(target string) (*grpc.ClientConn, error) {
 	return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+}
+
+// dialOps is dialPlain to pour or recon, sending DRIZZLE_OPS_USER and DRIZZLE_OPS_PASSWORD on every call when they are set
+// (ADR 0104). The values go only into the request metadata; an error names the variables, never their values.
+func dialOps(target string) (*grpc.ClientConn, error) {
+	auth, err := opsauth.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()), auth.DialOption())
 }

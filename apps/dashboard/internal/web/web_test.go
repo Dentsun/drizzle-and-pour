@@ -51,6 +51,8 @@ type fakeAccounts struct {
 	refuseMoves bool                // answers every new movement 422 insufficient_funds
 	movesDown   bool                // answers every movement 503, as if the move never got a reply
 	signUps     []string            // raw bodies of POST /v1/customers
+	forwarded   []string            // X-Forwarded-For of each sign-up and log-in
+	limited     bool                // answers sign-up and log-in 429 rate_limited
 }
 
 func newFake() *fakeAccounts {
@@ -82,6 +84,18 @@ func (f *fakeAccounts) authed(w http.ResponseWriter, r *http.Request) bool {
 	return ok
 }
 
+// limit notes the forwarded-for header of a sign-up or log-in and answers 429 when the fake is set to.
+func (f *fakeAccounts) limit(w http.ResponseWriter, r *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forwarded = append(f.forwarded, r.Header.Get("X-Forwarded-For"))
+	if f.limited {
+		w.Header().Set("Retry-After", "30")
+		reply(w, 429, `{"reason":"rate_limited","message":"too many"}`)
+	}
+	return f.limited
+}
+
 func reply(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -92,6 +106,9 @@ func (f *fakeAccounts) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
+		if f.limit(w, r) {
+			return
+		}
 		key := r.Header.Get("Idempotency-Key")
 		raw, _ := io.ReadAll(r.Body)
 		var in struct {
@@ -122,6 +139,9 @@ func (f *fakeAccounts) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/sessions", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
+		if f.limit(w, r) {
+			return
+		}
 		var in struct{ Email, Password string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		if f.logInErr {
@@ -688,5 +708,28 @@ func TestLogin_PageMatchesTheScreen(t *testing.T) {
 		`<button class="btn btn-accent" type="submit">Log in</button>`, `<a href="/signup">Create an account</a>`, "Testnet only. No real cards or money.")
 	if strings.Contains(body, "topbar") {
 		t.Error("the log-in page has no top bar")
+	}
+}
+
+// accounts-api limits sign-up and log-in per client address; the dashboard calls it for every browser, so it passes the
+// browser's address on, after whatever forwarded-for it was given (accounts-api reads the header only from trusted peers).
+func TestSignup_ForwardsTheClientAddress(t *testing.T) {
+	g := newRig(t)
+	g.do("POST", "/signup", url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {"form-1"}}, "", "X-Forwarded-For", "198.51.100.7")
+	want := "198.51.100.7, 192.0.2.1" // httptest's peer address
+	if len(g.fake.forwarded) != 2 || g.fake.forwarded[0] != want || g.fake.forwarded[1] != want {
+		t.Fatalf("X-Forwarded-For of the sign-up and the log-in: %q, want %q on both", g.fake.forwarded, want)
+	}
+}
+
+func TestLogin_RateLimited_AsksToWait(t *testing.T) {
+	g := newRig(t)
+	g.fake.limited = true
+	for _, path := range []string{"/login", "/signup"} {
+		rec := g.do("POST", path, url.Values{"email": {testEmail}, "password": {testPassword}, "idem": {"form-1"}}, "")
+		if rec.Code != http.StatusOK || sessionCookie(rec) != nil {
+			t.Fatalf("%s: got %d with cookie %v, want the form and no session", path, rec.Code, sessionCookie(rec))
+		}
+		mustContain(t, rec.Body.String(), "Too many attempts")
 	}
 }

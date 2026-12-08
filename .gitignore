@@ -1,6 +1,8 @@
 # Secrets: never committed. Use env.example (no leading dot) for examples.
 .env
 .env.*
+# The hosted Secrets' values (make hosted-secrets)
+deploy/hosted/.secrets/
 
 # Machine-specific Claude Code files
 CLAUDE.local.md

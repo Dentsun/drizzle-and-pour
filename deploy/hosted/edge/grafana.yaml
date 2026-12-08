@@ -1,0 +1,21 @@
+# Grafana on a public host is read-only. The base already lets anonymous visitors in as Viewer. Here the log-in form and
+# basic auth are off, because a public admin log-in is a brute-force target, and the dashboards come from files, so no
+# one needs to log in. Sign-up is off too.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+spec:
+  template:
+    spec:
+      containers:
+        - name: grafana
+          env:
+            - name: GF_SERVER_ROOT_URL
+              value: https://grafana.drizzle.localhost/
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "false"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"

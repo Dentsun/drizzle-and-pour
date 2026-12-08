@@ -70,13 +70,18 @@ func newEnv(t *testing.T) *env { return newEnvWithPool(t, 16) }
 
 // newEnvWithPool limits the service's connections: a handler that takes a second one inside its transaction
 // deadlocks when concurrent requests use them all.
-func newEnvWithPool(t *testing.T, conns int32) *env {
+func newEnvWithPool(t *testing.T, conns int32) *env { return newEnvWith(t, conns, server.Edge{}) }
+
+// newEnvWithEdge sets the sign-up and log-in limits.
+func newEnvWithEdge(t *testing.T, edge server.Edge) *env { return newEnvWith(t, 16, edge) }
+
+func newEnvWith(t *testing.T, conns int32, edge server.Edge) *env {
 	t.Helper()
 	db := accountstest.New(t)
 	fake, client := accountstest.StartFakeLedger(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
 	treasury := &fakeTreasury{}
-	srv, err := server.New(db.AppPool(conns), client, treasury, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clk)
+	srv, err := server.New(db.AppPool(conns), client, treasury, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clk, edge)
 	if err != nil {
 		t.Fatal(err)
 	}

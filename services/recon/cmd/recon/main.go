@@ -81,7 +81,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = ledgerConn.Close() }()
-	pourConn, err := dial(cfg.PourTarget)
+	pourConn, err := dial(cfg.PourTarget, cfg.OpsAuth.DialOption())
 	if err != nil {
 		return err
 	}
@@ -112,7 +112,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	srv := grpcx.NewServer()
+	srv := grpcx.NewServer(cfg.OpsAuth.ServerOptions()...)
 	reconv1.RegisterReconServiceServer(srv.Server, svc)
 
 	// The server and the consumer run together; the first to stop, with or without an error, stops the other.
@@ -131,8 +131,8 @@ func run(ctx context.Context) error {
 	return first
 }
 
-func dial(target string) (*grpc.ClientConn, error) {
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+func dial(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	conn, err := grpc.NewClient(target, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler())}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", target, err)
 	}

@@ -1,5 +1,5 @@
-# The hosted demo on k3s (ADR 0084): a placeholder, not applied yet. It has no Anvil; the hosted sprint adds the testnet
-# chain settings (the RPC URL from a Secret, since it carries a provider key), the ingress and the public hostnames.
+# The hosted base on k3s (ADR 0084): the base with no Anvil. deploy/hosted builds on it and is what the VM applies: it
+# adds the testnet chain (from a Secret, since the RPC URL may carry a provider key), the ingress and the host names.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:

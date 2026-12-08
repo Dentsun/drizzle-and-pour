@@ -84,7 +84,7 @@ func run(ctx context.Context) error {
 	defer func() { _ = treasuryConn.Close() }()
 
 	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), treasuryv1.NewTreasuryServiceClient(treasuryConn),
-		cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System())
+		cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System(), server.Edge{TrustedProxies: cfg.TrustedProxies, IPBurst: cfg.IPBurst})
 	if err != nil {
 		return err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/web"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 )
 
 const (
@@ -46,8 +47,12 @@ func env(name, fallback string) string {
 }
 
 func run(ctx context.Context) error {
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return err
+	}
 	clients, closeOps, err := ops.Dial(env("DRIZZLE_LEDGER_TARGET", defaultLedgerTarget), env("DRIZZLE_POUR_TARGET", defaultPourTarget),
-		env("DRIZZLE_RECON_TARGET", defaultReconTarget))
+		env("DRIZZLE_RECON_TARGET", defaultReconTarget), opsAuth.DialOption())
 	if err != nil {
 		return err
 	}

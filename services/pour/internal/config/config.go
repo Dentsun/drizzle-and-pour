@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
@@ -50,6 +51,9 @@ type Config struct {
 	// CrashAfter is the record the crash point waits for, counted from 1 in the pending records of the posting
 	// (DRIZZLE_POUR_CRASH_AFTER); 0 means half of them.
 	CrashAfter int
+	// OpsAuth is the basic auth pour's gRPC requires and its calls to recon send (DRIZZLE_OPS_USER, DRIZZLE_OPS_PASSWORD;
+	// off when unset, unless DRIZZLE_OPS_AUTH_REQUIRED=1 makes that an error).
+	OpsAuth opsauth.Config
 }
 
 // CrashMidClearingFile is the one known CrashPoint.
@@ -81,8 +85,12 @@ func Load() (Config, error) {
 	if err != nil || crashAfter < 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_POUR_CRASH_AFTER must be a record count, or empty for half the file, got %q", os.Getenv("DRIZZLE_POUR_CRASH_AFTER"))
 	}
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		PG: pgCfg, PANKey: key,
+		PG: pgCfg, PANKey: key, OpsAuth: opsAuth,
 		CrashPoint: point, CrashMarker: marker, CrashAfter: crashAfter,
 		Addr:                  env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
 		TemporalTarget:        env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),

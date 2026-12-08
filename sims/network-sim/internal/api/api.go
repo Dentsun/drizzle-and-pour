@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/load"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
@@ -38,12 +39,12 @@ type Handler struct {
 	clock      clock.Clock
 	staleAfter time.Duration
 	poll       time.Duration
-	tokens     *limiter
+	tokens     *ratelimit.Limiter
 }
 
 // New builds the handler. pool is the network_sim_app pool the simulator uses too.
 func New(s *sim.Sim, pool *pgxpool.Pool, clk clock.Clock) *Handler {
-	return &Handler{sim: s, q: db.New(pool), clock: clk, staleAfter: defaultStaleAfter, poll: defaultPoll, tokens: newLimiter(clk)}
+	return &Handler{sim: s, q: db.New(pool), clock: clk, staleAfter: defaultStaleAfter, poll: defaultPoll, tokens: ratelimit.New(clk, tokenBurst, tokenInterval)}
 }
 
 // Routes is the router.

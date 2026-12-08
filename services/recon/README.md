@@ -79,6 +79,8 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 | `DRIZZLE_TREASURY_TARGET` | `localhost:9131` | Treasury gRPC |
 | `DRIZZLE_NETWORK_SIM_URL` | `http://127.0.0.1:8091` | The settlement advice |
 | `DRIZZLE_RECON_BANK_SIM_TARGET` | empty | bank-sim's URL for the bank leg; empty runs without it (INV-8 still runs) |
+| `DRIZZLE_OPS_USER`, `DRIZZLE_OPS_PASSWORD` | empty (off) | Basic auth on recon's gRPC (`platform/opsauth`, ADR 0104), also sent on the calls to pour. Both or neither; the password is 32 bytes or more. Without them every RPC, health included, answers `Unauthenticated` |
+| `DRIZZLE_OPS_AUTH_REQUIRED` | empty | `1`: recon refuses to start while the ops credentials are unset |
 
 ## Not yet
 

@@ -6,7 +6,7 @@ The same images and settings as Compose, as Kustomize manifests (ADR 0094), chec
 | --- | --- |
 | `base/` | Every workload both environments run: one Deployment and Service each, the PVCs for Postgres, Kafka and the signer's SoftHSM token, and the one-shot Jobs (`setup`: migrations, then the outbox connectors; `temporal-schema`; `temporal-namespace`). Namespace `drizzle`. |
 | `overlays/local/` | k3d: the base plus Anvil, the `token-deploy` Job, and the chain settings that point treasury and network-sim at Anvil. |
-| `overlays/hosted/` | k3s on the hosted VM: the base with no Anvil. A placeholder until the hosted sprint; not applied yet. |
+| `overlays/hosted/` | k3s on the hosted VM: the base with no Anvil. It is the hosted base: `deploy/hosted` adds the chain from a Secret, the ingress, TLS and the host names, and is what the VM applies. |
 | `../compose/kustomization.yaml` | The Compose config files (Postgres init, Debezium connectors, Temporal scripts, the obs configs, Grafana provisioning and dashboards) as ConfigMaps, so both runtimes read one copy. `base/prometheus.yml` is the one k8s copy: it scrapes the ledger at its Service instead of the Docker host. |
 
 ## Run it
@@ -114,8 +114,6 @@ The hosted overlay is the same picture without Anvil and the token-deploy Job; i
 
 Memory limits follow the spec's per-container budget: 128 Mi for each Go service, simulator and the dashboard; 1.5 Gi for Postgres and for Kafka; 1 Gi for Connect and Temporal; 256 Mi for the Temporal UI, the collector and Anvil; 512 Mi each for Prometheus, Tempo and Grafana. Requests are smaller (about 3.3 Gi in all), so the cluster fits beside other work on a laptop. The JVM heaps and Go memory limits are Compose's.
 
-## Not here yet
+## Ingress
 
-- Ingress, TLS and public hostnames (k3s's Traefik on the hosted VM): the hosted sprint.
-- The Temporal UI and the simulators' control APIs are cluster-internal; reach them with `kubectl port-forward`.
-- Securing them on a public host is for the hosted sprint.
+The local overlay has no ingress. Reach the Temporal UI and the simulators' control APIs with `kubectl port-forward`. Ingress, TLS, public host names and basic auth on the control paths are in `deploy/hosted` (its README and `docs/hosting.md`).
