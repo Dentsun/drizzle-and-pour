@@ -1,0 +1,60 @@
+# The Compose fallback's front (ADR 0105): the same routes as the cluster's ingress (deploy/hosted/edge/ingress.yaml).
+# docs/hosting.md lists every route, and test/k8s fails unless this file, the k3d ingress and that table agree, so write
+# each route as one `handle` block under its host: `handle /prefix/*` for a prefix, a bare `handle` for /.
+#
+# Every host is <name>.{$DRIZZLE_DOMAIN}; the install sets the domain, and `localhost` makes Caddy sign with its own local
+# CA, so a local run never calls Let's Encrypt. Caddy renews certificates for a real domain on its own and keeps them on
+# the caddy-data volume. It has no rate limit: the limits live in the services (ADR 0104).
+#
+# Control routes read the one user from the mounted hash file (.secrets/caddy-users, written by install.sh: `ops <hash>`)
+# and send the request upstream without the Authorization header, as Traefik's removeHeader does. Nothing here routes to
+# the ops gRPC server or any other internal service.
+
+(control_auth) {
+	basic_auth {
+		import /etc/caddy/users
+	}
+}
+
+# The dashboard keeps its own basic auth under /ops (DRIZZLE_DASHBOARD_OPS_AUTH).
+drizzle.{$DRIZZLE_DOMAIN} {
+	handle {
+		reverse_proxy dashboard:8092
+	}
+}
+
+accounts.drizzle.{$DRIZZLE_DOMAIN} {
+	handle {
+		reverse_proxy accounts-api:8090
+	}
+}
+
+# The acquirer API is public: merchants authenticate with their own key. The prefix ends in a slash, so /v1/acquirer
+# alone is a control path.
+network.drizzle.{$DRIZZLE_DOMAIN} {
+	handle /v1/acquirer/* {
+		reverse_proxy network-sim:8091
+	}
+	handle {
+		import control_auth
+		reverse_proxy network-sim:8091 {
+			header_up -Authorization
+		}
+	}
+}
+
+temporal.drizzle.{$DRIZZLE_DOMAIN} {
+	handle {
+		import control_auth
+		reverse_proxy temporal-ui:8080 {
+			header_up -Authorization
+		}
+	}
+}
+
+# Anonymous Viewer only (compose.hosted.yml): no log-in, no admin, dashboards from files.
+grafana.drizzle.{$DRIZZLE_DOMAIN} {
+	handle {
+		reverse_proxy grafana:3000
+	}
+}

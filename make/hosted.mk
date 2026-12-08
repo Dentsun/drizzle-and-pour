@@ -4,6 +4,9 @@
 #   make hosted-render   the VM overlay, rendered offline
 #   make hosted-check    the edge on a k3d cluster: a server dry run, the real apply, then every pod ready
 #   make hosted-down     removes that cluster
+# The Compose fallback behind Caddy (deploy/hosted/compose, ADR 0105), which needs the same Secrets:
+#   make hosted-compose-check  brings it up locally, runs the reset once, runs the edge tests through Caddy, takes it down
+#   make hosted-compose-down   removes a stack that install.sh started, with its volumes
 # Read before k8s.mk (the Makefile includes make/*.mk in order), so k8s.mk's variables appear here only inside recipes
 # and recursive (=) variables. No recipe prints a value: lines that touch one start with @.
 HOSTED_SECRETS_DIR ?= deploy/hosted/.secrets
@@ -13,7 +16,7 @@ HOSTED_HTTPS_PORT ?= 18443
 HOSTED_KUBECTL = kubectl --context k3d-$(HOSTED_CLUSTER)
 HOSTED_CHAIN_KEYS := DRIZZLE_CHAIN_RPC_URL DRIZZLE_CHAIN_ID DRIZZLE_USDC_ADDRESS DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS
 
-.PHONY: hosted-secrets hosted-render hosted-check hosted-down
+.PHONY: hosted-secrets hosted-render hosted-check hosted-down hosted-compose-check hosted-compose-down
 
 # pg.env and chain.env stand alone. app.env and edge.env hold the same basic-auth password (the dashboard's ops pages
 # and Traefik's hash of it), so they are written together and never one without the other. The ops gRPC password is a
@@ -63,3 +66,10 @@ hosted-check:
 
 hosted-down:
 	$(MAKE) k3d-down K8S_CLUSTER=$(HOSTED_CLUSTER)
+
+# One stack at a time: stop any other Compose stack and k3d cluster first. Heavy: run it under the Docker lock.
+hosted-compose-check:
+	sh deploy/hosted/compose/check.sh
+
+hosted-compose-down:
+	sh deploy/hosted/compose/install.sh --down --no-cron

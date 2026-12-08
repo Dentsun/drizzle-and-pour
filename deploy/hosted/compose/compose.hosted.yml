@@ -1,0 +1,106 @@
+# The hosted overlay for the Compose fallback (ADR 0105): the same stack as the cluster, behind Caddy, with the same
+# edge controls as deploy/hosted/edge. Join it last, with the project directory at deploy/compose, as install.sh does:
+#   docker compose --project-directory deploy/compose --env-file <pg.env> --env-file <app.env> \
+#     -f deploy/compose/compose.{postgres,kafka,temporal,obs,chain,services}.yml -f deploy/hosted/compose/compose.hosted.yml
+# The relative paths below are relative to deploy/compose. The Secrets come from `make hosted-secrets`, so none has a
+# default here: a missing one stops Compose instead of falling back to a development value.
+#
+# Nothing is published on a public interface except Caddy's 80 and 443. The services keep their 127.0.0.1 ports (the
+# nightly load and the host's own tools use them); a loopback port is not reachable from outside the host.
+services:
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    environment:
+      DRIZZLE_DOMAIN: ${DRIZZLE_DOMAIN:-localhost}
+    ports:
+      - "${DRIZZLE_CADDY_HTTP_PORT:-80}:80"
+      - "${DRIZZLE_CADDY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ../hosted/compose/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The one control user's password hash; install.sh writes it.
+      - ../hosted/.secrets/caddy-users:/etc/caddy/users:ro
+      # Certificates and ACME state: without them every restart asks Let's Encrypt for new ones.
+      - caddy-data:/data
+      - caddy-config:/config
+    mem_limit: 96m
+
+  # The ops gRPC of pour and recon refuses to start without credentials, and every caller sends them (ADR 0104).
+  pour:
+    environment:
+      DRIZZLE_OPS_AUTH_REQUIRED: "1"
+      DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
+      DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}
+
+  recon:
+    environment:
+      DRIZZLE_OPS_AUTH_REQUIRED: "1"
+      DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
+      DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}
+
+  # The ops pages need their own basic auth, and a missing value stops Compose instead of leaving /ops open.
+  dashboard:
+    environment:
+      DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
+      DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}
+      DRIZZLE_DASHBOARD_OPS_AUTH: ${DRIZZLE_DASHBOARD_OPS_AUTH:?run make hosted-secrets}
+
+  # The client address comes from X-Forwarded-For only from this network, where Caddy and the dashboard run.
+  accounts-api:
+    environment:
+      DRIZZLE_TRUST_FORWARDED_FOR: "1"
+      DRIZZLE_TRUSTED_PROXIES: ${DRIZZLE_COMPOSE_SUBNET:-172.29.250.0/24}
+
+  # The merchant key comes from the Secret: unset, it would fall back to the public development key.
+  network-sim:
+    environment:
+      DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:?run make hosted-secrets}
+      DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS: SHOP30000000001=https://shop.${DRIZZLE_DOMAIN:-localhost}
+
+  # Anonymous Viewers only: no log-in form, no basic auth, no sign-up, as on the cluster.
+  grafana:
+    environment:
+      GF_SERVER_ROOT_URL: https://grafana.drizzle.${DRIZZLE_DOMAIN:-localhost}/
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+
+  # Ada's story (scripts/demo.sh) in the migrate image, which carries drizzlectl and the script. Run by nightly.sh and
+  # install.sh (`--profile seed run`); `up` never starts it. It runs as the host user, so the load on the host can read
+  # the owner-only state file in the bind-mounted directory.
+  seed:
+    profiles: ["seed"]
+    build:
+      context: ../..
+      dockerfile: deploy/docker/go-service.Dockerfile
+      target: migrate
+      args:
+        GOOSE_VERSION: ${GOOSE_VERSION:?run through install.sh}
+    entrypoint: ["sh", "scripts/demo.sh"]
+    user: ${DRIZZLE_SEED_USER:-1000:1000}
+    environment:
+      DRIZZLE_DEMO_STATE: /state/ada.env
+      XDG_CONFIG_HOME: /tmp
+      DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
+      DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
+      DRIZZLE_BANK_SIM_URL: http://bank-sim:9161
+      DRIZZLE_LEDGER_TARGET: ledger:9101
+      DRIZZLE_POUR_TARGET: pour:9121
+      DRIZZLE_TREASURY_TARGET: treasury:9131
+      DRIZZLE_RECON_TARGET: recon:9151
+      DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
+      DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}
+    volumes:
+      - ${DRIZZLE_DEMO_STATE_DIR:-../hosted/.secrets/demo-state}:/state
+    restart: "no"
+
+# A fixed subnet, so the trusted proxies above are the network and nothing else.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DRIZZLE_COMPOSE_SUBNET:-172.29.250.0/24}
+
+volumes:
+  caddy-data:
+  caddy-config:
