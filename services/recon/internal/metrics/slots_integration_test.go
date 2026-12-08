@@ -21,7 +21,7 @@ import (
 const (
 	metricsRoleScript = "../../../../deploy/compose/postgres/init/12-metrics-role.sh"
 	metricsRole       = "drizzle_metrics"
-	metricsRolePW     = "metrics-test-pw"
+	metricsLogin      = "metrics-test"
 )
 
 // TestSlotLag_ReadsWithMetricsRoleOnly runs the Compose init script on a fresh Postgres, then proves the role it creates
@@ -29,7 +29,7 @@ const (
 func TestSlotLag_ReadsWithMetricsRoleOnly(t *testing.T) {
 	ctx := context.Background()
 	ctr, owner, err := pgtest.Start(ctx, "postgres", tcpostgres.WithInitScripts(metricsRoleScript),
-		testcontainers.WithEnv(map[string]string{"DRIZZLE_RECON_METRICS_PG_PASSWORD": metricsRolePW}))
+		testcontainers.WithEnv(map[string]string{"DRIZZLE_RECON_METRICS_PG_PASSWORD": metricsLogin}))
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(ctr) })
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestSlotLag_ReadsWithMetricsRoleOnly(t *testing.T) {
 	}
 
 	ro := owner
-	ro.User, ro.Password = metricsRole, metricsRolePW
+	ro.User, ro.Password = metricsRole, metricsLogin
 	metricsPool := open(t, ro)
 	slots, err := metrics.NewSlotStore(metricsPool).ReplicationSlots(ctx)
 	if err != nil {
