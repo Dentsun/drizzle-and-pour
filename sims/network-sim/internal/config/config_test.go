@@ -21,8 +21,22 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.CardAuthAddr != "127.0.0.1:8583" || cfg.AcquirerID != "100001" || cfg.ReplyTimeout != 2*time.Second {
 		t.Fatalf("defaults: %+v", cfg)
 	}
-	if cfg.Interchange != "off" || cfg.ChainID != 31337 || cfg.SettlementAddress != "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" {
-		t.Fatalf("clearing defaults: interchange %q, chain %d, address %q", cfg.Interchange, cfg.ChainID, cfg.SettlementAddress)
+	if cfg.ChainID != 31337 || cfg.SettlementAddress != "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" {
+		t.Fatalf("clearing defaults: chain %d, address %q", cfg.ChainID, cfg.SettlementAddress)
+	}
+}
+
+func TestConfig_DefaultsToRules(t *testing.T) {
+	t.Setenv("DRIZZLE_NETWORK_SIM_INTERCHANGE", "")
+	cfg, err := Load()
+	if err != nil || cfg.Interchange != "rules" {
+		t.Fatalf("interchange %q (%v), want rules", cfg.Interchange, err)
+	}
+	for _, mode := range []string{"rules", "flat", "off"} {
+		t.Setenv("DRIZZLE_NETWORK_SIM_INTERCHANGE", mode)
+		if cfg, err := Load(); err != nil || cfg.Interchange != mode {
+			t.Errorf("%s: %q (%v)", mode, cfg.Interchange, err)
+		}
 	}
 }
 
@@ -44,7 +58,7 @@ func TestLoad_BadValuesRefused(t *testing.T) {
 	for name, bad := range map[string][]string{
 		"DRIZZLE_NETWORK_SIM_ACQUIRER_ID":        {"12ab", "123456789012"},
 		"DRIZZLE_NETWORK_SIM_REPLY_TIMEOUT":      {"0", "-1s", "soon", "2"},
-		"DRIZZLE_NETWORK_SIM_INTERCHANGE":        {"on", "FLAT", "1"},
+		"DRIZZLE_NETWORK_SIM_INTERCHANGE":        {"on", "FLAT", "RULES", "1"},
 		"DRIZZLE_NETWORK_SIM_CHAIN_ID":           {"0", "-1", "base", "1.5"},
 		"DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS": {"0x123", "15d34AAf54267DB7D7c367839AAf71A00a2C6A65", "0xZZd34AAf54267DB7D7c367839AAf71A00a2C6A65"},
 		"DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS":      {"0x123", "5FbDB2315678afecb367f032d93F642f64180aa3"},

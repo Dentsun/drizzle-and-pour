@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,11 +157,29 @@ func (s *Stack) SetFaults(t testing.TB, faults map[string]any) {
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
 }
 
-// SetInterchange switches the flat interchange rate "off" or "flat". It is process state in network-sim, so a test
-// that turns it on puts it back.
+// SetInterchange sets network-sim's interchange mode, "rules", "flat" or "off". It is process state in network-sim, so a
+// test that sets it puts back "off", the mode every run starts in.
 func (s *Stack) SetInterchange(t testing.TB, mode string) {
 	t.Helper()
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/interchange", "", map[string]string{"mode": mode}, http.StatusOK, nil)
+}
+
+// interchangeOff starts a run with interchange off, so each test's net is its amounts. network-sim's own default is the
+// rule table, which the interchange tests set themselves.
+func (s *Stack) interchangeOff(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.NetworkSimURL+"/v1/interchange", strings.NewReader(`{"mode":"off"}`))
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("harness: network-sim interchange off: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("harness: network-sim interchange off: status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // SettlementAdviceNet is the net network-sim's advice for a closed date states.

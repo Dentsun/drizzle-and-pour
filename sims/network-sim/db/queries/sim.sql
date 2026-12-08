@@ -9,9 +9,9 @@ select * from merchants where merchant_id = @merchant_id;
 
 -- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
-                            transmitted_at, business_date, status, created_at, updated_at)
+                            transmitted_at, business_date, presence, status, created_at, updated_at)
 values (@lifecycle_id, @pan, @expiry, @merchant_id, @amount_minor, @currency, @auth_type, @acquirer_id, @stan,
-        @transmitted_at, @business_date, 'sent', @now, @now);
+        @transmitted_at, @business_date, @presence, 'sent', @now, @now);
 
 -- name: GetAuthorization :one
 select * from authorizations where lifecycle_id = @lifecycle_id;
@@ -108,7 +108,10 @@ values (@business_date, @seq, @source, @lifecycle_id, @kind, @pan, @amount_minor
 returning id;
 
 -- name: ListRecordsForDate :many
-select * from clearing_records where business_date = @business_date order by seq;
+-- Each record with its authorization's entry mode. A force post has no authorization and is priced as card present.
+select r.*, coalesce(a.presence, '071')::text as presence
+from clearing_records r left join authorizations a on a.lifecycle_id = r.lifecycle_id
+where r.business_date = @business_date order by r.seq;
 
 -- name: LifecycleTotals :one
 select coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,

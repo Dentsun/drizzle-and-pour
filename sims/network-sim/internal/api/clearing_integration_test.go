@@ -506,7 +506,7 @@ func TestClearingFile_ServedAsCut(t *testing.T) {
 func TestInterchange_Switch(t *testing.T) {
 	e := newEnv(t)
 	if _, body := e.do(http.MethodGet, "/v1/interchange", "", ""); field(t, body, "mode") != "off" {
-		t.Fatalf("the default is %s, want off", body)
+		t.Fatalf("the mode is %s, want off, as the test environment starts it", body)
 	}
 	for _, bad := range []string{`{"mode":"on"}`, `{}`, `{"mode":"flat","rate":1}`, `nope`} {
 		if status, _ := e.do(http.MethodPut, "/v1/interchange", "", bad); status != http.StatusBadRequest {
@@ -534,6 +534,97 @@ func TestInterchange_Switch(t *testing.T) {
 	e.closeDay(t, "d2", `{}`)
 	if got := parse(t, e.file(t, "2026-12-06")).records[0]; num(got, "interchange_minor") != 0 {
 		t.Errorf("a record cut while the switch is off has interchange %v", got["interchange_minor"])
+	}
+}
+
+func TestInterchangeSwitch_AcceptsRules(t *testing.T) {
+	e := newEnv(t)
+	if status, body := e.do(http.MethodPut, "/v1/interchange", "", `{"mode":"rules"}`); status != http.StatusOK || field(t, body, "mode") != "rules" {
+		t.Fatalf("PUT rules: %d %s", status, body)
+	}
+	if _, body := e.do(http.MethodGet, "/v1/interchange", "", ""); field(t, body, "mode") != "rules" {
+		t.Errorf("GET after PUT rules: %s", body)
+	}
+	if status, body := e.do(http.MethodPut, "/v1/interchange", "", `{"mode":"tiered"}`); status != http.StatusBadRequest || !strings.Contains(body, "rules") {
+		t.Errorf("an unknown mode: %d %s, want 400 naming the modes", status, body)
+	}
+}
+
+// Each purchase is priced by its tier when the day is cut: a coffee tap is a small ticket, an acquirer-API payment
+// over $15 is online, a force post is card present, an agent card takes the agent rate, and a refund carries none.
+func TestInterchange_RulesPricePurchasesAtTheCut(t *testing.T) {
+	a := newAcq(t)
+	a.do(http.MethodPut, "/v1/interchange", "", `{"mode":"rules"}`)
+	tap := a.authorized(t, "a1", 540)
+	a.capture(t, "c1", tap, 540, true)
+	a.refund(t, "r1", tap, 100)
+	online := a.authorizeOnce(t, shopID, shopKey)
+	a.capture(t, "c2", online, 3500, true)
+	for key, body := range map[string]string{
+		"f1": `{"pan":"9999420000000012","expiry":"2912","amount_minor":3000,"mcc":"5999","merchant":"SOME SHOP"}`,
+		"f2": `{"pan":"9999430000000011","expiry":"2912","amount_minor":3000,"mcc":"5999","merchant":"SOME SHOP"}`,
+	} {
+		if status, got := a.do(http.MethodPost, "/v1/force-posts", key, body); status != http.StatusCreated {
+			t.Fatalf("force post %s: %d %s", key, status, got)
+		}
+	}
+	a.closeDay(t, "d1", `{}`)
+	p := parse(t, a.file(t, today))
+	want := map[string]int64{
+		tap + "/purchase":    12, // small ticket: 8.37 down to 8, + 4
+		tap + "/refund":      0,  // refunds carry none
+		online + "/purchase": 73, // online: 57.75 up to 58, + 15
+	}
+	var total int64
+	for _, r := range p.records {
+		got := num(r, "interchange_minor")
+		total += got
+		switch r["pan"] {
+		case "9999430000000011":
+			if got != 85 { // agent: 75 + 10
+				t.Errorf("the agent card's force post: %d, want 85", got)
+			}
+		default:
+			key := fmt.Sprint(r["lifecycle_id"], "/", r["kind"])
+			w, ok := want[key]
+			if !ok && r["merchant"] == "SOME SHOP" {
+				w, ok = 50, true // card present: 34.5 up to 35, + 15
+			}
+			if !ok || got != w {
+				t.Errorf("record %v: interchange %d, want %d", r, got, w)
+			}
+		}
+	}
+	if tr := p.trailer; total != 12+73+50+85 || num(tr, "interchange_minor") != total ||
+		num(tr, "net_minor") != 540+3500+3000+3000-100-total || !p.hashOK() {
+		t.Errorf("trailer %v, interchange on the lines %d", tr, total)
+	}
+}
+
+// The entry mode is the route's: a control-API tap sends and stores 071, an acquirer-API payment 081.
+func TestPresence_RoutesSendTheirEntryMode(t *testing.T) {
+	a := newAcq(t)
+	tap := a.authorized(t, "a1", 540)
+	online := a.authorizeOnce(t, shopID, shopKey)
+	var sent []string
+	for _, m := range a.issuer.Messages() {
+		if mti, _ := m.GetMTI(); mti == "0100" {
+			de22, _ := m.GetString(22)
+			sent = append(sent, de22)
+		}
+	}
+	if len(sent) != 2 || sent[0] != "071" || sent[1] != "081" {
+		t.Errorf("DE22 of the two 0100s: %v, want [071 081]", sent)
+	}
+	for id, want := range map[string]string{tap: "071", online: "081"} {
+		var got string
+		if err := a.db.Owner.QueryRow(context.Background(), "select presence from authorizations where lifecycle_id = $1", id).Scan(&got); err != nil || got != want {
+			t.Errorf("stored presence of %s: %q (%v), want %q", id, got, err, want)
+		}
+	}
+	if status, _ := a.do(http.MethodPost, "/v1/authorizations", "a2",
+		`{"pan":"9999420000000012","expiry":"2912","amount_minor":540,"merchant_id":"SIMCOFFEE000001","presence":"081"}`); status != http.StatusBadRequest {
+		t.Errorf("a control-API body naming its presence: %d, want 400", status)
 	}
 }
 

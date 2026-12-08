@@ -18,23 +18,27 @@ func TestInterchange_FlatHalfUp(t *testing.T) {
 		{333, 10}, // 4.995 rounds half up to 5, plus 5
 		{10_000, 155},
 	} {
-		if got := interchange(tc.amount, true); got != tc.want {
-			t.Errorf("interchange(%d, on) = %d, want %d", tc.amount, got, tc.want)
+		if got := purchaseInterchange("flat", tc.amount, "5814", entryModeTap, mainCard); got != tc.want {
+			t.Errorf("flat on %d = %d, want %d", tc.amount, got, tc.want)
 		}
 	}
 }
 
 func TestInterchange_OffIsZero(t *testing.T) {
 	for _, amount := range []int64{1, 540, 999_999_999_999} {
-		if got := interchange(amount, false); got != 0 {
-			t.Errorf("interchange(%d, off) = %d, want 0", amount, got)
+		if got := purchaseInterchange("off", amount, "5814", entryModeTap, agentCard); got != 0 {
+			t.Errorf("off on %d = %d, want 0", amount, got)
 		}
 	}
 }
 
 func TestInterchange_HugeAmountDoesNotOverflow(t *testing.T) {
-	if got := interchange(maxAmount, true); got <= 0 || got > maxAmount {
-		t.Errorf("interchange(max) = %d", got)
+	// The agent rate has the most basis points, so the largest product.
+	if got := purchaseInterchange("rules", maxAmount, "5999", entryModeOnline, agentCard); got != 25_000_000_010 {
+		t.Errorf("the agent rate on the largest amount = %d, want 25000000010", got)
+	}
+	if got := purchaseInterchange("flat", maxAmount, "5999", entryModeOnline, mainCard); got <= 0 || got > maxAmount {
+		t.Errorf("flat on the largest amount = %d", got)
 	}
 }
 

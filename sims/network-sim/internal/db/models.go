@@ -27,6 +27,7 @@ type Authorization struct {
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 	BusinessDate  time.Time
+	Presence      string
 }
 
 type BusinessDate struct {

@@ -220,6 +220,10 @@ func Start(ctx context.Context) (*Stack, error) {
 		s.Stop()
 		return nil, err
 	}
+	if err := s.interchangeOff(ctx); err != nil {
+		s.Stop()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -243,6 +247,10 @@ func attach(ctx context.Context) (*Stack, error) {
 		TempoURL:         "http://" + net.JoinHostPort("127.0.0.1", envOr("DRIZZLE_TEMPO_PORT", "3200")),
 	}
 	if err := s.dialClients(); err != nil {
+		s.Stop()
+		return nil, err
+	}
+	if err := s.interchangeOff(ctx); err != nil {
 		s.Stop()
 		return nil, err
 	}
