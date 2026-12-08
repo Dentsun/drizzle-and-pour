@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +27,57 @@ type Mock struct {
 	acts                      *transfer.Activities
 	provider, token, treasury common.Address
 	clock                     clock.Clock
+
+	mu     sync.Mutex
+	faults Faults
+}
+
+// MaxDelay caps the delay switch below RampSend's one-minute timeout, so a slow provider never becomes one that always
+// times out.
+const MaxDelay = 30 * time.Second
+
+// Faults are the mock provider's switches, held in memory, so a restart turns them off.
+type Faults struct {
+	// Delay is how long each Send waits before it does anything.
+	Delay time.Duration
+	// FailNext is how many of the next Sends refuse with ErrFailed, before anything is stored or sent.
+	FailNext int
+}
+
+// SetFaults replaces the switches and returns what it now holds.
+func (m *Mock) SetFaults(f Faults) Faults {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.faults = f
+	return f
+}
+
+// Faults returns the switches as they stand.
+func (m *Mock) Faults() Faults {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.faults
+}
+
+// injected waits out the delay, then takes one injected failure if any is left. A send whose context ends during the
+// delay takes none.
+func (m *Mock) injected(ctx context.Context, key string) error {
+	if d := m.Faults().Delay; d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.faults.FailNext == 0 {
+		return nil
+	}
+	m.faults.FailNext--
+	return fmt.Errorf("%w: injected provider failure for %s", ErrFailed, key)
 }
 
 // NewMock refuses any chain but Anvil's, and transfer activities that cannot sign as an unlocked account.
@@ -41,8 +94,12 @@ func NewMock(chainID uint64, pool *pgxpool.Pool, c chain.Adapter, acts *transfer
 var _ Provider = (*Mock)(nil)
 
 // Send implements Provider: it plans the transfer (a repeat finds the stored row and its nonce), then signs and sends
-// attempt 1 while the row is an intent. A submitted row is not sent again here: Await resends its latest bytes.
+// attempt 1 while the row is an intent. A submitted row is not sent again here: Await resends its latest bytes. The
+// fault switches act first.
 func (m *Mock) Send(ctx context.Context, key string, base int64) (uint64, error) {
+	if err := m.injected(ctx, key); err != nil {
+		return 0, err
+	}
 	in, err := transfer.RampIntent(key, m.provider, m.token, m.treasury, base, m.clock.Now())
 	if err != nil {
 		return 0, err
