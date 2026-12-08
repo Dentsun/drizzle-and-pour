@@ -79,11 +79,10 @@ type tap struct {
 }
 
 type ledgerKill struct {
-	s           *harness.Stack
-	custs       []harness.Customer
-	taps        []*tap
-	crashed     string // the lifecycle whose hold committed when the ledger exited
-	restartedAt time.Time
+	s       *harness.Stack
+	custs   []harness.Customer
+	taps    []*tap
+	crashed string // the lifecycle whose hold committed when the ledger exited
 }
 
 // ledgerKillBurst runs the ledger with its crash point set, taps tapsPerCard times on each of cards cards at once, so
@@ -155,7 +154,6 @@ func ledgerKillBurst(t *testing.T, cards, tapsPerCard int) *ledgerKill {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k.restartedAt = time.Now()
 	s.ProbeUntil(t, probe, probeMinor, coffeeShop, "51")
 
 	again := make([]*tap, len(wave))
@@ -275,17 +273,15 @@ func (k *ledgerKill) wantHeldExactlyApproved(t *testing.T, c harness.Customer, w
 	}
 }
 
-// checkBooks wants the trial balance at zero and the restarted ledger's own invariant check, run after every tap and
-// retry, to pass (INV-1 to INV-4).
+// checkBooks, called after the last write, wants the trial balance at zero and the restarted ledger's own invariant
+// check, one that began after every tap and retry, to pass (INV-1 to INV-4).
 func (k *ledgerKill) checkBooks(t *testing.T) {
 	t.Helper()
 	if tb := k.s.TrialBalance(t); !tb.GetBalanced() {
 		t.Error("the trial balance is not zero (INV-2)")
 	}
-	// The job checks at start and then every interval: wait for a check that began after the retries.
-	if wait := time.Until(k.restartedAt.Add(harness.InvariantInterval + 15*time.Second)); wait > 0 {
-		time.Sleep(wait)
-	}
+	// The job checks every interval, so one starts within an interval from now; the margin lets it finish.
+	time.Sleep(harness.InvariantInterval + 15*time.Second)
 	if inv, checked := load.ParseInvariants(k.s.LedgerMetrics(t)); !checked || !inv.OK || inv.Failures != 0 {
 		t.Errorf("the ledger's invariants %+v (checked %v), want ledger_invariant_ok 1 and no failed check", inv, checked)
 	}
