@@ -603,6 +603,15 @@ func TestReleaseHold_IncrementVoidBeforeHold_RepeatIsIdempotent(t *testing.T) {
 	}
 	idempotencytest.Duplicate(t, void("void:L1:1"))
 	idempotencytest.Duplicate(t, void("void:L1:other"))
+	if n := e.countWhere(t, "select count(*) from holds where lifecycle_id = 'L1' and status = 'pending'"); n != 1 || e.count(t, "holds") != 1 {
+		t.Fatalf("%d pending rows for L1 of %d holds rows, want the one", n, e.count(t, "holds"))
+	}
+	if n := e.countWhere(t, "select count(*) from hold_events where voids_key = 'inc:L1:1' and idempotency_key = 'void:L1:1'"); n != 1 {
+		t.Fatalf("the first void carries %d voids_key rows, want 1", n)
+	}
+	if n := e.eventCount(t, "tombstone"); n != 1 {
+		t.Fatalf("%d tombstone events before the hold, want 1", n)
+	}
 
 	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
 	active := ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
