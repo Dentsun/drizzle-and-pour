@@ -56,9 +56,9 @@ func SetLifecycleID(msg *moov.Message, id string) error {
 }
 
 // BusinessDate returns the date DE15 names, at midnight UTC, and whether the message has one. DE15 carries no year, so
-// the year is the candidate nearest now. shortcut: that picks the right year only while the date is within half a year
-// of the real clock, which a demo that closes a few days at a time stays inside; carry a year if a run needs more.
-func BusinessDate(msg *moov.Message, now time.Time) (time.Time, bool, error) {
+// the year is the candidate nearest reference, the business date the caller is working in. The clock plays no part:
+// the result is right whenever the named date is within half a year of reference, however far reference is from now.
+func BusinessDate(msg *moov.Message, reference time.Time) (time.Time, bool, error) {
 	if msg.GetField(15) == nil {
 		return time.Time{}, false, nil
 	}
@@ -74,14 +74,14 @@ func BusinessDate(msg *moov.Message, now time.Time) (time.Time, bool, error) {
 	}
 	month, _ := strconv.Atoi(v[:2])
 	day, _ := strconv.Atoi(v[2:])
-	now = now.UTC()
+	reference = reference.UTC()
 	var best time.Time
-	for year := now.Year() - 1; year <= now.Year()+1; year++ {
+	for year := reference.Year() - 1; year <= reference.Year()+1; year++ {
 		c := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
 		if c.Day() != day || int(c.Month()) != month { // 31 April, 29 February of a common year
 			continue
 		}
-		if best.IsZero() || absDuration(c.Sub(now)) < absDuration(best.Sub(now)) {
+		if best.IsZero() || absDuration(c.Sub(reference)) < absDuration(best.Sub(reference)) {
 			best = c
 		}
 	}
