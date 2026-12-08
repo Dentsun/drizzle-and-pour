@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth/opsauthtest"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/service"
 )
 
@@ -92,5 +94,31 @@ func TestListBatches_BadRange_InvalidArgument(t *testing.T) {
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("ListBatches(%q, %q): %v, want InvalidArgument", tc.from, tc.to, err)
 		}
+	}
+}
+
+// A date is required unless a lifecycle is named; the check comes before the database is touched.
+func TestListClearingRecords_NoDateWithoutLifecycle_InvalidArgument(t *testing.T) {
+	s := service.New(nil, nil, "unused", clock.System(), nil)
+	for _, tc := range []struct{ date, lifecycle string }{{"", ""}, {"2026-02-30", ""}, {"2026-02-30", "lc-a"}, {"05/12/2026", "lc-a"}} {
+		_, err := s.ListClearingRecords(t.Context(), &pourv1.ListClearingRecordsRequest{BusinessDate: tc.date, LifecycleId: tc.lifecycle})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("ListClearingRecords(%q, %q): %v, want InvalidArgument", tc.date, tc.lifecycle, err)
+		}
+	}
+}
+
+// The new read sits behind the ops authentication: without the credentials the handler is never reached, with them it
+// answers (a request it refuses before the database, so none is needed here).
+func TestOpsReads_RefuseWithoutCredentials(t *testing.T) {
+	anonymous, operator := opsauthtest.Serve(t, func(s *grpc.Server) {
+		pourv1.RegisterPourServiceServer(s, service.New(nil, nil, "unused", clock.System(), nil))
+	})
+	req := &pourv1.ListClearingRecordsRequest{LifecycleId: "lc-a", BusinessDate: "2026-02-30"}
+	if _, err := pourv1.NewPourServiceClient(anonymous).ListClearingRecords(t.Context(), req); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("ListClearingRecords without credentials: %v, want Unauthenticated", err)
+	}
+	if _, err := pourv1.NewPourServiceClient(operator).ListClearingRecords(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("ListClearingRecords with credentials: %v, want InvalidArgument from the handler", err)
 	}
 }

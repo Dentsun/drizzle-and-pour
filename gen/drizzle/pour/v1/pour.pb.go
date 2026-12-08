@@ -287,8 +287,11 @@ func (x *ResumeDayResponse) GetBatch() *Batch {
 }
 
 type ListClearingRecordsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required unless lifecycle_id is set.
+	BusinessDate string `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	// Only this payment's records. Empty means every record of the date.
+	LifecycleId   string `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -326,6 +329,13 @@ func (*ListClearingRecordsRequest) Descriptor() ([]byte, []int) {
 func (x *ListClearingRecordsRequest) GetBusinessDate() string {
 	if x != nil {
 		return x.BusinessDate
+	}
+	return ""
+}
+
+func (x *ListClearingRecordsRequest) GetLifecycleId() string {
+	if x != nil {
+		return x.LifecycleId
 	}
 	return ""
 }
@@ -622,8 +632,10 @@ type ClearingRecord struct {
 	// and a record not yet posted.
 	MatchKind           string `protobuf:"bytes,10,opt,name=match_kind,json=matchKind,proto3" json:"match_kind,omitempty"`
 	LedgerTransactionId string `protobuf:"bytes,11,opt,name=ledger_transaction_id,json=ledgerTransactionId,proto3" json:"ledger_transaction_id,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// The business date of the file the record came from, YYYY-MM-DD.
+	BusinessDate  string `protobuf:"bytes,12,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ClearingRecord) Reset() {
@@ -729,6 +741,13 @@ func (x *ClearingRecord) GetMatchKind() string {
 func (x *ClearingRecord) GetLedgerTransactionId() string {
 	if x != nil {
 		return x.LedgerTransactionId
+	}
+	return ""
+}
+
+func (x *ClearingRecord) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
 	}
 	return ""
 }
@@ -979,9 +998,10 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\x10ResumeDayRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"A\n" +
 	"\x11ResumeDayResponse\x12,\n" +
-	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"A\n" +
+	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"d\n" +
 	"\x1aListClearingRecordsRequest\x12#\n" +
-	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"X\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12!\n" +
+	"\flifecycle_id\x18\x02 \x01(\tR\vlifecycleId\"X\n" +
 	"\x1bListClearingRecordsResponse\x129\n" +
 	"\arecords\x18\x01 \x03(\v2\x1f.drizzle.pour.v1.ClearingRecordR\arecords\"8\n" +
 	"\x12ListBatchesRequest\x12\x12\n" +
@@ -1001,7 +1021,7 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\atx_hash\x18\t \x01(\tR\x06txHash\x129\n" +
 	"\n" +
 	"updated_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xdf\x02\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x84\x03\n" +
 	"\x0eClearingRecord\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\tR\x06fileId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x05R\x03seq\x12!\n" +
@@ -1015,7 +1035,8 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\n" +
 	"match_kind\x18\n" +
 	" \x01(\tR\tmatchKind\x122\n" +
-	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId\"z\n" +
+	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId\x12#\n" +
+	"\rbusiness_date\x18\f \x01(\tR\fbusinessDate\"z\n" +
 	"\x16RetrySettlementRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x12\n" +
 	"\x04note\x18\x02 \x01(\tR\x04note\x12'\n" +
