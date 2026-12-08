@@ -19,6 +19,7 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
 
@@ -938,5 +939,39 @@ func TestHoldCalls_RefuseOversizedAndNULText(t *testing.T) {
 			_, err = e.client.CreateAccount(ctxT(t), &ledgerv1.CreateAccountRequest{Code: "customer:" + bad})
 			requireRefusal(t, err, codes.InvalidArgument, commonv1.Reason_REASON_INVALID_POSTING)
 		})
+	}
+}
+
+// The chaos tests' crash hook runs once a hold's transaction has committed and before the reply: inside it the hold is
+// already visible to another connection. A refused PlaceHold never reaches it.
+func TestPlaceHold_AfterPlaceHoldHook_RunsAfterCommitOnly(t *testing.T) {
+	type call struct {
+		lifecycle string
+		active    int // the lifecycle's active holds another connection sees from inside the hook
+	}
+	d := ledgertest.New(t)
+	l := service.New(d.App)
+	calls := make(chan call, 4) // the hook runs on the server's goroutine
+	l.AfterPlaceHold = func(lifecycleID string) {
+		c := call{lifecycle: lifecycleID}
+		if err := d.Owner.QueryRow(context.Background(), "select count(*) from holds where lifecycle_id = $1 and status = 'active'", lifecycleID).Scan(&c.active); err != nil {
+			t.Errorf("read the hold from the hook: %v", err)
+		}
+		calls <- c
+	}
+	e := &env{db: d, client: serveLedger(t, l)}
+	alice := e.customer(t, "alice", 500)
+
+	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 501)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS)
+	if n := len(calls); n != 0 {
+		t.Fatalf("the hook ran %d times for a refused hold, want never", n)
+	}
+	e.mustPlace(t, "hold:L2", alice, "L2", 500)
+	if n := len(calls); n != 1 {
+		t.Fatalf("the hook ran %d times for one placed hold, want once", n)
+	}
+	if c := <-calls; c.lifecycle != "L2" || c.active != 1 {
+		t.Fatalf("hook call %+v, want L2 with its hold already committed", c)
 	}
 }

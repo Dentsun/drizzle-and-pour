@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
 
@@ -21,7 +22,14 @@ type Config struct {
 	InvariantInterval time.Duration
 	// MetricsAddr is where the job's Prometheus metrics are served (DRIZZLE_LEDGER_METRICS_ADDR, default :9102).
 	MetricsAddr string
+	// CrashPoint is a chaos-test hook (DRIZZLE_LEDGER_CRASH_POINT): empty is off, after_commit_before_reply exits the
+	// process once, right after a hold's transaction commits and before PlaceHold replies. CrashMarker
+	// (DRIZZLE_LEDGER_CRASH_MARKER, required with it) is the file whose existence stops it firing again.
+	CrashPoint, CrashMarker string
 }
+
+// CrashAfterCommitBeforeReply is the one known CrashPoint.
+const CrashAfterCommitBeforeReply = "after_commit_before_reply"
 
 // Load reads the configuration; empty or unset variables mean the default.
 func Load() (Config, error) {
@@ -36,9 +44,14 @@ func Load() (Config, error) {
 	if err != nil || interval <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_LEDGER_INVARIANT_INTERVAL must be a positive duration such as 30s, got %q", os.Getenv("DRIZZLE_LEDGER_INVARIANT_INTERVAL"))
 	}
+	point, marker, err := crashpoint.Load("DRIZZLE_LEDGER", CrashAfterCommitBeforeReply)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return Config{
 		Addr: env("DRIZZLE_LEDGER_ADDR", ":9101"), PG: cfg,
 		InvariantInterval: interval, MetricsAddr: env("DRIZZLE_LEDGER_METRICS_ADDR", ":9102"),
+		CrashPoint: point, CrashMarker: marker,
 	}, nil
 }
 
