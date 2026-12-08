@@ -685,6 +685,12 @@ type Transaction struct {
 // AccountId defines model for AccountId.
 type AccountId = openapi_types.UUID
 
+// ActivityFrom defines model for ActivityFrom.
+type ActivityFrom = openapi_types.Date
+
+// ActivityTo defines model for ActivityTo.
+type ActivityTo = openapi_types.Date
+
 // ApiClientId defines model for ApiClientId.
 type ApiClientId = openapi_types.UUID
 
@@ -735,6 +741,12 @@ type ListAccountTransactionsParams struct {
 	// Limit Transactions per page, 1 to 200, default 50.
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// From Only transactions on or after this business date (YYYY-MM-DD, UTC). Not after to.
+	From *ActivityFrom `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only transactions on or before this business date (YYYY-MM-DD, UTC).
+	To *ActivityTo `form:"to,omitempty" json:"to,omitempty"`
 }
 
 // CreateApiClientParams defines parameters for CreateApiClient.
@@ -772,6 +784,12 @@ type ListSubaccountTransactionsParams struct {
 	// Limit Transactions per page, 1 to 200, default 50.
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// From Only transactions on or after this business date (YYYY-MM-DD, UTC). Not after to.
+	From *ActivityFrom `form:"from,omitempty" json:"from,omitempty"`
+
+	// To Only transactions on or before this business date (YYYY-MM-DD, UTC).
+	To *ActivityTo `form:"to,omitempty" json:"to,omitempty"`
 }
 
 // UpdateAccountJSONRequestBody defines body for UpdateAccount for application/json ContentType.
@@ -1323,6 +1341,32 @@ func (siw *ServerInterfaceWrapper) ListAccountTransactions(w http.ResponseWriter
 		return
 	}
 
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListAccountTransactions(w, r, id, params)
 	}))
@@ -1838,6 +1882,32 @@ func (siw *ServerInterfaceWrapper) ListSubaccountTransactions(w http.ResponseWri
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "from" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "from", r.URL.Query(), &params.From, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "from"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "from", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "to" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "to", r.URL.Query(), &params.To, runtime.BindQueryParameterOptions{Type: "string", Format: "date"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "to"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "to", Err: err})
 		}
 		return
 	}

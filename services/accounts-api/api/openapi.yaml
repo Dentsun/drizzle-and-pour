@@ -164,7 +164,8 @@ paths:
       summary: Active holds and posted transactions, newest first, with cursor paging.
       description: >-
         Holds are listed on the first page only (no cursor). Pass next_cursor as cursor to continue; it is absent on
-        the last page.
+        the last page. from and to keep the transactions whose business date lies in that range, both days included;
+        the cursor continues inside the same range, so send the same from and to with it.
       parameters:
         - $ref: '#/components/parameters/AccountId'
         - name: limit
@@ -180,6 +181,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ActivityFrom'
+        - $ref: '#/components/parameters/ActivityTo'
       responses:
         '200':
           description: One page.
@@ -519,6 +522,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ActivityFrom'
+        - $ref: '#/components/parameters/ActivityTo'
       responses:
         '200':
           description: One page.
@@ -866,6 +871,22 @@ components:
       name: X-Drizzle-Signature
       description: 'sha256= and the lowercase hex HMAC-SHA256 of the raw body, keyed by the shared webhook secret.'
   parameters:
+    ActivityFrom:
+      name: from
+      in: query
+      required: false
+      description: Only transactions on or after this business date (YYYY-MM-DD, UTC). Not after to.
+      schema:
+        type: string
+        format: date
+    ActivityTo:
+      name: to
+      in: query
+      required: false
+      description: Only transactions on or before this business date (YYYY-MM-DD, UTC).
+      schema:
+        type: string
+        format: date
     IdempotencyKey:
       name: Idempotency-Key
       in: header

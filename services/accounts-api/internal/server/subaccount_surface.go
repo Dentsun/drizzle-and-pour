@@ -148,7 +148,7 @@ func (s *Server) ListSubaccounts(w http.ResponseWriter, r *http.Request, id api.
 
 // ListSubaccountTransactions lists the sub-account like the account's own list.
 func (s *Server) ListSubaccountTransactions(w http.ResponseWriter, r *http.Request, id api.SubaccountId, params api.ListSubaccountTransactionsParams) {
-	limit, cursor, ok := activityPaging(w, params.Limit, params.Cursor)
+	page, ok := readActivityPaging(w, params.Limit, params.Cursor, params.From, params.To)
 	if !ok {
 		return
 	}
@@ -161,7 +161,7 @@ func (s *Server) ListSubaccountTransactions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// A sub-account is funded only from its main account, never by a deposit, so it has no crypto posting to name.
-	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), limit, cursor, true)
+	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), page, true)
 }
 
 // AllocateToSubaccount moves money from the main balance to the sub-account.
