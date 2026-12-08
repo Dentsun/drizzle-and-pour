@@ -160,6 +160,34 @@ func TestComputeNet_InterchangeOff(t *testing.T) {
 	}
 }
 
+func TestComputeNet_SubtractsTakeBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		recs func([]pourtest.Record) []pourtest.Record
+		want totals
+	}{
+		{"purchases and a refund", func(r []pourtest.Record) []pourtest.Record { return r }, totals{"computed", 1749, 100, 33, 1616, 3}},
+		{"refund only", func(r []pourtest.Record) []pourtest.Record { return r[2:] }, totals{"computed", 0, 100, -3, -97, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			recs := records(t) // purchases 450 and 1299, interchange 12 and 24, a refund of 100
+			recs[2].InterchangeMinor = 3
+			ref := e.settled(t, day, tc.recs(recs))
+			if err := e.computeNet(ref); err != nil {
+				t.Fatal(err)
+			}
+			if got := e.totals(t, day); got != tc.want {
+				t.Fatalf("batch %+v, want %+v", got, tc.want)
+			}
+			ev := e.processed(t)
+			if len(ev) != 1 || ev[0].GetInterchangeMinor() != tc.want.interchange || ev[0].GetNetMinor() != tc.want.net {
+				t.Fatalf("clearing.file.processed %v, want one with interchange %d and net %d", ev, tc.want.interchange, tc.want.net)
+			}
+		})
+	}
+}
+
 func TestComputeNet_UnknownCard_KeepsBatchBlockedAndPublishesNothing(t *testing.T) {
 	e := newEnv(t)
 	recs := records(t)
