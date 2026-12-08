@@ -23,6 +23,55 @@ func insert(t *testing.T, d *pourtest.DB, date, status string, net int64, create
 	}
 }
 
+func TestStore_CountsClearingRecordsByMatchKindForOneDate(t *testing.T) {
+	d := pourtest.New(t)
+	store := metrics.NewStore(d.AppPool(2))
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+
+	file := func(date string) string {
+		var id string
+		if err := d.Owner.QueryRow(ctx,
+			`insert into clearing_files (business_date, sha256, status, created_at, updated_at) values ($1::text::date, 'sha-' || $1::text, 'validated', $2, $2) returning id::text`,
+			date, now).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	record := func(fileID string, seq int, status string, matchKind *string) {
+		if _, err := d.Owner.Exec(ctx,
+			`insert into clearing_records (file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency, interchange_minor, final, mcc, merchant, status, match_kind, created_at, updated_at)
+			 values ($1, $2::int, 'lc-' || $2::int::text, 'purchase', '\x00', 100, 'USD', 1, true, '5411', 'm', $3, $4, $5, $5)`,
+			fileID, seq, status, matchKind, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kind := func(k string) *string { return &k }
+
+	today, yesterday := file("2026-12-06"), file("2026-12-05")
+	record(today, 1, "posted", kind("matched"))
+	record(today, 2, "posted", kind("matched"))
+	record(today, 3, "posted", kind("late"))
+	record(today, 4, "posted", kind("force_post"))
+	record(today, 5, "pending", nil)
+	record(today, 6, "unknown_card", nil)
+	record(yesterday, 1, "posted", kind("late"))
+
+	got, err := store.ClearingByMatchKind(ctx, "2026-12-06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{"matched": 2, "late": 1, "force_post": 1, "none": 2}
+	if len(got) != len(want) {
+		t.Fatalf("counts = %v, want %v (another date's records are not counted)", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("counts = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestStore_ReadsBatchesAsTheServiceRole(t *testing.T) {
 	d := pourtest.New(t)
 	store := metrics.NewStore(d.AppPool(2))

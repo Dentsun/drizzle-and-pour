@@ -129,6 +129,8 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 
 `internal/metrics` exports `drizzle_settlement_net_minor{business_date}` (the last 14 batches, in cents) and `drizzle_settlement_pending_seconds` (seconds since the oldest batch that is not `settled` or `receivable` was created, 0 when none is open; a failed read reports nothing). Grafana's settlement late alert reads the second (`deploy/compose/obs/README.md`).
 
+It also exports `drizzle_clearing_records{match_kind}`: the clearing records of the current business date (the clock's UTC date), one series per `matched`, `late`, `force_post` and `none`, each present even at 0. `none` covers refunds, unknown cards and records not yet posted. Records exist only for an accepted file, so a date with no accepted file yet reads 0 everywhere; after midnight UTC the gauge follows the new date. A failed read reports nothing. The gauges are read when the OpenTelemetry reader collects, never per request. Tests: `TestClearingGauge_OneSeriesPerMatchKind`, `TestClearingGauge_ReadFailureReportsNothing` (unit) and `TestStore_CountsClearingRecordsByMatchKindForOneDate` (integration).
+
 ## Layout
 
 - `cmd/pour/`: the binary's entry point: the gRPC server and the Temporal worker.

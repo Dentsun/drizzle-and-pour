@@ -51,19 +51,19 @@ Exported names, as Prometheus sees them (OTel metrics keep their name; a counter
 | Metric | From |
 | --- | --- |
 | `drizzle_auth_requests_total{mti,response_code}`, `drizzle_auth_duration_seconds`, `drizzle_auth_stage_duration_seconds{stage}`, `drizzle_auth_void_pending` | card-auth |
-| `ledger_invariant_ok`, `ledger_invariant_failures_total`, `ledger_invariant_check_errors_total` | ledger, scraped on its metrics port |
+| `ledger_invariant_ok`, `ledger_invariant_failures_total`, `ledger_invariant_check_errors_total`, `drizzle_ledger_holds_active`, `drizzle_ledger_overdrawn_accounts` | ledger, scraped on its metrics port |
 | `drizzle_policy_stuck_reservations` | policy |
 | `drizzle_consumer_dead_letters_total{topic}` | every consumer |
 | `drizzle_invariant_ok{invariant="INV-8"}` | recon |
 | `drizzle_treasury_balance_base{asset="usdc"\|"eth"}` (USDC base units, ETH wei), `drizzle_transfers_unverified_total` | treasury |
-| `drizzle_settlement_net_minor{business_date}` (last 14 dates), `drizzle_settlement_pending_seconds` (0 when every day is settled) | pour |
+| `drizzle_settlement_net_minor{business_date}` (last 14 dates), `drizzle_settlement_pending_seconds` (0 when every day is settled), `drizzle_clearing_records{match_kind}` (current business date; `matched`, `late`, `force_post`, `none`) | pour |
 | `drizzle_recon_exceptions_open{type}`, `drizzle_recon_exception_max_age_seconds` | recon |
 
 Not exported yet: `outbox_lag_seconds` and `replication_slot_lag_bytes`. The outbox table keeps published rows (they are
 pruned after 7 days), so the age of the oldest unpublished row cannot be read from it, and a replication slot's lag needs a
 Postgres role the services do not have. Both come from Debezium or a Postgres exporter and need their own decision. Until
-then their panels are empty and their two alert rules stay quiet. Also left out for the same reason (no series to read):
-holds, overdrawn accounts and clearing by match kind. `test/obs` lists the two missing names and fails when a dashboard or
+then their panels are empty and their two alert rules stay quiet. Holds, overdrawn accounts and clearing by match kind are
+exported now (no panel or rule reads them yet). `test/obs` lists the two missing names and fails when a dashboard or
 rule reads any other name the code does not export.
 
 ## Checks
