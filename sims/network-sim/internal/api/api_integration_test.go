@@ -241,6 +241,57 @@ func TestFaults_PutThenGet(t *testing.T) {
 	}
 }
 
+func putFaults(e *env, body string) func() (string, error) {
+	return func() (string, error) {
+		status, got := e.do(http.MethodPut, "/v1/faults", "", body)
+		if status != http.StatusOK {
+			return "", fmt.Errorf("status %d: %s", status, got)
+		}
+		return got, nil
+	}
+}
+
+const allNetworkFaults = `{"lose_replies":true,"slow_replies_ms":250,"duplicate_messages":true}`
+
+func TestFaults_PutTwice_SameSwitches(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Duplicate(t, putFaults(e, allNetworkFaults))
+	_, body := e.do(http.MethodGet, "/v1/faults", "", "")
+	for _, want := range []string{`"lose_replies":true`, `"slow_replies_ms":250`, `"duplicate_messages":true`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("get: %s, want %s", body, want)
+		}
+	}
+	// Replace semantics: a switch left out is off.
+	e.do(http.MethodPut, "/v1/faults", "", `{"slow_replies_ms":40}`)
+	if _, body := e.do(http.MethodGet, "/v1/faults", "", ""); !strings.Contains(body, `"slow_replies_ms":40`) ||
+		!strings.Contains(body, `"duplicate_messages":false`) || !strings.Contains(body, `"lose_replies":false`) {
+		t.Errorf("after a PUT naming only slow_replies_ms: %s, want the other switches off", body)
+	}
+	e.do(http.MethodPut, "/v1/faults", "", `{}`)
+	if _, body := e.do(http.MethodGet, "/v1/faults", "", ""); !strings.Contains(body, `"slow_replies_ms":0`) {
+		t.Errorf("after an empty PUT: %s, want every switch off", body)
+	}
+}
+
+func TestFaults_PutConcurrent_SameSwitches(t *testing.T) {
+	e := newEnv(t)
+	idempotencytest.Concurrent(t, 8, putFaults(e, allNetworkFaults))
+}
+
+func TestFaults_SlowRepliesOutOfRange_400AndUnchanged(t *testing.T) {
+	e := newEnv(t)
+	e.do(http.MethodPut, "/v1/faults", "", `{"slow_replies_ms":40}`)
+	for _, ms := range []string{"-1", "60001"} {
+		if status, body := e.do(http.MethodPut, "/v1/faults", "", `{"slow_replies_ms":`+ms+`}`); status != http.StatusBadRequest {
+			t.Errorf("slow_replies_ms %s: %d %s, want 400", ms, status, body)
+		}
+	}
+	if _, body := e.do(http.MethodGet, "/v1/faults", "", ""); !strings.Contains(body, `"slow_replies_ms":40`) {
+		t.Errorf("get: %s, want the switches a refused PUT left alone", body)
+	}
+}
+
 func TestScenarios_UnknownName_404(t *testing.T) {
 	e := newEnv(t)
 	if status, body := e.do(http.MethodPost, "/v1/scenarios/nope", "k1", `{}`); status != http.StatusNotFound || !strings.Contains(body, "not_found") {

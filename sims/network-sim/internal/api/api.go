@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -265,6 +266,10 @@ func (h *Handler) putFaults(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		write(w, errorReply(http.StatusBadRequest, "invalid_request", "the body must be a faults object such as {\"lose_replies\":true}"), false)
+		return
+	}
+	if f.SlowRepliesMS < 0 || f.SlowRepliesMS > sim.MaxSlowRepliesMS {
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", fmt.Sprintf("slow_replies_ms must be 0 to %d", sim.MaxSlowRepliesMS)), false)
 		return
 	}
 	h.sim.SetFaults(f)
