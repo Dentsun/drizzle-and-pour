@@ -199,7 +199,7 @@ Go monorepo, PostgreSQL 18, gRPC with Buf, Kafka with a transactional outbox and
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)). Run them locally before every pull request into `dev`:
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) gives a pull request into `dev` the fast jobs: generated code, lint and unit tests. A release pull request into `main`, and a manual run (`workflow_dispatch`), adds the Docker integration suite. `buf breaking` runs against `main` only and never blocks ([ADR 0113](docs/adr/0113-ci-fast-job-on-dev-docker-suites-on-main.md), which amends [ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)). Run all of them locally before every pull request into `dev`:
 
 - `make tools` once, then `make check-gen` (generated code is current), `make lint` and `make test`.
 - `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
