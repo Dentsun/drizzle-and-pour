@@ -12,7 +12,7 @@ func forcePost(ctx context.Context, s Stack, a Account, c Card) (r Result, err e
 	var q struct {
 		LifecycleID string `json:"lifecycle_id"`
 	}
-	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": 1200, "mcc": coffeeMCC, "merchant": coffeeShop}
+	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": 1200, "mcc": coffeeMCC, "merchant": CoffeeShop}
 	if err := s.call(ctx, http.MethodPost, s.NetworkSimURL+"/v1/force-posts", "", body, &q); err != nil {
 		return r, err
 	}

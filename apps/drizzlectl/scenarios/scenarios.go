@@ -5,26 +5,29 @@
 package scenarios
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/jsonapi"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
 const (
-	coffeeShop = "SIMCOFFEE000001" // MCC 5814
+	// CoffeeShop is the simulator's default merchant (MCC 5814), where the scenarios tap.
+	CoffeeShop = "SIMCOFFEE000001"
 	coffeeMCC  = "5814"
-	// settleWithin bounds one day close: pour retries fetching a file network-sim has not cut without limit.
-	settleWithin = 3 * time.Minute
+	// terminalID and terminalName identify drizzlectl's scenario terminal on the incremental 0100 (DE41, DE43).
+	terminalID   = "SCEN0001"
+	terminalName = "drizzlectl scenario"
+	// SettleWithin bounds one day close: pour retries fetching a file network-sim has not cut without limit.
+	SettleWithin = 3 * time.Minute
 )
 
 // Stack is how the steps reach the services.
@@ -70,7 +73,7 @@ var All = []Scenario{Tip, Incremental, SplitShipment, ForcePost, HoldExpiry, Ref
 // CloseDay closes the open business date as an operator does: network-sim cuts the file, pour closes that date, and it
 // returns once the batch is settled, receivable or blocked. Blocked is returned, not failed, so a caller can assert it.
 func (s Stack) CloseDay(ctx context.Context) (Day, error) {
-	ctx, cancel := context.WithTimeout(ctx, settleWithin)
+	ctx, cancel := context.WithTimeout(ctx, SettleWithin)
 	defer cancel()
 	cut, err := closeday.CutDay(ctx, s.HTTP, s.NetworkSimURL, "")
 	if err != nil {
@@ -102,46 +105,13 @@ func (s Stack) closed(ctx context.Context, r *Result) error {
 	return nil
 }
 
-// call sends one JSON request (a POST with a fresh Idempotency-Key) and decodes a 2xx reply into out. An error names the
-// route and status, never the body, which holds a card number.
+// call is jsonapi.Call with a fresh Idempotency-Key on every POST.
 func (s Stack) call(ctx context.Context, method, url, bearer string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	var idemKey string
 	if method == http.MethodPost {
-		req.Header.Set("Idempotency-Key", "scenario:"+uuid.NewString())
+		idemKey = "scenario:" + uuid.NewString()
 	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	resp, err := s.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, req.URL.Path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode/100 != 2 {
-		var refusal struct{ Error, Reason string }
-		_ = json.Unmarshal(raw, &refusal)
-		return fmt.Errorf("%s %s: %s%s (HTTP %d)", method, req.URL.Path, refusal.Error, refusal.Reason, resp.StatusCode)
-	}
-	if out != nil && json.Unmarshal(raw, out) != nil {
-		return fmt.Errorf("%s %s: the reply is not the expected JSON", method, req.URL.Path)
-	}
-	return nil
+	return jsonapi.Call(ctx, s.HTTP, method, url, bearer, idemKey, in, out)
 }
 
 // tap authorizes amountMinor at the coffee shop through network-sim and fails unless it is approved.
@@ -150,7 +120,7 @@ func (s Stack) tap(ctx context.Context, c Card, amountMinor int64) (lifecycleID 
 		LifecycleID  string `json:"lifecycle_id"`
 		ResponseCode string `json:"response_code"`
 	}
-	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": amountMinor, "merchant_id": coffeeShop}
+	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": amountMinor, "merchant_id": CoffeeShop}
 	if err := s.call(ctx, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, &o); err != nil {
 		return "", err
 	}
@@ -173,7 +143,7 @@ func (s Stack) wantBalance(ctx context.Context, a Account, posted, held int64) e
 		Held      int64 `json:"held_minor"`
 		Available int64 `json:"available_minor"`
 	}
-	if err := s.call(ctx, http.MethodGet, s.AccountsURL+"/v1/accounts/"+a.ID, a.Bearer, nil, &b); err != nil {
+	if err := s.call(ctx, http.MethodGet, s.AccountsURL+"/v1/accounts/"+url.PathEscape(a.ID), a.Bearer, nil, &b); err != nil {
 		return err
 	}
 	if b.Posted != posted || b.Held != held || b.Available != posted-held {
@@ -193,7 +163,7 @@ func (s Stack) wantHolds(ctx context.Context, a Account, want ...Hold) error {
 	var page struct {
 		Holds []Hold `json:"holds"`
 	}
-	if err := s.call(ctx, http.MethodGet, s.AccountsURL+"/v1/accounts/"+a.ID+"/transactions", a.Bearer, nil, &page); err != nil {
+	if err := s.call(ctx, http.MethodGet, s.AccountsURL+"/v1/accounts/"+url.PathEscape(a.ID)+"/transactions", a.Bearer, nil, &page); err != nil {
 		return err
 	}
 	left := map[Hold]int{}

@@ -60,7 +60,7 @@ func (s Stack) increment(ctx context.Context, lifecycleID string, c Card, amount
 	msg.MTI("0100")
 	for de, v := range map[int]string{
 		2: c.Number, 3: "000000", 4: fmt.Sprint(amountMinor), 7: s.Clock.Now().UTC().Format("0102150405"), 11: stan, 14: c.Expiry,
-		18: coffeeMCC, 22: "071", 32: "100001", 37: fmt.Sprintf("%012s", stan), 41: "E2E00001", 42: coffeeShop, 43: "E2E harness",
+		18: coffeeMCC, 22: "071", 32: "100001", 37: fmt.Sprintf("%012s", stan), 41: terminalID, 42: CoffeeShop, 43: terminalName,
 		48: "INC", 49: "840", 62: lifecycleID,
 	} {
 		if err := msg.Field(de, v); err != nil {

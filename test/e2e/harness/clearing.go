@@ -15,14 +15,8 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
-const (
-	// settleWithin bounds a close that ReSettle starts again, as the scenarios package bounds a day close: pour retries a
-	// file network-sim has not cut without limit. It is longer than drizzlectl's close-day bound because a test stack
-	// can be slow under load.
-	settleWithin = 3 * time.Minute
-	// retryBlockedFor is how long ReSettle asks again while a blocked batch may still belong to the failed run.
-	retryBlockedFor = 10 * time.Second
-)
+// retryBlockedFor is how long ReSettle asks again while a blocked batch may still belong to the failed run.
+const retryBlockedFor = 10 * time.Second
 
 // Day is one closed business day: what network-sim cut and what pour made of it.
 type Day = scenarios.Day
@@ -88,7 +82,7 @@ func Closed(b *pourv1.Batch) bool { return scenarios.Closed(b) }
 // for retryBlockedFor; only a close that starts a new run can come back closed.
 func (s *Stack) ReSettle(t testing.TB, date string) *pourv1.Batch {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
+	ctx, cancel := context.WithTimeout(context.Background(), scenarios.SettleWithin)
 	defer cancel()
 	giveUp := time.Now().Add(retryBlockedFor)
 	for {

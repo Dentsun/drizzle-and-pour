@@ -16,6 +16,7 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
+	cardscen "github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
@@ -28,7 +29,7 @@ const (
 	defaultSimURL         = "http://127.0.0.1:8091"
 	defaultBankSimURL     = "http://127.0.0.1:9161"
 	defaultCardAuthTarget = "127.0.0.1:8583"
-	defaultMerchant       = "SIMCOFFEE000001" // MCC 5814
+	defaultMerchant       = cardscen.CoffeeShop
 )
 
 const usage = `usage: drizzlectl <command> [flags]
