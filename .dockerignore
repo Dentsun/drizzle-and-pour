@@ -9,6 +9,8 @@ scripts/hooks
 skills-lock.json
 docs/drizzle-and-pour_spec.md
 docs/plan.md
+docs/m1-ledger-plan.md
+docs/m2-authorization-plan.md
 docs/deps.md
 docs/decisions-pending.md
 docs/environment.md

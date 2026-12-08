@@ -20,10 +20,11 @@ skills-lock.json
 scripts/hooks/
 lefthook.yml
 docs/plan.md
+docs/m1-ledger-plan.md
+docs/m2-authorization-plan.md
 docs/decisions-pending.md
 docs/environment.md
 docs/sessions/
-docs/architecture.md
 docs/deps.md
 docs/spec.md
 docs/drizzle-and-pour_spec.md
