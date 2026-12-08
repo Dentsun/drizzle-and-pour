@@ -141,27 +141,41 @@ func TestScenario_DuplicateRequest_OneHold(t *testing.T) {
 }
 
 // Race for the last funds: 20 concurrent $5.00 taps on $5.00 give one approval and nineteen 51.
-func TestScenario_RaceLastFunds_OneApproval(t *testing.T) { raceLastFunds(t) }
-
-// The same race at card-auth's production budgets, which make test-e2e runs in a go test of its own, without the roomy
-// ones: the card's taps queue in card-auth, so the losers' waits do not count against the policy and ledger budgets.
-func TestScenario_RaceLastFunds_OneApprovalAtProductionBudgets(t *testing.T) {
-	requireProductionBudgets(t)
-	raceLastFunds(t)
+func TestScenario_RaceLastFunds_OneApproval(t *testing.T) {
+	cust, steps, counts := raceLastFunds(t)
+	if steps != 20 || counts["00"] != 1 || counts["51"] != 19 {
+		t.Errorf("%d taps with codes %v, want one 00 and nineteen 51", steps, counts)
+	}
+	wantBalance(t, cust, 500, 500)
 }
 
-func raceLastFunds(t *testing.T) {
+// The same race at card-auth's production budgets, which make test-e2e runs in a go test of its own, without the roomy
+// ones. The card's taps queue in card-auth and the tail of the line runs out of deadline, so a 91 is allowed (ADR 0119);
+// a second approval, a leaked hold or a tap with no reply is not (INV-4).
+func TestScenario_RaceLastFunds_AtMostOneApprovalAtProductionBudgets(t *testing.T) {
+	requireProductionBudgets(t)
+	cust, steps, counts := raceLastFunds(t)
+	t.Logf("codes at production budgets: %v", counts)
+	if steps != 20 || counts["00"] > 1 || counts["00"]+counts["51"]+counts["91"] != 20 {
+		t.Errorf("%d taps with codes %v, want at most one 00 and every other tap 51 or 91", steps, counts)
+	}
+	// A 91 may come after its hold was placed; the void loop releases it.
+	harness.Eventually(t, fmt.Sprintf("%d holds once the void loop has run", counts["00"]), 15*time.Second, func() bool {
+		return len(stack.Holds(t, cust)) == counts["00"]
+	})
+	wantBalance(t, cust, 500, 500*int64(counts["00"]))
+}
+
+// raceLastFunds plays the race on a fresh card with $5.00 and counts the replies by codeOf, so a missing reply is "empty".
+func raceLastFunds(t *testing.T) (harness.Customer, int, map[string]int) {
 	t.Helper()
 	cust, c := funded(t, 500)
 	res := stack.Scenario(t, "race-last-funds", map[string]any{"card": asCard(c)})
 	counts := map[string]int{}
-	for _, code := range res.Codes() {
-		counts[code]++
+	for _, st := range res.Steps {
+		counts[codeOf(st)]++
 	}
-	if len(res.Steps) != 20 || counts["00"] != 1 || counts["51"] != 19 {
-		t.Errorf("%d taps with codes %v, want one 00 and nineteen 51", len(res.Steps), counts)
-	}
-	wantBalance(t, cust, 500, 500)
+	return cust, len(res.Steps), counts
 }
 
 // Reversal: a reversal releases the hold once; the same reversal again changes nothing; a timeout reversal leaves no hold.
