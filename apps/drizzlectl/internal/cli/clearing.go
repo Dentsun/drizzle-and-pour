@@ -67,16 +67,11 @@ func (a *app) closeDay(ctx context.Context, args []string) error {
 	if days < 1 || days > maxCloseDays {
 		return usageError{fmt.Sprintf("close-day: --days must be 1 to %d", maxCloseDays)}
 	}
-	pour, closePour, err := a.DialPour(a.pourTarget)
+	pour, closePour, err := a.dialPour(ctx)
 	if err != nil {
-		return fmt.Errorf("pour %s: %w", a.pourTarget, err)
+		return err
 	}
 	defer func() { _ = closePour() }()
-	// The connection is lazy, so without this probe an unreachable pour is found only after the cut, which leaves the date
-	// cut and never closed.
-	if _, err := pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: "2000-01-01"}); err != nil && status.Code(err) != codes.NotFound {
-		return fmt.Errorf("pour %s is not reachable, nothing was cut: %w", a.pourTarget, err)
-	}
 	expected := "" // the first cut closes whichever date is open; each later one names the day after the last cut
 	for i := 1; i <= days; i++ {
 		cut, err := closeday.CutDay(ctx, a.HTTP, a.simURL, expected)
@@ -100,6 +95,20 @@ func (a *app) closeDay(ctx context.Context, args []string) error {
 			cut.BusinessDate, batch.GetBlockReason(), cut.BusinessDate, cut.BusinessDate)
 	}
 	return nil
+}
+
+// dialPour connects to pour and checks it answers. The connection is lazy, so without this probe an unreachable pour is
+// found only after a cut, which leaves the date cut and never closed.
+func (a *app) dialPour(ctx context.Context) (closeday.Pour, func() error, error) {
+	pour, closePour, err := a.DialPour(a.pourTarget)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pour %s: %w", a.pourTarget, err)
+	}
+	if _, err := pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: "2000-01-01"}); err != nil && status.Code(err) != codes.NotFound {
+		_ = closePour()
+		return nil, nil, fmt.Errorf("pour %s is not reachable, nothing was cut: %w", a.pourTarget, err)
+	}
+	return pour, closePour, nil
 }
 
 func settle(ctx context.Context, p closeday.Pour, date string, poll time.Duration) (*pourv1.Batch, error) {

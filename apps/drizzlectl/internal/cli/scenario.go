@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
+	cardscen "github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 )
 
 const (
@@ -31,21 +34,32 @@ type scenarioDef struct {
 	Name, Kind string
 	Target     string // the make target, for kindMake
 	Funding    int64  // minor units credited to the card's account, for kindCLI
+	// Steps, when set, are played here (apps/drizzlectl/scenarios); otherwise network-sim plays the scenario by name.
+	Steps func(context.Context, cardscen.Stack, cardscen.Account, cardscen.Card) (cardscen.Result, error)
 }
 
 // scenarios is the one list of scenarios, in the order `scenario list` prints them. A scenario is named here once.
-// Funding is 100.00, except the race, which has funds for one tap.
-var scenarios = []scenarioDef{
+// network-sim's are funded with 100.00, except the race, which has funds for one tap; the played ones name their own.
+var scenarios = slices.Concat([]scenarioDef{
 	{Name: "approved-tap", Kind: kindCLI, Funding: 10000},
 	{Name: "decline-matrix", Kind: kindCLI, Funding: 10000},
 	{Name: "duplicate-request", Kind: kindCLI, Funding: 10000},
 	{Name: "race-last-funds", Kind: kindCLI, Funding: 500},
 	{Name: "reversal", Kind: kindCLI, Funding: 10000},
+}, playedHere(), []scenarioDef{
 	{Name: "fund-from-wallet", Kind: kindMake, Target: "test-e2e"},
 	{Name: "ramp-shortfall", Kind: kindMake, Target: "test-e2e"},
 	{Name: "recon-clean-and-faults", Kind: kindMake, Target: "test-e2e"},
 	{Name: "one-trace", Kind: kindMake, Target: "test-e2e"},
 	{Name: "crash-safety", Kind: kindMake, Target: "test-chaos"},
+})
+
+func playedHere() []scenarioDef {
+	out := make([]scenarioDef, len(cardscen.All))
+	for i, s := range cardscen.All {
+		out[i] = scenarioDef{Name: s.Name, Kind: kindCLI, Funding: s.Funding, Steps: s.Run}
+	}
+	return out
 }
 
 func (a *app) listScenarios() {
@@ -87,21 +101,33 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 		}
 		return usageError{fmt.Sprintf("scenario: unknown scenario %q; the scenarios are %s (see `scenario list`)", name, strings.Join(names, ", "))}
 	}
-	if scenarios[i].Kind == kindMake {
-		return usageError{fmt.Sprintf("scenario: %s is not a command; it runs with `make %s`", name, scenarios[i].Target)}
+	def := scenarios[i]
+	if def.Kind == kindMake {
+		return usageError{fmt.Sprintf("scenario: %s is not a command; it runs with `make %s`", name, def.Target)}
 	}
-	funding := scenarios[i].Funding
+	var pour closeday.Pour
+	if def.Steps != nil {
+		p, closePour, err := a.dialPour(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = closePour() }()
+		pour = p
+	}
 	c, err := a.newCustomer(ctx)
 	if err != nil {
 		return err
 	}
 	a.printf("account_id %s\n", c.account)
-	params, err := c.prepare(ctx, name, funding)
+	one, params, err := c.prepare(ctx, name, def.Funding)
 	if err != nil {
 		return err
 	}
-	if err := a.credit(ctx, "scenario:"+uuid.NewString(), c.account, funding, "scenario setup", a.Operator); err != nil {
+	if err := a.credit(ctx, "scenario:"+uuid.NewString(), c.account, def.Funding, "scenario setup", a.Operator); err != nil {
 		return err
+	}
+	if def.Steps != nil {
+		return a.play(ctx, def, pour, c, one)
 	}
 	var played struct {
 		Steps []step `json:"steps"`
@@ -120,6 +146,24 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 		return errors.New("scenario " + name + ": " + strings.Join(wrong, "; "))
 	}
 	return nil
+}
+
+// play runs a card scenario's steps here, then prints the lifecycle, each day it closed and the account's status. The
+// steps check their own codes and balances; the first miss ends the run with its error.
+func (a *app) play(ctx context.Context, def scenarioDef, pour closeday.Pour, c *customer, one card) error {
+	st := cardscen.Stack{HTTP: a.HTTP, NetworkSimURL: a.simURL, AccountsURL: a.accountsURL, CardAuthAddr: a.cardAuthTarget, Pour: pour, Clock: a.Clock, Poll: a.Poll}
+	res, err := def.Steps(ctx, st, cardscen.Account{ID: c.account, Bearer: c.bearer}, cardscen.Card{Number: one.Number, Expiry: one.Expiry})
+	if res.LifecycleID != "" {
+		a.printf("lifecycle_id %s\n", res.LifecycleID)
+	}
+	for _, d := range res.Days {
+		a.printf("business_date %s status %s records %d net %d\n", d.BusinessDate, d.Batch.GetStatus(), d.Batch.GetRecordCount(), d.Batch.GetNetMinor())
+	}
+	statusErr := a.printStatus(ctx, c.bearer, c.account)
+	if err != nil {
+		return errors.Join(fmt.Errorf("scenario %s: %w", def.Name, err), statusErr)
+	}
+	return statusErr
 }
 
 // checkSteps lists what a played scenario got wrong. Most steps carry an expected code. The race and the duplicate
@@ -186,24 +230,25 @@ func (c *customer) patchCard(ctx context.Context, id string, patch map[string]an
 func asParam(c card) map[string]string { return map[string]string{"pan": c.Number, "expiry": c.Expiry} }
 
 // prepare issues the cards a scenario needs and waits until policy knows each one's state. The waits tap the card
-// unfunded, so no hold can result. funding is what the scenario will credit to the account.
-func (c *customer) prepare(ctx context.Context, name string, funding int64) (map[string]any, error) {
+// unfunded, so no hold can result. funding is what the scenario will credit to the account. It returns the card of a
+// one-card scenario and network-sim's parameters.
+func (c *customer) prepare(ctx context.Context, name string, funding int64) (card, map[string]any, error) {
 	if name != "decline-matrix" {
 		one, err := c.a.issueCard(ctx, c.bearer, c.account)
 		if err != nil {
-			return nil, err
+			return card{}, nil, err
 		}
 		params := map[string]any{"card": asParam(one)}
 		if name == "race-last-funds" {
 			params["amount_minor"] = funding // every tap asks for all the funds
 		}
-		return params, c.a.probe(ctx, one, 450, defaultMerchant, "51")
+		return one, params, c.a.probe(ctx, one, 450, defaultMerchant, "51")
 	}
 	cards := make([]card, 4)
 	for i := range cards {
 		var err error
 		if cards[i], err = c.a.issueCard(ctx, c.bearer, c.account); err != nil {
-			return nil, err
+			return card{}, nil, err
 		}
 	}
 	plain, frozen, blocked, daily := cards[0], cards[1], cards[2], cards[3]
@@ -216,7 +261,7 @@ func (c *customer) prepare(ctx context.Context, name string, funding int64) (map
 		{daily, map[string]any{"daily_limit_minor": 5000}},
 	} {
 		if err := c.patchCard(ctx, p.c.ID, p.patch); err != nil {
-			return nil, err
+			return card{}, nil, err
 		}
 	}
 	for _, p := range []struct {
@@ -229,10 +274,10 @@ func (c *customer) prepare(ctx context.Context, name string, funding int64) (map
 		{blocked, 450, casinoMerchant, "57"}, {daily, 5001, defaultMerchant, "61"},
 	} {
 		if err := c.a.probe(ctx, p.c, p.amount, p.merchant, p.want); err != nil {
-			return nil, err
+			return card{}, nil, err
 		}
 	}
-	return map[string]any{
+	return card{}, map[string]any{
 		"plain": asParam(plain), "frozen": asParam(frozen), "blocked_category": asParam(blocked), "daily_limit": asParam(daily),
 		"available_minor": funding, "daily_limit_minor": 5000,
 	}, nil

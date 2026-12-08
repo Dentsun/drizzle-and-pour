@@ -51,6 +51,10 @@ type env struct {
 	probeCode   string                                          // what a bare authorization answers
 	scenario    func(name string, params map[string]any) string // the scenario reply body
 	days        []string                                        // the dates /v1/days/close answers with, in turn
+	nets        map[string]int64                                // a cut date's net in the close reply and the advice; 527 otherwise
+	balances    [][2]int64                                      // posted and held the account read answers in turn, the last repeating
+	holds       [][]map[string]any                              // the hold lists /transactions answers in turn, the last repeating
+	interchange string                                          // network-sim's interchange mode
 	pour        *closedaytest.Pour
 	pourOps     *pourOpsFake
 	treasury    *treasuryFake
@@ -104,11 +108,34 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 			"subaccount": map[string]any{"id": "sub-1", "status": "active", "allocation": map[string]any{"requested_minor": body["opening_allocation_minor"], "status": "allocated"}},
 			"card":       map[string]any{"id": "card-2", "number": "4000000000000002", "expiry": "2912"},
 		})
+	case strings.HasSuffix(r.URL.Path, "/transactions") && e.holds != nil:
+		reply(200, map[string]any{"holds": next(&e.mu, &e.holds), "transactions": []any{}})
 	case strings.HasSuffix(r.URL.Path, "/transactions"):
 		reply(200, map[string]any{"holds": []map[string]any{{"lifecycle_id": "000000000000001", "held_minor": 450}}, "transactions": []any{}})
+	case e.balances != nil:
+		b := next(&e.mu, &e.balances)
+		reply(200, map[string]any{"id": "acct-1", "posted_minor": b[0], "held_minor": b[1], "available_minor": b[0] - b[1]})
 	default:
 		reply(200, map[string]any{"id": "acct-1", "posted_minor": 10000, "held_minor": 450, "available_minor": 9550})
 	}
+}
+
+// next takes the first of a queue of replies, keeping the last one for every later call.
+func next[T any](mu *sync.Mutex, q *[]T) T {
+	mu.Lock()
+	defer mu.Unlock()
+	v := (*q)[0]
+	if len(*q) > 1 {
+		*q = (*q)[1:]
+	}
+	return v
+}
+
+func (e *env) net(date string) int64 {
+	if n, ok := e.nets[date]; ok {
+		return n
+	}
+	return 527
 }
 
 func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]any) {
@@ -130,10 +157,28 @@ func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]a
 		date := e.days[0]
 		e.days = e.days[1:]
 		e.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "record_count": 2, "net_minor": 527})
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "record_count": 2, "net_minor": e.net(date)})
 	case r.URL.Path == "/v1/captures":
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(map[string]any{"capture_id": "cap-1", "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/refunds":
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"refund_id": "ref-1", "lifecycle_id": body["lifecycle_id"], "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/force-posts":
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"force_post_id": "fp_1", "lifecycle_id": "fp-lifecycle", "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/interchange" && r.Method == "PUT":
+		e.mu.Lock()
+		e.interchange, _ = body["mode"].(string)
+		e.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(body)
+	case r.URL.Path == "/v1/interchange":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": e.interchange})
+	case strings.HasPrefix(r.URL.Path, "/v1/settlement-advice/"):
+		date := strings.TrimPrefix(r.URL.Path, "/v1/settlement-advice/")
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "net_minor": e.net(date)})
 	case strings.HasPrefix(r.URL.Path, "/v1/scenarios/"):
 		name := strings.TrimPrefix(r.URL.Path, "/v1/scenarios/")
 		if e.scenario != nil {

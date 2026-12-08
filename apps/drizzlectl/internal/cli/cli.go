@@ -1,5 +1,6 @@
 // Package cli is drizzlectl's command layer. It holds no logic of its own: each command is a call to accounts-api,
-// network-sim, the ledger, pour, treasury or recon, or a mint on the local chain, with the reply printed as plain lines (ADR 0056).
+// network-sim, the ledger, pour, treasury or recon, a mint on the local chain, or the card scenario steps in
+// apps/drizzlectl/scenarios, with the reply printed as plain lines (ADR 0056).
 package cli
 
 import (
@@ -26,6 +27,7 @@ const (
 	defaultReconTarget    = "127.0.0.1:9151"
 	defaultSimURL         = "http://127.0.0.1:8091"
 	defaultBankSimURL     = "http://127.0.0.1:9161"
+	defaultCardAuthTarget = "127.0.0.1:8583"
 	defaultMerchant       = "SIMCOFFEE000001" // MCC 5814
 )
 
@@ -59,7 +61,7 @@ const usage = `usage: drizzlectl <command> [flags]
   help                                   this text (also --help and -h)
 
 environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_BANK_SIM_URL (` + defaultBankSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
-             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS`
+             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CARD_AUTH_TARGET (` + defaultCardAuthTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {
@@ -82,7 +84,7 @@ type Deps struct {
 
 type app struct {
 	Deps
-	accountsURL, ledgerTarget, simURL, bankSimURL, pourTarget, treasuryTarget, reconTarget string
+	accountsURL, ledgerTarget, simURL, bankSimURL, pourTarget, treasuryTarget, reconTarget, cardAuthTarget string
 }
 
 // usageError is a mistake in how the command was called: it exits 2 and prints the usage.
@@ -100,6 +102,7 @@ func Run(ctx context.Context, args []string, d Deps) int {
 	a.pourTarget = a.env("DRIZZLE_POUR_TARGET", defaultPourTarget)
 	a.treasuryTarget = a.env("DRIZZLE_TREASURY_TARGET", defaultTreasuryTarget)
 	a.reconTarget = a.env("DRIZZLE_RECON_TARGET", defaultReconTarget)
+	a.cardAuthTarget = a.env("DRIZZLE_CARD_AUTH_TARGET", defaultCardAuthTarget)
 	if a.Operator == "" {
 		a.Operator = "drizzlectl"
 	}
