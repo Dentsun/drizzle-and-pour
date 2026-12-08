@@ -289,7 +289,9 @@ func writeLine(buf *bytes.Buffer, v any) error {
 	return enc.Encode(v)
 }
 
-// buildFile writes the file for the records, with their interchange already set, and returns it with its trailer.
+// buildFile writes the file for the records, with their interchange already set, and returns it with its trailer. The
+// trailer's interchange is the purchases' interchange less the refunds' take-backs, so it is negative on a day whose
+// refunds outweigh its purchases.
 func buildFile(fileID, date string, records []fileRecord) ([]byte, fileTrailer, error) {
 	var buf bytes.Buffer
 	if err := writeLine(&buf, fileHeader{Type: "header", FileID: fileID, BusinessDate: date, Version: 1}); err != nil {
@@ -303,10 +305,11 @@ func buildFile(fileID, date string, records []fileRecord) ([]byte, fileTrailer, 
 		}
 		if r.Kind == "refund" {
 			tr.RefundsMinor += r.AmountMinor
+			tr.InterchangeMinor -= r.InterchangeMinor // a refund's interchange is its take-back
 		} else {
 			tr.PurchasesMinor += r.AmountMinor
+			tr.InterchangeMinor += r.InterchangeMinor
 		}
-		tr.InterchangeMinor += r.InterchangeMinor
 	}
 	tr.NetMinor = tr.PurchasesMinor - tr.RefundsMinor - tr.InterchangeMinor
 	sum := sha256.Sum256(buf.Bytes())

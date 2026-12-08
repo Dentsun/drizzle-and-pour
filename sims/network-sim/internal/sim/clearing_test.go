@@ -83,6 +83,39 @@ func TestClearingFile_TrailerTotalsAndHash(t *testing.T) {
 	}
 }
 
+func TestRefund_FileLineAndTrailerCarryTakeBack(t *testing.T) {
+	purchase := fileRecord{Type: "record", Seq: 1, LifecycleID: "000000000000001", Kind: "purchase", PAN: "9999420000000012", AmountMinor: 540, Currency: "USD", InterchangeMinor: 12, Final: true, MCC: "5814", Merchant: "CORNER COFFEE SF", ApprovalCode: "APPR01"}
+	refund := fileRecord{Type: "record", Seq: 2, LifecycleID: "000000000000001", Kind: "refund", PAN: "9999420000000012", AmountMinor: 100, Currency: "USD", InterchangeMinor: 2, MCC: "5814", Merchant: "CORNER COFFEE SF", ApprovalCode: "APPR01"}
+	refundOnly := refund
+	refundOnly.Seq = 1
+	for _, tc := range []struct {
+		name    string
+		records []fileRecord
+		want    fileTrailer
+	}{
+		{"same day", []fileRecord{purchase, refund}, fileTrailer{Type: "trailer", RecordCount: 2, PurchasesMinor: 540, RefundsMinor: 100, InterchangeMinor: 10, NetMinor: 430}},
+		{"refund only", []fileRecord{refundOnly}, fileTrailer{Type: "trailer", RecordCount: 1, RefundsMinor: 100, InterchangeMinor: -2, NetMinor: -98}},
+	} {
+		lines := bytes.SplitAfter(fileOf(t, tc.records...), []byte("\n"))
+		last := len(lines) - 2 // the final split is empty after the trailer's newline
+		if !strings.Contains(string(lines[last-1]), `"kind":"refund"`) || !strings.Contains(string(lines[last-1]), `"interchange_minor":2`) {
+			t.Errorf("%s: the refund line is %s, want its take-back of 2", tc.name, lines[last-1])
+		}
+		var tr fileTrailer
+		if err := json.Unmarshal(lines[last], &tr); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(bytes.Join(lines[:last], nil))
+		if tr.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s: sha256 = %s, want %x", tc.name, tr.SHA256, sum)
+		}
+		tr.SHA256 = ""
+		if tr != tc.want {
+			t.Errorf("%s: trailer = %+v, want %+v", tc.name, tr, tc.want)
+		}
+	}
+}
+
 func TestClearingFile_EmptyDayIsAHeaderAndATrailer(t *testing.T) {
 	lines := bytes.Split(bytes.TrimSuffix(fileOf(t), []byte("\n")), []byte("\n"))
 	if len(lines) != 2 || !strings.Contains(string(lines[1]), `"record_count":0`) || !strings.Contains(string(lines[1]), `"net_minor":0`) {
