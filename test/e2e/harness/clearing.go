@@ -160,7 +160,7 @@ func (s *Stack) ForcePost(t testing.TB, c Card, amountMinor int64, mcc, merchant
 }
 
 // SetFaults replaces network-sim's fault switches as a set: a switch left out is off. The values are booleans, except
-// advice_offset_minor, which is cents.
+// advice_offset_minor, which is cents, and slow_replies_ms, which is milliseconds.
 func (s *Stack) SetFaults(t testing.TB, faults map[string]any) {
 	t.Helper()
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
