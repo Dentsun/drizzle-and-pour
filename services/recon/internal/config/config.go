@@ -15,6 +15,9 @@ type Config struct {
 	// PG connects as the recon_app role. Host and port come from DRIZZLE_PG_HOST and _PORT; the user, password and
 	// database come only from DRIZZLE_RECON_PG_*, because DRIZZLE_PG_USER is the table owner.
 	PG pg.Config
+	// MetricsPG reads the replication slots as drizzle_metrics, a login with pg_monitor and no table grant, at the same
+	// host and port (DRIZZLE_RECON_METRICS_PG_USER, _PASSWORD, _DATABASE; default database ledger).
+	MetricsPG pg.Config
 	// Addr is the gRPC listen address (DRIZZLE_RECON_ADDR, default 127.0.0.1:9151).
 	Addr string
 	// Brokers are the Kafka bootstrap servers (DRIZZLE_KAFKA_BROKERS, comma separated, default localhost:19092).
@@ -45,12 +48,17 @@ func Load() (Config, error) {
 	pgCfg.User = env("DRIZZLE_RECON_PG_USER", "recon_app")
 	pgCfg.Password = env("DRIZZLE_RECON_PG_PASSWORD", "recon_app")
 	pgCfg.Database = env("DRIZZLE_RECON_PG_DATABASE", "recon")
+	metricsPG := pgCfg
+	metricsPG.User = env("DRIZZLE_RECON_METRICS_PG_USER", "drizzle_metrics")
+	metricsPG.Password = env("DRIZZLE_RECON_METRICS_PG_PASSWORD", "drizzle_metrics")
+	metricsPG.Database = env("DRIZZLE_RECON_METRICS_PG_DATABASE", "ledger")
 	opsAuth, err := opsauth.FromEnv()
 	if err != nil {
 		return Config{}, err
 	}
 	return Config{
 		PG:             pgCfg,
+		MetricsPG:      metricsPG,
 		OpsAuth:        opsAuth,
 		Addr:           env("DRIZZLE_RECON_ADDR", "127.0.0.1:9151"),
 		Brokers:        strings.FieldsFunc(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }),

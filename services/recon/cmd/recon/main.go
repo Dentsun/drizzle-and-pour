@@ -107,6 +107,16 @@ func run(ctx context.Context) error {
 	if err := metrics.Register(gootel.Meter("services/recon"), metrics.NewStore(pool), clk); err != nil {
 		return err
 	}
+	// No health check: without the role (a volume older than its init script) recon still runs and the slot gauges
+	// report nothing.
+	metricsPool, err := pg.NewPool(ctx, cfg.MetricsPG)
+	if err != nil {
+		return err
+	}
+	defer metricsPool.Close()
+	if err := metrics.RegisterSlots(gootel.Meter("services/recon"), metrics.NewSlotStore(metricsPool)); err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {

@@ -10,6 +10,7 @@ func TestLoad_Defaults(t *testing.T) {
 		"DRIZZLE_RECON_ADDR", "DRIZZLE_RECON_PG_USER", "DRIZZLE_RECON_PG_PASSWORD", "DRIZZLE_RECON_PG_DATABASE", "DRIZZLE_KAFKA_BROKERS",
 		"DRIZZLE_LEDGER_TARGET", "DRIZZLE_POUR_TARGET", "DRIZZLE_TREASURY_TARGET", "DRIZZLE_NETWORK_SIM_URL",
 		"DRIZZLE_RECON_BANK_SIM_TARGET", "DRIZZLE_OPS_USER", "DRIZZLE_OPS_PASSWORD", "DRIZZLE_OPS_AUTH_REQUIRED",
+		"DRIZZLE_RECON_METRICS_PG_USER", "DRIZZLE_RECON_METRICS_PG_PASSWORD", "DRIZZLE_RECON_METRICS_PG_DATABASE",
 	} {
 		t.Setenv(v, "")
 	}
@@ -22,6 +23,10 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.TreasuryTarget != "localhost:9131" || cfg.NetworkSimURL != "http://127.0.0.1:8091" ||
 		cfg.BankSimURL != "" {
 		t.Fatalf("defaults: %+v", cfg)
+	}
+	m := cfg.MetricsPG
+	if m.User != "drizzle_metrics" || m.Password != "drizzle_metrics" || m.Database != "ledger" || m.Host != cfg.PG.Host || m.Port != cfg.PG.Port {
+		t.Fatalf("metrics login: %+v, want drizzle_metrics on the ledger database at recon's host and port", m)
 	}
 }
 
