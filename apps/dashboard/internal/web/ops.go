@@ -389,7 +389,8 @@ type timelineRow struct {
 // timeline lists the newest card payments from the ledger's holds, newest first, each with five stages: authorized
 // and captured from the hold, cleared from pour's posted clearing record, settled from the record's day batch, and
 // reconciled from recon's run for that day with no open exception naming the payment. Each comes from the service
-// that owns it. A payment that has not cleared shows the later stages as pending.
+// that owns it, whatever the hold's status: a split shipment clears while its hold is still active, and a late
+// clearing posts against an expired hold. A payment that has not cleared shows the later stages as pending.
 func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component, error) {
 	res, err := o.Ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{Limit: timelineShown, NewestFirst: true})
 	if err != nil {
@@ -422,9 +423,6 @@ type dayStages struct {
 func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error) {
 	captured := h.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED
 	out := []stage{{"Authorized", true}, {"Captured", captured}, {"Cleared", false}, {"Settled", false}, {"Reconciled", false}}
-	if !captured { // only a captured payment can have cleared
-		return out, nil
-	}
 	recs, err := d.o.Pour.ListClearingRecords(ctx, &pourv1.ListClearingRecordsRequest{LifecycleId: h.GetLifecycleId()})
 	if err != nil {
 		return nil, from("pour", err)
@@ -481,22 +479,24 @@ func (d dayStages) reconciled(ctx context.Context, date, lifecycle string) (bool
 	return len(open.GetExceptions()) == 0, nil
 }
 
-// stageName is the payment's state in one word: its hold's end if the hold was reversed or expired, else the last
-// stage it reached.
+// stageName is the payment's state in one word: the last stage it reached, or the end of its hold when it was
+// reversed or expired and nothing cleared.
 func stageName(s ledgerv1.HoldStatus, stages []stage) string {
-	switch s {
-	case ledgerv1.HoldStatus_HOLD_STATUS_REVERSED:
-		return "Reversed"
-	case ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED:
-		return "Expired"
-	}
-	name := ""
+	last := ""
 	for _, st := range stages {
 		if st.Done {
-			name = st.Name
+			last = st.Name
 		}
 	}
-	return name
+	if last == "Authorized" {
+		switch s {
+		case ledgerv1.HoldStatus_HOLD_STATUS_REVERSED:
+			return "Reversed"
+		case ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED:
+			return "Expired"
+		}
+	}
+	return last
 }
 
 type exceptionRow struct {

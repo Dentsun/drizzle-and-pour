@@ -618,10 +618,11 @@ func TestTimeline_ShowsFiveStagesFromStoredRows(t *testing.T) {
 	g.ledger.holds = []*ledgerv1.Hold{
 		hold("lc-all", captured), hold("lc-flagged", captured), hold("lc-unsettled", captured), hold("lc-unposted", captured),
 		hold("lc-uncleared", captured), hold("lc-authorized", ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE), hold("lc-reversed", ledgerv1.HoldStatus_HOLD_STATUS_REVERSED),
+		hold("lc-split", ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE), hold("lc-late", ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED),
 	}
 	g.pour.records = []*pourv1.ClearingRecord{
 		posted("lc-all", opsDay, "posted"), posted("lc-flagged", opsDay, "posted"), posted("lc-unsettled", "2026-12-06", "posted"),
-		posted("lc-unposted", opsDay, "unknown_card"),
+		posted("lc-unposted", opsDay, "unknown_card"), posted("lc-split", "2026-12-06", "posted"), posted("lc-late", "2026-12-06", "posted"),
 	}
 	g.pour.set(&pourv1.Batch{BusinessDate: opsDay, Status: "settled"})
 	g.pour.set(&pourv1.Batch{BusinessDate: "2026-12-06", Status: "computed"})
@@ -632,7 +633,7 @@ func TestTimeline_ShowsFiveStagesFromStoredRows(t *testing.T) {
 	}
 
 	body := g.do("GET", "/ops/timeline", nil).Body.String()
-	order := []string{"lc-all", "lc-flagged", "lc-unsettled", "lc-unposted", "lc-uncleared", "lc-authorized", "lc-reversed", ""}
+	order := []string{"lc-all", "lc-flagged", "lc-unsettled", "lc-unposted", "lc-uncleared", "lc-authorized", "lc-reversed", "lc-split", "lc-late", ""}
 	for i, want := range map[string]string{
 		"lc-all":        "Authorized,Captured,Cleared,Settled,Reconciled",
 		"lc-flagged":    "Authorized,Captured,Cleared,Settled",
@@ -641,6 +642,9 @@ func TestTimeline_ShowsFiveStagesFromStoredRows(t *testing.T) {
 		"lc-uncleared":  "Authorized,Captured",
 		"lc-authorized": "Authorized",
 		"lc-reversed":   "Authorized",
+		// A split shipment clears while its hold is active, and a late clearing posts against an expired hold.
+		"lc-split": "Authorized,Cleared",
+		"lc-late":  "Authorized,Cleared",
 	} {
 		next := order[slices.Index(order, i)+1]
 		if got := stagesOf(t, body, i, next); got != want {
@@ -648,10 +652,11 @@ func TestTimeline_ShowsFiveStagesFromStoredRows(t *testing.T) {
 		}
 	}
 	mustContain(t, body, "Reversed")
-	for _, ask := range g.pour.recordAsks {
-		if ask.GetLifecycleId() == "" || ask.GetLifecycleId() == "lc-authorized" || ask.GetLifecycleId() == "lc-reversed" {
-			t.Errorf("pour asked %v: only captured payments can have cleared, and each ask names its lifecycle", ask)
-		}
+	if strings.Contains(body, "Expired") {
+		t.Error("a payment that cleared late is shown as Expired, not as what it reached")
+	}
+	if n := len(g.pour.recordAsks); n != len(g.ledger.holds) {
+		t.Errorf("pour asked %d times, want once per payment (%d)", n, len(g.ledger.holds))
 	}
 }
 
