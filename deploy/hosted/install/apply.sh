@@ -37,10 +37,10 @@ describe() {
 	case $1 in
 	crds) echo "wait for Traefik's CRDs, which k3s installs a little after it starts" ;;
 	secrets) echo "namespace $NS and Secrets drizzle-pg, drizzle-app, drizzle-edge-auth, drizzle-chain (if chain.env exists) and mtls-certs, from $SECRETS_DIR and $CERTS_DIR" ;;
-	drizzle) echo "$OVERLAY: render, replace the host suffix, server dry run, delete the old Jobs, apply" ;;
-	allowance) echo "allowance-secrets (the file, or generated once), the base from \$ALLOWANCE_DIR, the TLS annotations on its Ingress" ;;
-	shop3) echo "database and role shop3 on the platform Postgres, shop3-app (generated once), the base from \$SHOP3_DIR with its URLs, its Ingress, a restart" ;;
-	ready) echo "every Job complete and every other pod Ready in each namespace, none crash-looping" ;;
+	drizzle) echo "$OVERLAY: render, replace the host suffix, server dry run, delete the old Jobs, apply, then every Job complete and every pod Ready" ;;
+	allowance) echo "allowance-secrets (the file, or generated once), the base from \$ALLOWANCE_DIR, the TLS annotations on its Ingress, a restart, then its Postgres and gateway rolled out" ;;
+	shop3) echo "database and role shop3 on the platform Postgres, shop3-app (generated once), the base from \$SHOP3_DIR with its URLs, its Ingress, a restart, then its rollout" ;;
+	ready) echo "no pod in the cluster crash-looping or failing to pull its image" ;;
 	esac
 }
 
@@ -118,6 +118,10 @@ step_drizzle() {
 	# A Job's pod template cannot change in place, and every Job here is safe to run again.
 	k -n "$NS" delete job --all --ignore-not-found
 	k apply -f - <"$work/drizzle.yaml"
+	# Before any app is applied, so the apps' restarts never overlap this wait. A Job's pod completes and is never Ready,
+	# so the Jobs are waited for separately and their pods left out.
+	k -n "$NS" wait --for=condition=complete job --all --timeout="$TIMEOUT"
+	k -n "$NS" wait --for=condition=Ready pod -l '!job-name,!batch.kubernetes.io/job-name' --timeout="$TIMEOUT"
 }
 
 step_allowance() {
@@ -140,6 +144,8 @@ step_allowance() {
 		traefik.ingress.kubernetes.io/router.tls.certresolver=le
 	# The gateway reads its Secret and ConfigMap only at start.
 	k -n allowance rollout restart deployment/gateway
+	k -n allowance rollout status statefulset/postgres --timeout="$TIMEOUT"
+	k -n allowance rollout status deployment/gateway --timeout="$TIMEOUT"
 }
 
 step_shop3() {
@@ -196,16 +202,10 @@ YAML
 	apply_file "$work/shop3-ingress.yaml"
 	# A changed ConfigMap or Secret does not restart the pod.
 	k -n "$NS" rollout restart deployment/shop3
+	k -n "$NS" rollout status deployment/shop3 --timeout="$TIMEOUT"
 }
 
 step_ready() {
-	namespaces=$NS
-	case " $APPS " in *" allowance "*) namespaces="$NS allowance" ;; esac
-	for ns in $namespaces; do
-		# A Job's pod completes and is never Ready, so the Jobs are waited for separately and their pods left out.
-		if [ "$ns" = "$NS" ]; then k -n "$ns" wait --for=condition=complete job --all --timeout="$TIMEOUT"; fi
-		k -n "$ns" wait --for=condition=Ready pod -l '!job-name,!batch.kubernetes.io/job-name' --timeout="$TIMEOUT"
-	done
 	if k get pods -A --no-headers | grep -E 'CrashLoopBackOff|ImagePullBackOff|ErrImagePull'; then die "pods above are failing"; fi
 }
 

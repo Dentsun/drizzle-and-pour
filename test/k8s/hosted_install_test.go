@@ -610,6 +610,7 @@ func deploySandbox(t *testing.T) (*sandbox, []string) {
 
 func TestDeployScript_DryRunListsEverySteps(t *testing.T) {
 	sb, args := deploySandbox(t)
+	// 192.0.2.7 is in the range RFC 5737 reserves for documentation: no real host.
 	out, calls, err := sb.run(installDir+"/deploy.sh", nil, append([]string{"--dry-run", "ubuntu@192.0.2.7"}, args...)...)
 	if err != nil {
 		t.Fatalf("deploy.sh: %v\n%s", err, out)
@@ -702,5 +703,63 @@ func TestHostedCheck_UsesTheSharedApplyScript(t *testing.T) {
 		if !strings.Contains(text, "deploy/hosted/install/apply.sh") {
 			t.Errorf("%s does not call deploy/hosted/install/apply.sh", name)
 		}
+	}
+}
+
+// Drizzle's pods are waited for before either app is applied, and each app's restart is followed by a wait on its own
+// workloads, so a pod that a restart is replacing is never what a wait selects.
+func TestApplyScript_WaitsForDrizzleBeforeTheAppsAndAfterEachRestart(t *testing.T) {
+	sb := applySandbox(t)
+	if out, calls, err := sb.run(installDir+"/apply.sh", []string{"APPS=allowance shop3"}); err != nil {
+		t.Fatalf("apply.sh: %v\n%s\n%s", err, out, calls)
+	}
+	calls, _ := os.ReadFile(sb.log) //nolint:gosec // the test's temp directory
+	inOrder(t, string(calls),
+		"CALL kubectl apply --dry-run=server",
+		"CALL kubectl -n drizzle wait --for=condition=complete job --all",
+		"CALL kubectl -n drizzle wait --for=condition=Ready pod",
+		"CALL kubectl create namespace allowance",
+		"CALL kubectl -n allowance rollout restart deployment/gateway",
+		"CALL kubectl -n allowance rollout status statefulset/postgres",
+		"CALL kubectl -n allowance rollout status deployment/gateway",
+		"CALL kubectl -n drizzle rollout restart deployment/shop3",
+		"CALL kubectl -n drizzle rollout status deployment/shop3",
+		"CALL kubectl get pods -A")
+	if n := strings.Count(string(calls), "wait --for=condition=Ready pod"); n != 1 {
+		t.Errorf("%d waits on every pod, want one: a second would run while an app restarts", n)
+	}
+}
+
+// The Ingress that apply.sh creates for the shop is the row docs/hosting.md lists for it: the host, the service and its
+// port, and public, which means no middleware.
+func TestApplyScript_ShopIngressIsThePublicSurfaceRow(t *testing.T) {
+	_, rows := publicSurface(t)
+	var row []string
+	for _, r := range rows {
+		if r[4] == "Shop3" {
+			row = r
+		}
+	}
+	if row == nil {
+		t.Fatal("docs/hosting.md has no Shop3 row")
+	}
+	sb := applySandbox(t)
+	if out, calls, err := sb.run(installDir+"/apply.sh", []string{"APPS=shop3"}); err != nil {
+		t.Fatalf("apply.sh: %v\n%s\n%s", err, out, calls)
+	}
+	calls, _ := os.ReadFile(sb.log) //nolint:gosec // the test's temp directory
+	applied := appliedManifests(string(calls))
+	m := regexp.MustCompile(`(?s)kind: Ingress\nmetadata:\n  name: shop3\n.*?host: (\S+)\n.*?path: (\S+)\n.*?name: (\S+)\n\s+port:\n\s+number: (\d+)`).FindStringSubmatch(applied)
+	if m == nil {
+		t.Fatalf("no Ingress shop3 in the applied manifests:\n%s", applied)
+	}
+	if got, want := strings.Replace(m[1], ".example.test", ".localhost", 1), row[0]; got != want {
+		t.Errorf("the Ingress routes host %s, the table says %s", got, want)
+	}
+	if m[2] != row[1] || m[3]+":"+m[4] != row[2] {
+		t.Errorf("the Ingress routes %s to %s:%s, the table says %s to %s", m[2], m[3], m[4], row[1], row[2])
+	}
+	if row[3] == "public" && strings.Contains(applied, "router.middlewares") {
+		t.Error("the table says the shop is public, but its Ingress has a middleware")
 	}
 }

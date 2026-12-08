@@ -80,7 +80,7 @@ for f in $secret_files; do [ -f "$secrets_dir/$f" ] || die "no $secrets_dir/$f: 
 [ -z "$allowance_env" ] || [ -f "$allowance_env" ] || die "no $allowance_env"
 
 printf 'step 2/6 certs\n'
-make -C "$root" certs CERTS_DIR="$certs"
+if [ -n "${CERTS_DIR:-}" ]; then make -C "$root" certs CERTS_DIR="$CERTS_DIR"; else make -C "$root" certs; fi
 for f in $cert_files; do [ -f "$certs/$f" ] || die "no $certs/$f after make certs"; done
 
 printf 'step 3/6 prepare\n'

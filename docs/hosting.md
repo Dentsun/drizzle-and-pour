@@ -37,7 +37,7 @@ The rule: a repo writes only its own Secrets, never another repo's. A value two 
 
 ## Ingress path ownership
 
-- Each repo routes only its own hosts.
+- Each repo's manifests route only its own hosts, except Shop3's: its base has no Ingress (its ADR 0041), so the install creates the one for `shop.<domain>`. The table below still lists Shop3 as the owner of that row, and `test/k8s` checks the Ingress the install creates against it.
 - Drizzle owns Traefik's configuration: the `websecure` entrypoint, the HTTP to HTTPS redirect, and the Let's Encrypt resolvers `le` and `le-staging`.
 - Drizzle routes with Traefik `IngressRoute`s (`traefik.io/v1alpha1`). An app may use a plain `networking.k8s.io/v1` `Ingress` with `ingressClassName: traefik`. It gets TLS from Drizzle's resolver through three annotations:
 

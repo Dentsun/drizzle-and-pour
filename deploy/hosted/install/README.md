@@ -46,10 +46,10 @@ deploy/hosted/install/deploy.sh           --drizzle-ref <ref> --allowance-ref <r
 
 1. `crds`: waits for Traefik's CRDs, which k3s installs a little after it starts.
 2. `secrets`: Secrets `drizzle-pg`, `drizzle-app`, `drizzle-edge-auth`, `drizzle-chain` and `mtls-certs`, each created from its file with `create --dry-run=client | apply`.
-3. `drizzle`: `kubectl kustomize deploy/hosted`, the placeholder suffix replaced, a server dry run, the old Jobs deleted, then the apply.
-4. `allowance`: Secret `allowance-secrets` (the file if given, else generated once), the base from the Allowance checkout, the TLS annotations on its Ingress, and a restart of the gateway.
-5. `shop3`: database and role `shop3` on the platform Postgres (the password goes in on stdin), Secret `shop3-app` (generated once, with the merchant key copied from `drizzle-app`), the base from the Shop3 checkout with its three URLs set, an Ingress for `shop.<domain>`, and a restart.
-6. `ready`: every Job complete and every other pod Ready, and no pod crash-looping or failing to pull.
+3. `drizzle`: `kubectl kustomize deploy/hosted`, the placeholder suffix replaced, a server dry run, the old Jobs deleted, the apply, then every Job complete and every other pod Ready. The apps come after this wait, so their restarts never overlap it.
+4. `allowance`: Secret `allowance-secrets` (the file if given, else generated once), the base from the Allowance checkout, the TLS annotations on its Ingress, a restart of the gateway, then `rollout status` of its Postgres and gateway.
+5. `shop3`: database and role `shop3` on the platform Postgres (the password goes in on stdin), Secret `shop3-app` (generated once, with the merchant key copied from `drizzle-app`), the base from the Shop3 checkout with its three URLs set, an Ingress for `shop.<domain>`, a restart, then `rollout status`.
+6. `ready`: no pod in the cluster crash-looping or failing to pull its image.
 
 The host names in every manifest end in the placeholder suffix `.localhost`. `apply.sh` replaces that suffix, and only that: a bare `localhost` (Kafka's quorum vote, the probes) stays. It refuses to apply a manifest that still has a `.localhost` host or a `REPLACE_ME`.
 
