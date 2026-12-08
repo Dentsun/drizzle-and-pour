@@ -31,7 +31,8 @@ func TestChaos_PourKilledMidClearingFile_EachRecordPostsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Interchange gives the purchases a share and the refunds a take-back, so the net is not just amounts.
+	// Interchange gives the purchases a share, and a refund its take-back once network-sim computes one, so the net is
+	// not just amounts.
 	s.SetInterchange(t, "flat")
 	t.Cleanup(func() { s.SetInterchange(t, "off") })
 
@@ -101,15 +102,27 @@ func TestChaos_PourKilledMidClearingFile_EachRecordPostsOnce(t *testing.T) {
 		}
 	}
 
-	harness.Eventually(t, date+" closes after the restart", settleAfter, func() bool { return harness.Closed(s.Batch(t, date)) })
-	batch := s.Batch(t, date)
+	// The operator closes the date again, as after any crash: pour answers with the resumed run, never a second file.
+	ctx, cancel = context.WithTimeout(context.Background(), settleAfter)
+	batch, err := closeday.Settle(ctx, s.Pour, date, 100*time.Millisecond)
+	cancel()
+	if err != nil {
+		t.Fatalf("pour closing %s again after the restart: %v", date, err)
+	}
+	if !harness.Closed(batch) {
+		t.Fatalf("%s is %s (%s) after the restart, want closed", date, batch.GetStatus(), batch.GetBlockReason())
+	}
 	records = s.Records(t, date)
-	if int(batch.GetRecordCount()) != cut.RecordCount {
-		t.Fatalf("the batch counts %d records, want the file's %d", batch.GetRecordCount(), cut.RecordCount)
+	if int(batch.GetRecordCount()) != cut.RecordCount || len(records) != cut.RecordCount || batch.GetFileId() != crashed.GetFileId() {
+		t.Fatalf("the batch counts %d records of file %s and pour lists %d, want the file %s of %d records",
+			batch.GetRecordCount(), batch.GetFileId(), len(records), crashed.GetFileId(), cut.RecordCount)
 	}
 	txIDs := map[string]int32{}
 	var net int64
 	for _, r := range records {
+		if r.GetFileId() != crashed.GetFileId() {
+			t.Errorf("record %d is in file %s, want the crashed file %s", r.GetSeq(), r.GetFileId(), crashed.GetFileId())
+		}
 		if r.GetStatus() != "posted" || r.GetLedgerTransactionId() == "" {
 			t.Errorf("record %d is %s with ledger transaction %q, want posted", r.GetSeq(), r.GetStatus(), r.GetLedgerTransactionId())
 		}
