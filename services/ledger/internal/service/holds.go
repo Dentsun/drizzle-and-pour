@@ -108,8 +108,8 @@ func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string, kind
 }
 
 // PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation
-// are one conditional UPDATE (INV-4); if it matches no row the whole call, including the new hold row, rolls
-// back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
+// are one conditional UPDATE (INV-4), the last statement before the commit; if it matches no row the whole call,
+// including the new hold row and its event, rolls back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
 // (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the original one.
 func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
 	accountID, amount, err := validatePlace(req)
@@ -184,7 +184,15 @@ func placeHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.Pla
 		}
 		return db.Hold{}, err
 	}
-	// Lock order: the new hold row, then the balance row (design doc section 7).
+	// The event rolls back with the call if the funds check fails. Writing it first leaves the balance row, where
+	// same-account holds queue, to the last statement before the commit.
+	if err := ev.holdPlaced(hold); err != nil {
+		return db.Hold{}, err
+	}
+	if err := ev.write(ctx); err != nil {
+		return db.Hold{}, err
+	}
+	// Lock order: the new hold row, then the balance row.
 	n, err := q.ReserveFunds(ctx, db.ReserveFundsParams{AccountID: accountID, AmountMinor: amount})
 	if err != nil {
 		return db.Hold{}, err
@@ -192,7 +200,7 @@ func placeHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.Pla
 	if n == 0 {
 		return db.Hold{}, errInsufficient
 	}
-	return hold, ev.holdPlaced(hold)
+	return hold, nil
 }
 
 // existingForPlace answers a PlaceHold whose lifecycle already has a hold row.

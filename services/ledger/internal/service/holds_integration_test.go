@@ -19,6 +19,7 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
@@ -217,6 +218,73 @@ func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
 		t.Fatalf("%d holds stored, want %d: a refused hold must leave no row", n, accounts)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// Twenty holds of uneven amounts race for one account's funds (INV-4): held never passes posted, it equals the
+// placed holds, and every refusal is one that really did not fit.
+func TestPlaceHold_ConcurrentSameAccount_NeverOverdraws(t *testing.T) {
+	const funds, taps = 1000, 20
+	e := newEnv(t)
+	alice := e.customer(t, "alice", funds)
+	amount := func(i int) int64 { return int64(70 + 37*(i%7)) }
+	errs := make([]error, taps)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	ctx := ctxT(t)
+	for i := range taps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			lifecycle := fmt.Sprintf("L%02d", i)
+			_, errs[i] = e.place(ctx, "hold:"+lifecycle, alice, lifecycle, amount(i))
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var placedSum int64
+	placed := 0
+	for i, err := range errs {
+		if err == nil {
+			placed++
+			placedSum += amount(i)
+		}
+	}
+	b := e.balance(t, "customer:alice")
+	if b.HeldMinor != placedSum || b.HeldMinor > b.PostedMinor || b.AvailableMinor < 0 || e.count(t, "holds") != placed {
+		t.Fatalf("balance %v, placed %d holds summing %d: held must equal them and stay within posted", b, placed, placedSum)
+	}
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		// Available only falls during the burst, so a hold that fitted at its turn still fits at the end.
+		if service.ReasonOf(err) != commonv1.Reason_REASON_INSUFFICIENT_FUNDS || amount(i) <= b.AvailableMinor {
+			t.Errorf("hold %d of %d refused (%v) with %d available at the end", i, amount(i), err, b.AvailableMinor)
+		}
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// Same-account holds queue on the balance row, so ReserveFunds is the last statement before the commit: the row is
+// held for the commit alone, and the hold.placed outbox row is written before it.
+func TestPlaceHold_FundsCheckIsTheLastStatementBeforeCommit(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	var log pgtest.Statements
+	client := serve(t, e.db.TracedAppPool(2, &log))
+
+	if _, err := client.PlaceHold(ctxT(t), &ledgerv1.PlaceHoldRequest{
+		IdempotencyKey: "hold:L1", AccountId: alice, LifecycleId: "L1", Amount: usd(300), ExpiresAt: holdExpiry,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if last := pgtest.BeforeCommit(log.Take()); !strings.HasPrefix(last, "-- name: ReserveFunds ") {
+		t.Fatalf("the statement before the commit is %q, want ReserveFunds", last)
+	}
 	e.requireEventsMatchState(t)
 }
 

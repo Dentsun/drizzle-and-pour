@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -23,10 +24,24 @@ const (
 	aggregateLedger = "ledger"
 )
 
-// events are the outbox rows one database transaction will write. inTx inserts them after the state change
-// succeeds and before the commit, so a call that fails or rolls back, or a replay that creates nothing, leaves none.
-// Payloads are enveloped like every event that leaves a service (ADR 0014); occurred_at is database time.
-type events []outbox.Event
+// events are the outbox rows one database transaction will write. inTx inserts the pending ones after the state
+// change succeeds and before the commit, so a call that fails or rolls back, or a replay that creates nothing, leaves
+// none. Payloads are enveloped like every event that leaves a service (ADR 0014); occurred_at is database time.
+type events struct {
+	tx      pgx.Tx
+	pending []outbox.Event
+}
+
+// write inserts the pending events now, so a call can leave its contended row for the last statement before the commit.
+func (e *events) write(ctx context.Context) error {
+	for _, ev := range e.pending {
+		if err := outbox.Insert(ctx, e.tx, ev); err != nil {
+			return err
+		}
+	}
+	e.pending = nil
+	return nil
+}
 
 func (e *events) add(aggregateType, aggregateID, eventType string, at time.Time, payload proto.Message) error {
 	id, err := uuid.NewV7()
@@ -43,7 +58,7 @@ func (e *events) add(aggregateType, aggregateID, eventType string, at time.Time,
 	if err != nil {
 		return err
 	}
-	*e = append(*e, outbox.Event{ID: id, AggregateType: aggregateType, AggregateID: aggregateID, EventType: eventType, Payload: raw})
+	e.pending = append(e.pending, outbox.Event{ID: id, AggregateType: aggregateType, AggregateID: aggregateID, EventType: eventType, Payload: raw})
 	return nil
 }
 
