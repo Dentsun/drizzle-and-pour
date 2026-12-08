@@ -20,8 +20,8 @@ const (
 	saltBytes      = 16
 	keyBytes       = 32
 
-	// MaxConcurrentHashes caps hashes in flight: each holds 19 MiB, so unbounded sign-ups would exhaust memory.
-	// shortcut: no per-IP or per-email rate limit, and a slot wait is bounded only by the request context, so a flood of bogus logins can starve real ones; add a limiter before real traffic (no task owns it yet).
+	// MaxConcurrentHashes caps hashes in flight: each holds 19 MiB, so unbounded sign-ups would exhaust memory. A slot wait
+	// is bounded only by the request context; the server's per-address and per-email limits keep one client from filling them.
 	MaxConcurrentHashes = 4
 )
 

@@ -1,0 +1,8 @@
+# The VM overlay with the staging component, as a first run on a new host applies it: every route asks Let's Encrypt's
+# staging service for its certificate. Rendered by TestHostedOverlay_StagingSwitchesResolver.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../deploy/hosted
+components:
+  - ../../../../deploy/hosted/staging

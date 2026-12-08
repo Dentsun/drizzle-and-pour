@@ -113,5 +113,25 @@ The boolean on the account read that is true when available balance is below zer
 _Avoid_: Negative balance, overdraft
 
 **Interchange rules mode**:
-The network-sim mode that prices interchange by agent card, ticket size, merchant category and card presence. It is the default once built in sprint 5.
+The network-sim mode that prices interchange by agent card, ticket size, merchant category and card presence, first match wins. It is the default mode. The other two are flat (one rate) and off (none). The rates are modelled, not real.
 _Avoid_: Interchange table, fee schedule
+
+**Take-back**:
+The part of a purchase's interchange that a refund gives back, in proportion to the refunded amount. It is worked out once, at the day cut, and stored, so a later change of interchange mode never changes it. It rides on the refund's clearing line, and the file's trailer interchange is the purchases' interchange less the take-backs. Once the purchase is fully refunded, its take-backs add up to its interchange.
+_Avoid_: Clawback, interchange reversal, refund fee
+
+**Agent card**:
+A card whose number is in the agent range (prefix `999943`), issued for a sub-account. The network recognises it from the number alone and prices it at the agent rate. Cards issued before that range existed stay in the main range and are not agent cards.
+_Avoid_: Agent (on Drizzle's side), agent's card
+
+**Card presence**:
+Whether the card was in front of the merchant. A tap at a terminal is card present (entry mode `071`). A payment through the acquirer's online interface is card not present (entry mode `081`). Presence decides which interchange rule applies.
+_Avoid_: Channel, POS mode
+
+**Hosted secrets**:
+The Kubernetes Secrets on the hosted VM. `make hosted-secrets` generates the values into a gitignored file on the operator's machine, and the install creates the Secrets from that file on the VM. No secret value appears in a committed file or a rendered manifest.
+_Avoid_: Env file, server .env
+
+**Caddy fallback**:
+The fallback way to host the demo if k3s does not fit: the Compose stack behind Caddy, with automatic HTTPS and the same protected paths as the cluster. Host cron runs the nightly jobs.
+_Avoid_: Plan B, Compose hosting

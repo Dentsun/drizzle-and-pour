@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -22,6 +25,7 @@ import (
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	platformotel "github.com/Dentsun/drizzle-and-pour/platform/otel"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/auth"
 )
@@ -64,12 +68,38 @@ type Server struct {
 	fingerprintKey []byte
 	// webhookSecret keys the bank webhook's signature (DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET, ADR 0089).
 	webhookSecret []byte
+	// trusted, signUps, logIns and logInEmails are the limits on the two public routes that hash a password (ADR 0104).
+	trusted                      []netip.Prefix
+	signUps, logIns, logInEmails *ratelimit.Limiter
+}
+
+// The sign-up and log-in limits (ADR 0104). Each password hash holds 19 MiB and one of four slots, so the limits keep one
+// client from starving the rest; the per-email one also bounds password guesses on one account, from any number of
+// addresses. The values are not yet tested against real traffic.
+const (
+	// DefaultIPBurst is how many sign-ups, and separately how many log-ins, one client address may make at once.
+	DefaultIPBurst = 20
+	// SignUpInterval is how often an address earns one more sign-up once its burst is spent (120 an hour).
+	SignUpInterval = 30 * time.Second
+	// LogInInterval is how often an address earns one more log-in (10 a minute).
+	LogInInterval = 6 * time.Second
+	// EmailBurst log-ins per email address at once, then one every EmailInterval (2 a minute).
+	EmailBurst    = 10
+	EmailInterval = 30 * time.Second
+)
+
+// Edge is how the limits find and count a client.
+type Edge struct {
+	// TrustedProxies are the peers whose X-Forwarded-For names the client; empty keys every limit on the peer address.
+	TrustedProxies []netip.Prefix
+	// IPBurst replaces DefaultIPBurst when above 0. The test suites raise it: they sign every customer up from one address.
+	IPBurst int
 }
 
 var _ api.ServerInterface = (*Server)(nil)
 
 // New returns a Server. jwtKey, panKey and webhookSecret must already be checked for length (config does).
-func New(pool *pgxpool.Pool, ledger Ledger, treasury Treasury, jwtKey, panKey, webhookSecret []byte, clk clock.Clock) (*Server, error) {
+func New(pool *pgxpool.Pool, ledger Ledger, treasury Treasury, jwtKey, panKey, webhookSecret []byte, clk clock.Clock, edge Edge) (*Server, error) {
 	hasher, err := auth.NewHasher()
 	if err != nil {
 		return nil, err
@@ -77,7 +107,27 @@ func New(pool *pgxpool.Pool, ledger Ledger, treasury Treasury, jwtKey, panKey, w
 	// A separate key, so the signing key never keys anything else.
 	mac := hmac.New(sha256.New, jwtKey)
 	mac.Write([]byte("accounts-api idempotency fingerprint"))
-	return &Server{pool: pool, ledger: ledger, treasury: treasury, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey, fingerprintKey: mac.Sum(nil), webhookSecret: webhookSecret}, nil
+	ipBurst := DefaultIPBurst
+	if edge.IPBurst > 0 {
+		ipBurst = edge.IPBurst
+	}
+	return &Server{
+		pool: pool, ledger: ledger, treasury: treasury, tokens: auth.NewTokens(jwtKey, clk), hasher: hasher, clock: clk, panKey: panKey,
+		fingerprintKey: mac.Sum(nil), webhookSecret: webhookSecret, trusted: edge.TrustedProxies,
+		signUps: ratelimit.New(clk, ipBurst, SignUpInterval), logIns: ratelimit.New(clk, ipBurst, LogInInterval),
+		logInEmails: ratelimit.New(clk, EmailBurst, EmailInterval),
+	}, nil
+}
+
+// limited takes one call from key's bucket in l and, when the bucket is empty, writes 429 rate_limited with Retry-After.
+func limited(w http.ResponseWriter, l *ratelimit.Limiter, key string) bool {
+	wait, ok := l.Allow(key)
+	if ok {
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts, try again later")
+	return true
 }
 
 // Handler returns the router: /healthz and /readyz are open; every /v1 route runs the auth guard before the generated

@@ -4,7 +4,7 @@ Dockerfiles for the Go services.
 
 | File | Builds |
 | --- | --- |
-| `go-service.Dockerfile` | Every service except the signer, from one build argument. Distroless, no cgo. |
+| `go-service.Dockerfile` | Every service except the signer, from one build argument. Distroless, no cgo. With `--target migrate`, the one-shot image instead: goose and the migrations, plus drizzlectl and `scripts/demo.sh` for the nightly reset's seed (`deploy/hosted/jobs`). |
 | `signer.Dockerfile` | The signer: cgo, the `softhsm` tag, Debian slim with SoftHSM2. `signer-entrypoint.sh` starts it. |
 | `probe/` | `/probe`, the health-check binary each image carries. |
 

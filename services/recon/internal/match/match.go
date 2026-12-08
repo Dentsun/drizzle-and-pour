@@ -122,8 +122,8 @@ func Check(d Day) []Finding {
 }
 
 // records matches each posted record with its ledger transaction's network_payable leg: a purchase credits it the
-// amount less interchange, a refund debits it the amount. An unknown_card record was never posted and pour already
-// raised it.
+// amount less interchange, a refund debits it the amount less its take-back (ADR 0099). An unknown_card record was
+// never posted and pour already raised it.
 func records(d Day) []Finding {
 	var out []Finding
 	for _, r := range d.Records {
@@ -132,7 +132,7 @@ func records(d Day) []Finding {
 		}
 		want := r.GetAmountMinor() - r.GetInterchangeMinor()
 		if r.GetKind() == "refund" {
-			want = -r.GetAmountMinor()
+			want = -want
 		}
 		ref := fmt.Sprintf("%s:%d", r.GetFileId(), r.GetSeq())
 		tx, ok := d.NetworkPayable[r.GetLedgerTransactionId()]

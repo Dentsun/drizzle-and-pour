@@ -194,7 +194,7 @@ func (h *Handler) putInterchange(w http.ResponseWriter, r *http.Request) {
 		err = h.sim.SetInterchange(in.Mode)
 	}
 	if err != nil {
-		write(w, errorReply(http.StatusBadRequest, "invalid_request", `the body must be {"mode":"off"} or {"mode":"flat"}`), false)
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", `the body must be {"mode":"rules"}, {"mode":"flat"} or {"mode":"off"}`), false)
 		return
 	}
 	write(w, jsonReply(http.StatusOK, in), false)

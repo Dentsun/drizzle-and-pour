@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,11 +158,85 @@ func (s *Stack) SetFaults(t testing.TB, faults map[string]any) {
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
 }
 
-// SetInterchange switches the flat interchange rate "off" or "flat". It is process state in network-sim, so a test
-// that turns it on puts it back.
+// SetInterchange sets network-sim's interchange mode, "rules", "flat" or "off". It is process state in network-sim, so a
+// test that sets it puts back "off", the mode every run starts in.
 func (s *Stack) SetInterchange(t testing.TB, mode string) {
 	t.Helper()
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/interchange", "", map[string]string{"mode": mode}, http.StatusOK, nil)
+}
+
+// interchangeOff starts a run with interchange off, so each test's net is its amounts. network-sim's own default is the
+// rule table, which the interchange tests set themselves.
+func (s *Stack) interchangeOff(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.NetworkSimURL+"/v1/interchange", strings.NewReader(`{"mode":"off"}`))
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("harness: network-sim interchange off: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("harness: network-sim interchange off: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// FileRecord is one record line of a clearing file. A refund's InterchangeMinor is its take-back.
+type FileRecord struct {
+	Seq              int32  `json:"seq"`
+	LifecycleID      string `json:"lifecycle_id"`
+	Kind             string `json:"kind"`
+	AmountMinor      int64  `json:"amount_minor"`
+	InterchangeMinor int64  `json:"interchange_minor"`
+}
+
+// FileTrailer is the last line of a clearing file. Its InterchangeMinor is the purchases' interchange less the refunds'
+// take-backs.
+type FileTrailer struct {
+	RecordCount      int   `json:"record_count"`
+	PurchasesMinor   int64 `json:"purchases_minor"`
+	RefundsMinor     int64 `json:"refunds_minor"`
+	InterchangeMinor int64 `json:"interchange_minor"`
+	NetMinor         int64 `json:"net_minor"`
+}
+
+// ClearingFile is a day's file as network-sim serves it.
+type ClearingFile struct {
+	Records []FileRecord
+	Trailer FileTrailer
+}
+
+// ClearingFile fetches the file network-sim cut for a closed date, as pour does.
+func (s *Stack) ClearingFile(t testing.TB, date string) ClearingFile {
+	t.Helper()
+	raw := callRaw(t, time.Minute, http.MethodGet, s.NetworkSimURL+"/v1/clearing-files/"+date, "", "", nil, http.StatusOK, nil)
+	f, err := ParseClearingFile(raw)
+	if err != nil {
+		t.Fatalf("clearing file of %s: %v", date, err)
+	}
+	return f
+}
+
+// ParseClearingFile reads the JSON Lines file: a header, the records, a trailer.
+func ParseClearingFile(raw []byte) (ClearingFile, error) {
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) < 2 {
+		return ClearingFile{}, fmt.Errorf("%d lines, want a header and a trailer at least", len(lines))
+	}
+	var f ClearingFile
+	for _, l := range lines[1 : len(lines)-1] {
+		var r FileRecord
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			return ClearingFile{}, fmt.Errorf("record %q: %w", l, err)
+		}
+		f.Records = append(f.Records, r)
+	}
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &f.Trailer); err != nil {
+		return ClearingFile{}, fmt.Errorf("trailer: %w", err)
+	}
+	return f, nil
 }
 
 // SettlementAdviceNet is the net network-sim's advice for a closed date states.

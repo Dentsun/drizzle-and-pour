@@ -16,6 +16,9 @@ import (
 type Ledger struct {
 	ledgerv1.UnimplementedLedgerServiceServer
 	pool *pgxpool.Pool
+	// AfterPlaceHold, when set, runs with the lifecycle ID after a PlaceHold's transaction commits and before it
+	// replies: the chaos tests' crash point, so the caller loses the reply to a hold that exists.
+	AfterPlaceHold func(lifecycleID string)
 }
 
 // New returns a Ledger on pool.

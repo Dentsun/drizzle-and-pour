@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
 
@@ -30,6 +31,9 @@ type Config struct {
 	// BankSimURL is where the bank's statement is read (DRIZZLE_RECON_BANK_SIM_TARGET). Empty, the default, runs
 	// without the bank leg.
 	BankSimURL string
+	// OpsAuth is the basic auth recon's gRPC requires and its calls to pour send (DRIZZLE_OPS_USER, DRIZZLE_OPS_PASSWORD;
+	// off when unset, unless DRIZZLE_OPS_AUTH_REQUIRED=1 makes that an error).
+	OpsAuth opsauth.Config
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -41,8 +45,13 @@ func Load() (Config, error) {
 	pgCfg.User = env("DRIZZLE_RECON_PG_USER", "recon_app")
 	pgCfg.Password = env("DRIZZLE_RECON_PG_PASSWORD", "recon_app")
 	pgCfg.Database = env("DRIZZLE_RECON_PG_DATABASE", "recon")
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		PG:             pgCfg,
+		OpsAuth:        opsAuth,
 		Addr:           env("DRIZZLE_RECON_ADDR", "127.0.0.1:9151"),
 		Brokers:        strings.FieldsFunc(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }),
 		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),

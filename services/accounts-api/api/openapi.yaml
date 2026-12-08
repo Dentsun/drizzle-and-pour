@@ -6,7 +6,7 @@ info:
     The public REST API. JSON, JWT bearer auth except sign-up, login and the client token exchange. A customer token (from /v1/sessions) works on every route; a client token (from /v1/oauth/token) only on the routes that name the sub-accounts scope in their description, and any other route answers it 403. Amounts are integer minor units. A refusal is
     {"reason","message"} with a lowercase reason: invalid_request, unauthorized, invalid_credentials, not_found,
     email_taken, idempotency_conflict, invalid_state, forbidden, invalid_client, ledger_unavailable, internal_error,
-    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned, invalid_display_name. The token decides the customer: an account
+    invalid_mode, invalid_signature, unknown_transfer, unknown_account, amount_mismatch, already_returned, invalid_display_name, rate_limited. The token decides the customer: an account
     that is not the token's customer's answers exactly like an unknown one.
 security:
   - bearerAuth: []
@@ -44,6 +44,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           $ref: '#/components/responses/Error'
         '503':
@@ -70,6 +72,8 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           $ref: '#/components/responses/Error'
   /v1/accounts/{id}:
@@ -872,6 +876,18 @@ components:
   responses:
     Error:
       description: A refusal.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: >-
+        Too many sign-ups or log-ins from this client address, or log-ins for this email (reason rate_limited). Nothing was
+        hashed or stored. Retry after the Retry-After header's seconds.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
       content:
         application/json:
           schema:

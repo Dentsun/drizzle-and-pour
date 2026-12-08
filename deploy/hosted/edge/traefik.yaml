@@ -1,0 +1,34 @@
+# k3s's bundled Traefik (chart 39.0.7, Traefik 3.6), configured through k3s's HelmChartConfig, which k3s reads only as
+# kube-system/traefik. Two ACME resolvers on the TLS challenge (port 443): `le` for the routes, `le-staging` for a
+# first run (the staging component). No ACME email. The certificates persist on the chart's volume. The Service keeps
+# the client address (externalTrafficPolicy: Local), so accounts-api's per-address limits see visitors, not the node.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    ports:
+      web:
+        http:
+          redirections:
+            entryPoint:
+              to: websecure
+              scheme: https
+              permanent: true
+    certificatesResolvers:
+      le:
+        acme:
+          tlsChallenge: true
+          storage: /data/acme-le.json
+      le-staging:
+        acme:
+          tlsChallenge: true
+          caServer: https://acme-staging-v02.api.letsencrypt.org/directory
+          storage: /data/acme-le-staging.json
+    persistence:
+      enabled: true
+    service:
+      spec:
+        externalTrafficPolicy: Local

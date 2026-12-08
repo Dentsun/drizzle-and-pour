@@ -13,9 +13,13 @@ demo:
 	go build -o "$(BIN)/" ./apps/drizzlectl/cmd/drizzlectl
 	sh scripts/demo.sh
 
-# The script's syntax, and no carriage returns (they break sh at run time). shellcheck is not in docs/environment.md, so sh -n alone.
+# The scripts' syntax, and no carriage returns (they break sh at run time): the demo and the nightly jobs that seed it
+# (deploy/hosted/jobs) and the Compose fallback's scripts (deploy/hosted/compose). shellcheck is not in docs/environment.md, so sh -n alone.
+DEMO_SCRIPTS = scripts/demo.sh $(wildcard deploy/hosted/jobs/*.sh deploy/hosted/compose/*.sh)
 demo-check:
-	sh -n scripts/demo.sh
-	@if [ "$$(tr -d '\r' < scripts/demo.sh | wc -c)" -ne "$$(wc -c < scripts/demo.sh)" ]; then echo "scripts/demo.sh has CRLF line endings"; exit 1; fi
+	@for f in $(DEMO_SCRIPTS); do \
+	  sh -n "$$f" || exit 1; \
+	  if [ "$$(tr -d '\r' < "$$f" | wc -c)" -ne "$$(wc -c < "$$f")" ]; then echo "$$f has CRLF line endings"; exit 1; fi; \
+	done
 
 test: demo-check

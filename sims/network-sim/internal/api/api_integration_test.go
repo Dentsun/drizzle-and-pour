@@ -45,7 +45,8 @@ func newEnvWithPool(t *testing.T, conns int32) *env {
 	issuer := networksimtest.StartIssuer(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC))
 	pool := db.AppPool(conns)
-	s, err := sim.New(pool, clk, issuer.Dial(t), sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second})
+	// Interchange starts off so the clearing tests' nets are the amounts; the interchange tests switch it.
+	s, err := sim.New(pool, clk, issuer.Dial(t), sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second, Interchange: "off"})
 	if err != nil {
 		t.Fatal(err)
 	}

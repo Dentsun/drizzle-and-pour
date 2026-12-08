@@ -33,7 +33,7 @@ The ISO 8583 endpoint. Turns 0100 (authorizations and incrementals), 0400 and 08
 
 - Duplicate request: the stored reply is returned and no second hold is placed.
 - Live duplicate while the original is in flight: it waits for the row to settle and resends that reply, never a 91. If the original died, the first waiter past deadline plus 20 ms takes the row over and runs it again with a fresh deadline; every downstream call is keyed, so that is safe. The wait is capped, and past the cap there is no reply.
-- No decision within 80 ms (policy 20 ms, ledger 30 ms, capped by the time left), or any failure that is not a typed refusal: mark `void_pending`, answer from the row (91). If the mark fails, no reply.
+- No decision within 80 ms (policy 20 ms, ledger 30 ms, capped by the time left), or any failure that is not a typed refusal: mark `void_pending` (the write is bounded by `DRIZZLE_CARD_AUTH_MARK_BUDGET`, default 20 ms), answer from the row (91). If the mark fails, no reply.
 - Void loop (every replica, every `DRIZZLE_CARD_AUTH_VOID_INTERVAL`): `ReleaseHold` then `policy.Release` until both succeed, then `voided`. A row that keeps failing goes to the back of the queue. `drizzle_auth_void_pending` counts the queue.
 - Reversal (0400): the release is the running total of the lifecycle minus DE95's new total (no DE95 or 0 releases all), computed under a per-lifecycle lock. It never answers 91: if it cannot finish, there is no reply, the row stays `in_flight`, and the retry takes it over. DE90 is checked for shape and not otherwise used in v1.
 - Reversal before its authorization: the ledger leaves a tombstone, a later `PlaceHold` fails with `LIFECYCLE_REVERSED`, mapped to 05.

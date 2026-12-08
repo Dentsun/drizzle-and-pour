@@ -7,6 +7,8 @@
 # Every kubectl call names the k3d context: the guard hook allows kubectl only that way (or kubectl kustomize). k3d must
 # be on PATH, or set K3D to its path.
 K3D ?= k3d
+# Extra `k3d cluster create` flags, such as the host ports hosted-check maps to the cluster's load balancer.
+K3D_CREATE_ARGS ?=
 K8S_CLUSTER := drizzle
 K8S_NS := drizzle
 KUBECTL := kubectl --context k3d-$(K8S_CLUSTER)
@@ -20,23 +22,28 @@ K8S_IMAGES := $(addprefix drizzle-and-pour-,$(addsuffix :latest,migrate ledger p
 # the files and run make k3d-down first.
 K8S_PG_ENV := deploy/k8s/.env.pg
 K8S_APP_ENV := deploy/k8s/.env.app
-$(K8S_PG_ENV): K8S_KEYS := DRIZZLE_PG_PASSWORD $(foreach s,LEDGER ACCOUNTS POLICY CARD_AUTH NETWORK_SIM POUR SIGNER TREASURY RECON BANK_SIM,DRIZZLE_$(s)_PG_PASSWORD)
-$(K8S_APP_ENV): K8S_KEYS := DRIZZLE_PAN_HMAC_KEY DRIZZLE_ACCOUNTS_JWT_KEY DRIZZLE_BANK_SIM_WEBHOOK_SECRET DRIZZLE_HSM_PIN DRIZZLE_HSM_SO_PIN DRIZZLE_GRAFANA_ADMIN_PASSWORD
+K8S_PG_KEYS := DRIZZLE_PG_PASSWORD $(foreach s,LEDGER ACCOUNTS POLICY CARD_AUTH NETWORK_SIM POUR SIGNER TREASURY RECON BANK_SIM,DRIZZLE_$(s)_PG_PASSWORD)
+K8S_APP_KEYS := DRIZZLE_PAN_HMAC_KEY DRIZZLE_ACCOUNTS_JWT_KEY DRIZZLE_BANK_SIM_WEBHOOK_SECRET DRIZZLE_HSM_PIN DRIZZLE_HSM_SO_PIN DRIZZLE_GRAFANA_ADMIN_PASSWORD
+$(K8S_PG_ENV): K8S_KEYS := $(K8S_PG_KEYS)
+$(K8S_APP_ENV): K8S_KEYS := $(K8S_APP_KEYS)
 # Never generated: the dashboard's ops pages stay open unless it is set (ADR 0095).
 $(K8S_APP_ENV): K8S_OPTIONAL_KEYS := DRIZZLE_DASHBOARD_OPS_AUTH
 
+# $(call k8s-env-values,KEYS,OPTIONAL_KEYS) is a shell command printing KEY=value for each of KEYS (from the environment,
+# else random), then for each of OPTIONAL_KEYS the environment sets. hosted.mk calls it too.
+k8s-env-values = { \
+	for k in $(1); do v=$${!k:-}; [ -n "$$v" ] || v=$$(openssl rand -hex 32); [ -n "$$v" ]; printf '%s=%s\n' "$$k" "$$v"; done; \
+	for k in $(2); do [ -z "$${!k:-}" ] || printf '%s=%s\n' "$$k" "$${!k}"; done; }
+
 $(K8S_PG_ENV) $(K8S_APP_ENV):
-	@umask 077; { \
-	  for k in $(K8S_KEYS); do v=$${!k:-}; [ -n "$$v" ] || v=$$(openssl rand -hex 32); [ -n "$$v" ]; printf '%s=%s\n' "$$k" "$$v"; done; \
-	  for k in $(K8S_OPTIONAL_KEYS); do [ -z "$${!k:-}" ] || printf '%s=%s\n' "$$k" "$${!k}"; done; \
-	} > $@.tmp; mv $@.tmp $@
+	@umask 077; $(call k8s-env-values,$(K8S_KEYS),$(K8S_OPTIONAL_KEYS)) > $@.tmp; mv $@.tmp $@
 
 .PHONY: k3d-up k3d-down k8s-secrets k8s-apply k8s-check
 # services.mk writes the key file Compose needs to read the services file; it is named here because that file is read
 # after this one.
 k3d-up: deploy/compose/.env.services
 	docker compose -p drizzle-and-pour --env-file $(SERVICE_KEYS) $(K8S_BUILD_FILES) build
-	$(K3D) cluster get $(K8S_CLUSTER) >/dev/null 2>&1 || $(K3D) cluster create $(K8S_CLUSTER) --wait
+	$(K3D) cluster get $(K8S_CLUSTER) >/dev/null 2>&1 || $(K3D) cluster create $(K8S_CLUSTER) --wait $(K3D_CREATE_ARGS)
 	$(K3D) image import -c $(K8S_CLUSTER) $(K8S_IMAGES)
 
 k3d-down:

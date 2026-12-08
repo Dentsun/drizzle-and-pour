@@ -209,6 +209,7 @@ func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Author
 	}
 	a, m, err := s.insertAuthorization(ctx, q, AuthRequest{
 		PAN: spent.Pan, Expiry: spent.Expiry, AmountMinor: in.AmountMinor, Currency: in.Currency, MerchantID: in.MerchantID, AuthType: "FIN",
+		Presence: entryModeOnline,
 	})
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, err

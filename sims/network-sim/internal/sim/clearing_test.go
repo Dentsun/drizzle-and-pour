@@ -18,23 +18,27 @@ func TestInterchange_FlatHalfUp(t *testing.T) {
 		{333, 10}, // 4.995 rounds half up to 5, plus 5
 		{10_000, 155},
 	} {
-		if got := interchange(tc.amount, true); got != tc.want {
-			t.Errorf("interchange(%d, on) = %d, want %d", tc.amount, got, tc.want)
+		if got := purchaseInterchange("flat", tc.amount, "5814", entryModeTap, mainCard); got != tc.want {
+			t.Errorf("flat on %d = %d, want %d", tc.amount, got, tc.want)
 		}
 	}
 }
 
 func TestInterchange_OffIsZero(t *testing.T) {
 	for _, amount := range []int64{1, 540, 999_999_999_999} {
-		if got := interchange(amount, false); got != 0 {
-			t.Errorf("interchange(%d, off) = %d, want 0", amount, got)
+		if got := purchaseInterchange("off", amount, "5814", entryModeTap, agentCard); got != 0 {
+			t.Errorf("off on %d = %d, want 0", amount, got)
 		}
 	}
 }
 
 func TestInterchange_HugeAmountDoesNotOverflow(t *testing.T) {
-	if got := interchange(maxAmount, true); got <= 0 || got > maxAmount {
-		t.Errorf("interchange(max) = %d", got)
+	// The agent rate has the most basis points, so the largest product.
+	if got := purchaseInterchange("rules", maxAmount, "5999", entryModeOnline, agentCard); got != 25_000_000_010 {
+		t.Errorf("the agent rate on the largest amount = %d, want 25000000010", got)
+	}
+	if got := purchaseInterchange("flat", maxAmount, "5999", entryModeOnline, mainCard); got <= 0 || got > maxAmount {
+		t.Errorf("flat on the largest amount = %d", got)
 	}
 }
 
@@ -76,6 +80,39 @@ func TestClearingFile_TrailerTotalsAndHash(t *testing.T) {
 	}
 	if !strings.Contains(string(lines[1]), `"approval_code":"APPR01"`) || !strings.Contains(string(lines[1]), `"final":true`) {
 		t.Errorf("record line = %s", lines[1])
+	}
+}
+
+func TestRefund_FileLineAndTrailerCarryTakeBack(t *testing.T) {
+	purchase := fileRecord{Type: "record", Seq: 1, LifecycleID: "000000000000001", Kind: "purchase", PAN: "9999420000000012", AmountMinor: 540, Currency: "USD", InterchangeMinor: 12, Final: true, MCC: "5814", Merchant: "CORNER COFFEE SF", ApprovalCode: "APPR01"}
+	refund := fileRecord{Type: "record", Seq: 2, LifecycleID: "000000000000001", Kind: "refund", PAN: "9999420000000012", AmountMinor: 100, Currency: "USD", InterchangeMinor: 2, MCC: "5814", Merchant: "CORNER COFFEE SF", ApprovalCode: "APPR01"}
+	refundOnly := refund
+	refundOnly.Seq = 1
+	for _, tc := range []struct {
+		name    string
+		records []fileRecord
+		want    fileTrailer
+	}{
+		{"same day", []fileRecord{purchase, refund}, fileTrailer{Type: "trailer", RecordCount: 2, PurchasesMinor: 540, RefundsMinor: 100, InterchangeMinor: 10, NetMinor: 430}},
+		{"refund only", []fileRecord{refundOnly}, fileTrailer{Type: "trailer", RecordCount: 1, RefundsMinor: 100, InterchangeMinor: -2, NetMinor: -98}},
+	} {
+		lines := bytes.SplitAfter(fileOf(t, tc.records...), []byte("\n"))
+		last := len(lines) - 2 // the final split is empty after the trailer's newline
+		if !strings.Contains(string(lines[last-1]), `"kind":"refund"`) || !strings.Contains(string(lines[last-1]), `"interchange_minor":2`) {
+			t.Errorf("%s: the refund line is %s, want its take-back of 2", tc.name, lines[last-1])
+		}
+		var tr fileTrailer
+		if err := json.Unmarshal(lines[last], &tr); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(bytes.Join(lines[:last], nil))
+		if tr.SHA256 != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s: sha256 = %s, want %x", tc.name, tr.SHA256, sum)
+		}
+		tr.SHA256 = ""
+		if tr != tc.want {
+			t.Errorf("%s: trailer = %+v, want %+v", tc.name, tr, tc.want)
+		}
 	}
 }
 

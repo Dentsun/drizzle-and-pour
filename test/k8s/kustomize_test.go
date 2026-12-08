@@ -89,15 +89,15 @@ func secretValues(name, text string) []string {
 	return found
 }
 
-func render(t *testing.T, overlay string) string {
+func render(t *testing.T, dir string) string {
 	t.Helper()
 	kubectl, err := exec.LookPath("kubectl")
 	if err != nil {
 		t.Skip("kubectl is not on PATH")
 	}
-	out, err := exec.Command(kubectl, "kustomize", filepath.Join(k8sDir, "overlays", overlay)).CombinedOutput() //nolint:gosec // fixed overlay names
+	out, err := exec.Command(kubectl, "kustomize", dir).CombinedOutput() //nolint:gosec // fixed directories in the repository
 	if err != nil {
-		t.Fatalf("kubectl kustomize %s: %v\n%s", overlay, err, out)
+		t.Fatalf("kubectl kustomize %s: %v\n%s", dir, err, out)
 	}
 	return string(out)
 }
@@ -136,16 +136,24 @@ func count(lines []string, prefix string) int {
 }
 
 func TestKustomize_LocalOverlayBuilds(t *testing.T) {
-	for _, overlay := range []string{"local", "hosted"} {
-		t.Run(overlay, func(t *testing.T) {
-			text := render(t, overlay)
+	for _, o := range []struct {
+		name, dir string
+		anvil     bool
+	}{
+		{"local", filepath.Join(k8sDir, "overlays", "local"), true},
+		{"hosted", filepath.Join(k8sDir, "overlays", "hosted"), false},
+		{"hosted-vm", hostedDir, false},
+		{"hosted-k3d", filepath.Join(hostedDir, "k3d"), true},
+	} {
+		t.Run(o.name, func(t *testing.T) {
+			text := render(t, o.dir)
 			rendered := docs(text)
-			if leaks := secretValues(overlay, text); len(leaks) > 0 {
+			if leaks := secretValues(o.name, text); len(leaks) > 0 {
 				t.Errorf("secret values in the rendered overlay:\n%s", strings.Join(leaks, "\n"))
 			}
 
 			want := slices.Clone(baseWorkloads)
-			if overlay == "local" {
+			if o.anvil {
 				want = append(want, "anvil")
 			}
 			deployments := map[string]bool{}
@@ -163,7 +171,7 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 					t.Errorf("no Deployment %q", w)
 				}
 			}
-			if overlay == "hosted" && deployments["anvil"] {
+			if !o.anvil && deployments["anvil"] {
 				t.Error("the hosted overlay runs Anvil")
 			}
 
@@ -174,7 +182,7 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 				}
 			}()
 			for _, d := range rendered {
-				if d.kind != "Deployment" && d.kind != "Job" {
+				if d.kind != "Deployment" && d.kind != "Job" && d.kind != "CronJob" {
 					continue
 				}
 				// Kubernetes injects <SERVICE>_PORT variables otherwise, and the Kafka, Connect and Temporal images read
@@ -191,7 +199,8 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 				}
 				for _, ref := range configMapRefs(d) {
 					refs++
-					if !configMaps[ref] {
+					// Kubernetes publishes kube-root-ca.crt in every namespace (the API server's CA for a projected token).
+					if !configMaps[ref] && ref != "kube-root-ca.crt" {
 						t.Errorf("%s %s reads ConfigMap %q, which the overlay does not render", d.kind, d.name, ref)
 					}
 				}
@@ -202,15 +211,21 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 
 func TestKustomize_NoSecretValuesInManifests(t *testing.T) {
 	var files int
-	err := filepath.WalkDir(k8sDir, func(path string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() {
+	walk := func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
 			return err
+		}
+		if e.IsDir() {
+			if e.Name() == ".secrets" {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		// Only the manifests: the generated env files beside them hold the local values on purpose and are ignored by Git.
 		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
 			return nil
 		}
-		raw, err := os.ReadFile(path) //nolint:gosec // a path under the repository's deploy/k8s
+		raw, err := os.ReadFile(path) //nolint:gosec // a path under the repository's deploy/k8s or deploy/hosted
 		if err != nil {
 			return err
 		}
@@ -219,12 +234,15 @@ func TestKustomize_NoSecretValuesInManifests(t *testing.T) {
 			t.Error(leak)
 		}
 		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if files == 0 {
-		t.Fatal("no manifests under deploy/k8s")
+	for _, dir := range []string{k8sDir, hostedDir} {
+		before := files
+		if err := filepath.WalkDir(dir, walk); err != nil {
+			t.Fatal(err)
+		}
+		if files == before {
+			t.Fatalf("no manifests under %s", dir)
+		}
 	}
 }
 

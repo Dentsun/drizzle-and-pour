@@ -135,7 +135,7 @@ func TestAuthorize_BuildsTheProfileMessageAndStoresTheAnswer(t *testing.T) {
 	}
 	m := msgs[0]
 	want := map[int]string{
-		2: testPAN, 3: "000000", 4: "450", 7: "1205103015", 11: o.STAN, 14: "2912", 18: "5814", 32: acquirer,
+		2: testPAN, 3: "000000", 4: "450", 7: "1205103015", 11: o.STAN, 14: "2912", 18: "5814", 22: "071", 32: acquirer,
 		42: coffee, 43: "CORNER COFFEE SF", 48: "FIN", 49: "840", 62: o.LifecycleID,
 	}
 	for de, v := range want {

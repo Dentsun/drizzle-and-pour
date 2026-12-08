@@ -1,0 +1,13 @@
+# The hosted demo on the VM's k3s (ADRs 0084 and 0103): the hosted base, the edge (Traefik, the routes, the hardened
+# settings), the nightly reset and load, and the testnet chain from Secret drizzle-chain. No top-level namespace: it would move Traefik's
+# HelmChartConfig out of kube-system, where k3s reads it; the base and the edge name their own namespaces.
+# Host names end in the placeholder suffix `localhost`; the install replaces it with the hosted domain.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s/overlays/hosted
+components:
+  - edge
+  - jobs
+patches:
+  - path: chain.yaml

@@ -267,7 +267,7 @@ func TestPostRecords_Refund_CreditsCustomer(t *testing.T) {
 	e.policy.AddCard(pan.Hash(e.secret, number), "main-account", ledgerID)
 	e.ledger.AddAccount(ledgerID, "customer:a:agent:b")
 	ref := e.accept(t, day, []pourtest.Record{{Seq: 1, LifecycleID: "L-r", Kind: "refund", PAN: number, AmountMinor: 540,
-		Currency: "USD", MCC: "5814", Merchant: "Coffee & Co"}})
+		Currency: "USD", InterchangeMinor: 2, MCC: "5814", Merchant: "Coffee & Co"}})
 	if err := e.post(ref); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestPostRecords_Refund_CreditsCustomer(t *testing.T) {
 	for _, en := range p[0].GetEntries() {
 		entries = append(entries, fmt.Sprintf("%s %s %d", en.GetDirection(), en.GetAccountCode(), en.GetAmountMinor()))
 	}
-	if want := []string{"DIRECTION_DEBIT network_payable 540", "DIRECTION_CREDIT customer:a:agent:b 540"}; !slices.Equal(entries, want) {
+	if want := []string{"DIRECTION_DEBIT network_payable 538", "DIRECTION_DEBIT interchange_revenue 2", "DIRECTION_CREDIT customer:a:agent:b 540"}; !slices.Equal(entries, want) {
 		t.Fatalf("entries %q, want %q", entries, want)
 	}
 	var recordID string
@@ -435,5 +435,47 @@ func TestPostRecords_EmptyFile_NoCalls(t *testing.T) {
 	}
 	if n := e.policy.Calls() + len(e.ledger.Captures()) + len(e.ledger.Posts()) + len(e.ledger.Balances()); n != 0 {
 		t.Fatalf("%d policy or ledger calls for an empty file, want 0", n)
+	}
+}
+
+// The crash point fires once, on the middle record, after the ledger committed it and before pour marked it posted: the
+// worst moment, which only the clr:<file_id>:<seq> key makes safe to post again.
+func TestPostRecords_CrashPoint_AfterTheLedgerCommitsHalfTheFile(t *testing.T) {
+	e := newEnv(t)
+	number := cardNumber(t)
+	recs := []pourtest.Record{purchase(1, "L1", number, 100, true), purchase(2, "L2", number, 200, true), purchase(3, "L3", number, 300, true),
+		{Seq: 4, LifecycleID: "L1", Kind: "refund", PAN: number, AmountMinor: 100, Currency: "USD", MCC: "5814", Merchant: "Coffee & Co"}}
+	e.cards(t, recs)
+	ref := e.accept(t, day, recs)
+	for _, r := range recs[:3] {
+		e.ledger.Reply(r.LifecycleID, ledgerv1.MatchKind_MATCH_KIND_MATCHED, &ledgerv1.Hold{Status: ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED})
+	}
+	var fired []string
+	e.a.Crash = func(k string) {
+		fired = append(fired, k)
+		if n := e.ledger.Effects(k); n != 1 {
+			t.Errorf("at the crash point the ledger has %d transactions for %s, want the committed one", n, k)
+		}
+		want := []string{"1 posted matched " + e.ledger.TxID(key(ref, 1)), "2 pending - -", "3 pending - -", "4 pending - -"}
+		if got := e.stored(t, ref); !slices.Equal(got, want) {
+			t.Errorf("records at the crash point %q, want %q", got, want)
+		}
+	}
+	if err := e.post(ref); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{key(ref, 2)}; !slices.Equal(fired, want) {
+		t.Fatalf("crash point fired for %q, want once for %q", fired, want)
+	}
+	e.requirePostedOnce(t, ref, recs)
+
+	fired = nil
+	e.a.Crash, e.a.CrashAfter = func(k string) { fired = append(fired, k) }, 4
+	ref2 := e.accept(t, "2026-12-06", recs)
+	if err := e.post(ref2); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{key(ref2, 4)}; !slices.Equal(fired, want) {
+		t.Fatalf("crash point with CrashAfter 4 fired for %q, want once for the refund %q", fired, want)
 	}
 }

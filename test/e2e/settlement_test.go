@@ -148,20 +148,21 @@ func envCents(t *testing.T, key string, def int64) int64 {
 
 func dollars(cents int64) string { return fmt.Sprintf("%d.%02d", cents/100, cents%100) }
 
-// Day close settles on chain: two purchases with interchange and a refund of an earlier day's purchase. Pour's net equals
-// the advice, one USDC transfer of net*10_000 base units goes from treasury to the settlement address and is the one
-// treasury and pour name, network-sim says it was paid, the day nets network_payable to zero, recon finds nothing and
-// the trial balance is zero.
+// Day close settles on chain: two purchases with interchange and a refund of an earlier day's purchase, under the rule
+// table. The earlier $31.70 earned 48 cents (category, 1.19% + 10), so its $5.00 refund takes back 8 (half up of 7.57).
+// The two purchases earn 23 (small ticket, $12.30) and 36 (category, $22.10). Pour's net equals the advice, one USDC
+// transfer of net*10_000 base units goes from treasury to the settlement address and is the one treasury and pour name,
+// network-sim says it was paid, the day nets network_payable to zero, the ledger earns the interchange less the take-back,
+// recon finds nothing and the trial balance is zero.
 func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	chain := attachChain(t)
 	treasury, settlement := stack.TreasuryAddress(t), allowedRecipient(chain)
+	withInterchange(t, "rules")
 	cust, c := funded(t, 20000)
 	earlier := tapped(t, c, 3170)
 	stack.Capture(t, earlier.LifecycleID, 3170, true)
 	settledDay(t)
 
-	stack.SetInterchange(t, "flat")
-	t.Cleanup(func() { stack.SetInterchange(t, "off") })
 	a, b := tapped(t, c, 1230), tapped(t, c, 2210)
 	stack.Capture(t, a.LifecycleID, 1230, true)
 	stack.Capture(t, b.LifecycleID, 2210, true)
@@ -170,7 +171,10 @@ func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	from := head(t, chain)
 
 	d := settledDay(t)
-	const wantNet = 1230 + 2210 - 500 - 23 - 38 // flat interchange: 1.5% plus 5 cents of each purchase, refunds none
+	const (
+		wantInterchange = 23 + 36 - 8 // the purchases' interchange less the refund's take-back
+		wantNet         = 1230 + 2210 - 500 - wantInterchange
+	)
 	if advice := stack.SettlementAdviceNet(t, d.BusinessDate); d.Batch.GetNetMinor() != wantNet || advice != wantNet || d.NetMinor != wantNet {
 		t.Errorf("net: pour %d, advice %d, network-sim %d, want %d in all three", d.Batch.GetNetMinor(), advice, d.NetMinor, wantNet)
 	}
@@ -191,6 +195,9 @@ func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	}
 	if moved := delta(t, before, "network_payable"); moved != 0 {
 		t.Errorf("the day moved network_payable by %d, want 0: cleared and paid", moved)
+	}
+	if earned := delta(t, before, "interchange_revenue"); earned != wantInterchange {
+		t.Errorf("the day earned %d of interchange revenue, want %d: the purchases' less the refund's take-back", earned, wantInterchange)
 	}
 	wantReconClean(t, d.BusinessDate)
 	wantBalancedLedger(t)

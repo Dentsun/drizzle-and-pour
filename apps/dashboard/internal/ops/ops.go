@@ -47,8 +47,9 @@ type Clients struct {
 }
 
 // Dial opens lazy plaintext connections to the three ops ports, which are local or on the demo network (like
-// drizzlectl's). close closes all three.
-func Dial(ledger, pour, recon string) (c Clients, closeAll func() error, err error) {
+// drizzlectl's). opsAuth carries the operator's credentials to pour and recon (platform/opsauth); the ledger gets none.
+// close closes all three.
+func Dial(ledger, pour, recon string, opsAuth grpc.DialOption) (c Clients, closeAll func() error, err error) {
 	var conns []*grpc.ClientConn
 	closeAll = func() error {
 		var errs []error
@@ -57,8 +58,11 @@ func Dial(ledger, pour, recon string) (c Clients, closeAll func() error, err err
 		}
 		return errors.Join(errs...)
 	}
-	for _, target := range []string{ledger, pour, recon} {
-		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	for _, d := range []struct {
+		target string
+		auth   grpc.DialOption
+	}{{ledger, grpc.EmptyDialOption{}}, {pour, opsAuth}, {recon, opsAuth}} {
+		conn, err := grpc.NewClient(d.target, grpc.WithTransportCredentials(insecure.NewCredentials()), d.auth)
 		if err != nil {
 			_ = closeAll()
 			return Clients{}, nil, err

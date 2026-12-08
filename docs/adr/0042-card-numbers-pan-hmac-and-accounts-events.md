@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted (the single card prefix superseded in part by ADR 0101)
 ---
 
 # Card numbers, the PAN HMAC and the accounts events
