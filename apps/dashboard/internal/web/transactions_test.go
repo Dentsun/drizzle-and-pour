@@ -25,22 +25,58 @@ func TestTransactions_MatchTheScreen(t *testing.T) {
 		"Today, 17:04 · Expires in 6 days", "Today, 16:30 · Expires within a day", `<span class="ref">lc_8f3a21c4</span>`,
 		`<span class="amount money-out">`+minus+`$35.00</span>`, `<span class="amount money-out">`+minus+`$60.00</span>`,
 		`<span class="amount money-in">+$35.00</span>`, `<span class="caption">Refund</span>`,
-		"Moved to a sub-account", "Returned from a sub-account", `<span class="caption">Transfer</span>`,
-		"Showing the newest 200. Older postings are not listed yet.")
+		"Moved to a sub-account", "Returned from a sub-account", `<span class="caption">Transfer</span>`)
 	// Status is plain text: the page has no badge or pill markup for a state, and completed rows carry their kind only.
 	for _, bad := range []string{"badge", "pill", "dot"} {
 		if strings.Contains(body, `class="`+bad) {
 			t.Errorf("found a %s", bad)
 		}
 	}
-	for _, c := range g.fake.calls {
-		if strings.Contains(c, "/transactions") && !strings.Contains(c, "limit=200") {
-			t.Errorf("call %s, want one page of 200", c)
-		}
-		if strings.Contains(c, "cursor=more") {
-			t.Error("the transactions page reads one page")
+	for _, c := range g.activityCalls() {
+		if !strings.Contains(c, "limit=50") || strings.Contains(c, "cursor=") {
+			t.Errorf("call %s, want the first page of 50", c)
 		}
 	}
+}
+
+// olderActivity is the page after someActivity's cursor: accounts-api sends no holds on a page with a cursor.
+const olderActivity = `{"holds":[],"transactions":[
+	{"id":"t5","type":"capture","business_date":"2026-12-01","amount_minor":-700,"created_at":"2026-12-01T09:00:00Z"},
+	{"id":"t6","type":"refund","business_date":"2026-11-30","amount_minor":200,"created_at":"2026-11-30T09:00:00Z"}]}`
+
+func TestTransactionsPage_ShowMoreFollowsNextCursor(t *testing.T) {
+	g := newRig(t)
+	g.fake.activity[""] = someActivity
+	g.fake.activity["more"] = olderActivity
+	first := g.get("/transactions").Body.String()
+	mustContain(t, first, `<a id="show-more" class="link" href="/transactions?cursor=more&amp;filter=all"`,
+		`hx-get="/transactions?cursor=more&amp;filter=all" hx-push-url="true"`, ">Show more</a>")
+	if strings.Contains(first, "first-page") {
+		t.Error("the first page has no way back to itself")
+	}
+	if strings.Contains(first, "Showing the newest") {
+		t.Error("the page no longer claims to show only the newest rows")
+	}
+
+	g.forgetCalls()
+	older := g.get("/transactions?cursor=more&filter=all").Body.String()
+	if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "cursor=more") || !strings.Contains(calls[0], "limit=50") {
+		t.Fatalf("the next page made %v, want one call with cursor=more and limit=50", calls)
+	}
+	mustContain(t, older, "$7.00", "+$2.00", `<a id="first-page" class="link" href="/transactions?filter=all"`,
+		`hx-get="/transactions?cursor=more&amp;filter=all" hx-trigger="every 2s"`)
+	if strings.Contains(older, "show-more") || strings.Contains(older, "Nothing on hold") || strings.Contains(older, "lc_8f3a21c4") {
+		t.Error("the last page offers no more, and a page with a cursor has no hold panel (accounts-api sends holds on the first page only)")
+	}
+
+	// A filter and the cursor travel together.
+	mustContain(t, g.get("/transactions?cursor=more&filter=refunds").Body.String(), `href="/transactions?filter=refunds"`, "+$2.00")
+}
+
+func TestTransactionsPage_FilteredPageWithNothingSaysMoreMayFollow(t *testing.T) {
+	g := newRig(t)
+	g.fake.activity[""] = `{"holds":[],"transactions":[{"id":"t1","type":"capture","business_date":"2026-12-06","amount_minor":-100,"created_at":"2026-12-06T10:00:00Z"}],"next_cursor":"more"}`
+	mustContain(t, g.get("/transactions?filter=refunds").Body.String(), "None on this page. Show more looks further back.", `id="show-more"`)
 }
 
 func TestTransactions_FilterPills(t *testing.T) {
@@ -72,7 +108,7 @@ func TestTransactions_Empty(t *testing.T) {
 	g := newRig(t)
 	body := g.get("/transactions").Body.String()
 	mustContain(t, body, "Nothing on hold.", "Nothing here yet.")
-	if strings.Contains(body, "Showing the newest") {
-		t.Error("no cut-off note when every posting fits")
+	if strings.Contains(body, "show-more") {
+		t.Error("no Show more when every posting fits")
 	}
 }
