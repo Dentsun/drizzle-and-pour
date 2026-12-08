@@ -180,6 +180,30 @@ func TestK3d_AllPodsReady(t *testing.T) {
 	}
 }
 
+// Every Drizzle row of the public-surface table in docs/hosting.md, from outside the cluster: a public row answers
+// without credentials, a basic-auth row asks for them.
+func TestK3d_PublicSurfaceAnswersAsListed(t *testing.T) {
+	e := newEdge(t)
+	rows, _ := publicSurface(t)
+	for _, row := range rows {
+		f := strings.Fields(row) // host, path prefix, service:port, then the auth (two words for basic auth)
+		host, path, auth := f[0], f[1], strings.Join(f[3:], " ")
+		resp := e.do(t, call{scheme: "https", method: "GET", host: host, path: path})
+		switch auth {
+		case "public":
+			if basicChallenge(resp) || resp.status >= 500 {
+				t.Errorf("GET %s%s without credentials: %d, want the service's own answer", host, path, resp.status)
+			}
+		case "basic auth":
+			if resp.status != http.StatusUnauthorized || !basicChallenge(resp) {
+				t.Errorf("GET %s%s without credentials: %d, want 401 with a Basic challenge", host, path, resp.status)
+			}
+		default:
+			t.Errorf("public-surface row %q: unknown auth %q", row, auth)
+		}
+	}
+}
+
 // Every control route of network-sim, and its catch-all.
 var controlCalls = []struct{ method, path string }{
 	{"POST", "/v1/authorizations"}, {"POST", "/v1/reversals"}, {"POST", "/v1/load"}, {"POST", "/v1/captures"},
