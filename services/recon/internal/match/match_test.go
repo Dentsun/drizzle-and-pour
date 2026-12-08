@@ -70,6 +70,30 @@ func TestCheck_ZeroNetworkPayableLeg_Matches(t *testing.T) {
 	}
 }
 
+// takeBackDay is cleanDay with the refund taking back 3 of its 100: network_payable gives 97 and interchange_revenue 3.
+func takeBackDay(networkPayableDebit int64) match.Day {
+	d := cleanDay()
+	d.Records[1].InterchangeMinor = 3
+	d.NetworkPayable["tx2"].Entries = []*ledgerv1.Entry{
+		{AccountCode: "network_payable", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: networkPayableDebit},
+		{AccountCode: "interchange_revenue", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: 100 - networkPayableDebit},
+		{AccountCode: "customer:a", Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: 100},
+	}
+	return d
+}
+
+func TestCheck_RefundTakeBack_Matches(t *testing.T) {
+	if got := match.Check(takeBackDay(97)); len(got) != 0 {
+		t.Fatalf("findings %v, want none", got)
+	}
+}
+
+func TestCheck_RefundTakeBack_FullDebit_Flagged(t *testing.T) {
+	if got, want := types(match.Check(takeBackDay(100))), []string{"unmatched_clearing|f:2"}; !slices.Equal(got, want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+}
+
 func TestCheck_Records(t *testing.T) {
 	missing := cleanDay()
 	delete(missing.NetworkPayable, "tx2")
