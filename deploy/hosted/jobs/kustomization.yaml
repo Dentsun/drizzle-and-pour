@@ -1,0 +1,17 @@
+# The nightly jobs (ADR 0103), shared by the VM overlay and the k3d check: the demo reset and the load, their scripts,
+# and the demo-reset ConfigMap whose value the reset must be given.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - reset-cronjob.yaml
+  - load-cronjob.yaml
+configMapGenerator:
+  - name: demo-jobs
+    namespace: drizzle
+    files:
+      - reset.sh
+      - load.sh
+  - name: demo-reset
+    namespace: drizzle
+    literals:
+      - DRIZZLE_DEMO_RESET_EXPECT=drizzle-demo

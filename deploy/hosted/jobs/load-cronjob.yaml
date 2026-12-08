@@ -1,0 +1,61 @@
+# The nightly load (ADR 0103): load.sh taps Ada's card through network-sim's load generator, so the dashboards show a
+# day's traffic. 04:00 UTC: after the reset (02:00) has seeded her card, and after Allowance's reset (03:00). Each Job's
+# name is its Idempotency-Key, so a retried pod replays the run instead of tapping again.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo-load
+  namespace: drizzle
+spec:
+  schedule: "0 4 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          enableServiceLinks: false
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          containers:
+            - name: load
+              image: quay.io/debezium/connect:3.7.1.Final
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/load.sh"]
+              env:
+                - name: DRIZZLE_DEMO_STATE
+                  value: /state/ada.env
+                - name: DRIZZLE_NETWORK_SIM_URL
+                  value: http://network-sim:8091
+                - name: DRIZZLE_LOAD_KEY
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+                # The control paths' basic auth. Inside the cluster no edge asks for it; behind Caddy one does.
+                - name: DRIZZLE_LOAD_AUTH
+                  valueFrom:
+                    secretKeyRef:
+                      name: drizzle-app
+                      key: DRIZZLE_DASHBOARD_OPS_AUTH
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+                - name: state
+                  mountPath: /state
+                  readOnly: true
+          volumes:
+            - name: jobs
+              configMap:
+                name: demo-jobs
+            - name: state
+              persistentVolumeClaim:
+                claimName: demo-state

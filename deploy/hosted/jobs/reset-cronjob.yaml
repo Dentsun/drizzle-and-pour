@@ -1,0 +1,290 @@
+# The nightly demo reset (ADR 0103): reset.sh's steps in order, each in an image the base already runs (curl from
+# Debezium Connect's, psql from Postgres's, the temporal CLI from admin-tools), the setup Job's migrate and connectors
+# steps, then Ada's story (scripts/demo.sh, in the migrate image). Ada's card stays in the demo-state volume for the
+# nightly load. Every reset.sh step refuses unless DRIZZLE_DEMO_RESET_CONFIRM equals the demo-reset ConfigMap's value,
+# so this CronJob resets nothing in a cluster without that ConfigMap.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-reset
+  namespace: drizzle
+---
+# Scales only the services that use the demo databases, and reads pods only to see them gone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: demo-reset
+  namespace: drizzle
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: [ledger, policy, accounts-api, card-auth, network-sim, bank-sim, pour, signer, treasury, recon]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: demo-reset
+  namespace: drizzle
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: demo-reset
+subjects:
+  - kind: ServiceAccount
+    name: demo-reset
+    namespace: drizzle
+---
+# The seed's state file (scripts/demo.sh): Ada's password, card and closed day. The load reads her card from it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: demo-state
+  namespace: drizzle
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 16Mi
+---
+# 02:00 UTC: done before Allowance's reset at 03:00, which re-creates its Drizzle accounts.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: demo-reset
+  namespace: drizzle
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 6
+      activeDeadlineSeconds: 3600
+      template:
+        spec:
+          serviceAccountName: demo-reset
+          enableServiceLinks: false
+          # A failed step is retried in the same pod; each step is safe to run again.
+          restartPolicy: OnFailure
+          initContainers:
+            - name: stop
+              image: quay.io/debezium/connect:3.7.1.Final
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/reset.sh", "stop"]
+              env:
+                - name: DRIZZLE_DEMO_RESET_CONFIRM
+                  value: drizzle-demo
+              envFrom:
+                - configMapRef:
+                    name: demo-reset
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+            - name: scale-down
+              image: quay.io/debezium/connect:3.7.1.Final
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/reset.sh", "scale-down"]
+              env:
+                - name: DRIZZLE_DEMO_RESET_CONFIRM
+                  value: drizzle-demo
+              envFrom:
+                - configMapRef:
+                    name: demo-reset
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+            - name: databases
+              image: postgres:18.7-trixie
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/reset.sh", "databases"]
+              env:
+                - name: DRIZZLE_DEMO_RESET_CONFIRM
+                  value: drizzle-demo
+                - name: DRIZZLE_DEMO_PSQL
+                  value: psql -h postgres -U drizzle -d postgres
+                - name: DRIZZLE_DEMO_DATABASES_SQL
+                  value: /init/01-databases.sql
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: drizzle-pg
+                      key: DRIZZLE_PG_PASSWORD
+              envFrom:
+                - configMapRef:
+                    name: demo-reset
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+                - name: init
+                  mountPath: /init
+                  readOnly: true
+            - name: temporal
+              image: temporalio/admin-tools:1.32.2
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/reset.sh", "temporal"]
+              env:
+                - name: DRIZZLE_DEMO_RESET_CONFIRM
+                  value: drizzle-demo
+                - name: TEMPORAL_ADDRESS
+                  value: temporal:7233
+              envFrom:
+                - configMapRef:
+                    name: demo-reset
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+            # The setup Job's two steps (deploy/k8s/base/setup.yaml), unchanged.
+            - name: migrate
+              image: drizzle-and-pour-migrate:latest
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: DRIZZLE_PG_HOST
+                  value: postgres
+                - name: DRIZZLE_PG_USER
+                  value: drizzle
+                - name: DRIZZLE_PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: drizzle-pg
+                      key: DRIZZLE_PG_PASSWORD
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+            - name: connectors
+              image: quay.io/debezium/connect:3.7.1.Final
+              imagePullPolicy: IfNotPresent
+              command: ["bash", "/debezium/register.sh"]
+              env:
+                - name: CONNECT_URL
+                  value: http://connect:8083
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: debezium
+                  mountPath: /debezium
+                  readOnly: true
+            - name: start
+              image: quay.io/debezium/connect:3.7.1.Final
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "/jobs/reset.sh", "start"]
+              env:
+                - name: DRIZZLE_DEMO_RESET_CONFIRM
+                  value: drizzle-demo
+              envFrom:
+                - configMapRef:
+                    name: demo-reset
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: jobs
+                  mountPath: /jobs
+                  readOnly: true
+          containers:
+            # Ada's story, as make demo tells it. It runs as Connect's user, so the load (in Connect's image) can read
+            # the owner-only state file.
+            - name: seed
+              image: drizzle-and-pour-migrate:latest
+              imagePullPolicy: IfNotPresent
+              command: ["sh", "scripts/demo.sh"]
+              securityContext:
+                runAsUser: 1001
+                runAsGroup: 1001
+              env:
+                - name: DRIZZLE_DEMO_STATE
+                  value: /state/ada.env
+                - name: XDG_CONFIG_HOME
+                  value: /work
+                - name: DRIZZLE_ACCOUNTS_URL
+                  value: http://accounts-api:8090
+                - name: DRIZZLE_NETWORK_SIM_URL
+                  value: http://network-sim:8091
+                - name: DRIZZLE_BANK_SIM_URL
+                  value: http://bank-sim:9161
+                - name: DRIZZLE_LEDGER_TARGET
+                  value: ledger:9101
+                - name: DRIZZLE_POUR_TARGET
+                  value: pour:9121
+                - name: DRIZZLE_TREASURY_TARGET
+                  value: treasury:9131
+                - name: DRIZZLE_RECON_TARGET
+                  value: recon:9151
+                - name: DRIZZLE_OPS_USER
+                  valueFrom:
+                    secretKeyRef:
+                      name: drizzle-app
+                      key: DRIZZLE_OPS_USER
+                - name: DRIZZLE_OPS_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: drizzle-app
+                      key: DRIZZLE_OPS_PASSWORD
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 128Mi
+              volumeMounts:
+                - name: state
+                  mountPath: /state
+                - name: work
+                  mountPath: /work
+          volumes:
+            - name: jobs
+              configMap:
+                name: demo-jobs
+            - name: init
+              configMap:
+                name: postgres-init
+            - name: debezium
+              configMap:
+                name: debezium
+            - name: state
+              persistentVolumeClaim:
+                claimName: demo-state
+            - name: work
+              emptyDir: {}

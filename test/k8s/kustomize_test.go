@@ -182,7 +182,7 @@ func TestKustomize_LocalOverlayBuilds(t *testing.T) {
 				}
 			}()
 			for _, d := range rendered {
-				if d.kind != "Deployment" && d.kind != "Job" {
+				if d.kind != "Deployment" && d.kind != "Job" && d.kind != "CronJob" {
 					continue
 				}
 				// Kubernetes injects <SERVICE>_PORT variables otherwise, and the Kafka, Connect and Temporal images read
