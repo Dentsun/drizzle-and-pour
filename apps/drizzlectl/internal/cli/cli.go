@@ -54,6 +54,9 @@ const usage = `usage: drizzlectl <command> [flags]
   deposit-address --account ID           the account's USDC deposit address, from treasury
   treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
   treasury topup --amount 500.00         mint MockUSDC to treasury on the local chain (31337) and give it gas
+  treasury ramp-faults [--delay-ms N] [--fail-next N]
+                                         set the mock ramp provider's delay and injected failures (a flag left out is
+                                         off); refused unless the provider is the local mock
   resume-day --date YYYY-MM-DD           wake a blocked day close so it re-checks and goes on
   retry-settlement --date D --note N     pay a day again after its transfer failed or was cancelled
   resolve-unverified --date D --note N   settle a day's unverified transfer by its nonce (confirm it or cancel it)
@@ -166,7 +169,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	case "deposit-address":
 		return a.depositAddress(ctx, rest)
 	case "treasury":
-		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances, "topup": a.topUp})
+		return a.sub(ctx, name, rest, map[string]func(context.Context, []string) error{"balances": a.treasuryBalances, "topup": a.topUp, "ramp-faults": a.rampFaults})
 	case "resume-day":
 		return a.resumeDay(ctx, rest)
 	case "retry-settlement":

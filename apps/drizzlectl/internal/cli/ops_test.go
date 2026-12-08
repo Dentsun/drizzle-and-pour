@@ -26,7 +26,18 @@ type treasuryFake struct {
 	mu       sync.Mutex
 	deposits []*treasuryv1.GetDepositAddressRequest
 	balances int
+	faults   []*treasuryv1.SetRampProviderFaultsRequest
 	err      error
+}
+
+func (f *treasuryFake) SetRampProviderFaults(_ context.Context, in *treasuryv1.SetRampProviderFaultsRequest, _ ...grpc.CallOption) (*treasuryv1.SetRampProviderFaultsResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.faults = append(f.faults, in)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &treasuryv1.SetRampProviderFaultsResponse{DelayMs: in.GetDelayMs(), FailNext: in.GetFailNext()}, nil
 }
 
 func (f *treasuryFake) GetDepositAddress(_ context.Context, in *treasuryv1.GetDepositAddressRequest, _ ...grpc.CallOption) (*treasuryv1.GetDepositAddressResponse, error) {
@@ -176,6 +187,27 @@ func TestTreasuryBalances_PrintsAddressBalancesAndDust(t *testing.T) {
 		if !strings.Contains(e.out.String(), want) {
 			t.Errorf("stdout %q misses %q", e.out.String(), want)
 		}
+	}
+}
+
+func TestTreasuryRampFaults_SendsBothSwitchesAndPrintsTheHeldState(t *testing.T) {
+	e := newEnv(t)
+	e.treasury = &treasuryFake{}
+	if code := e.run("treasury", "ramp-faults", "--delay-ms", "1500", "--fail-next", "3"); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.err.String())
+	}
+	if got := e.treasury.faults; len(got) != 1 || got[0].GetDelayMs() != 1500 || got[0].GetFailNext() != 3 {
+		t.Fatalf("requests %v, want one with delay 1500 and fail-next 3", got)
+	}
+	if !strings.Contains(e.out.String(), "delay_ms 1500\nfail_next 3\n") {
+		t.Errorf("stdout %q, want the held state", e.out.String())
+	}
+	// Replace semantics: no flags turns both switches off.
+	if code := e.run("treasury", "ramp-faults"); code != 0 || e.treasury.faults[1].GetDelayMs() != 0 || e.treasury.faults[1].GetFailNext() != 0 {
+		t.Fatalf("exit %d, request %v, want both switches off", code, e.treasury.faults[1])
+	}
+	if code := e.run("treasury", "ramp-faults", "--fail-next", "-1"); code != 2 || len(e.treasury.faults) != 2 {
+		t.Fatalf("exit %d with a negative count, %d requests: want 2 and nothing sent", code, len(e.treasury.faults))
 	}
 }
 
