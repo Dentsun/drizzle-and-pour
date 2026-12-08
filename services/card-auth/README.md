@@ -21,7 +21,7 @@ The ISO 8583 endpoint. Turns 0100 (authorizations and incrementals), 0400 and 08
 ## Responses
 
 - Format error (a missing required field, an unknown DE48, an unparseable frame): 30. No row, no event.
-- Policy declines: 14 unknown card, 62 inactive, 54 expired, 12 currency, 57 category or merchant, 61 limit. Declined before policy: DE3 other than `000000` is 12, a zero amount is 13. A request policy calls invalid, or a reason with no code, is 96.
+- Policy declines: 14 unknown card, 62 inactive, 54 expired, 12 currency, 57 category or merchant, 61 limit, 05 when the void of a timed-out tap reached policy before that tap's authorize (`LIFECYCLE_REVERSED`). Declined before policy: DE3 other than `000000` is 12, a zero amount is 13. A request policy calls invalid, or a reason with no code, is 96.
 - Ledger refusals: 51 no funds; 05 for a reversed lifecycle, a missing hold or an ended hold; 96 for anything else. The reservation is given back first.
 - 05 without a row, event or call to policy or the ledger: a second base 0100 on a lifecycle that already has a base authorization. A declined first attempt does not block a retry with a new STAN; a first attempt that is in flight, `void_pending`, `voided` or approved does, so a retry after a 91 must reuse its STAN.
 - 05 for an incremental from another card than the lifecycle's, or on a lifecycle with no approved base. The reservation is given back and `IncrementHold` is not called.
