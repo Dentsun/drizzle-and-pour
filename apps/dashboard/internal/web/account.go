@@ -25,7 +25,7 @@ type accountState struct{ Sort, Range, Order string }
 
 func parseAccountState(q url.Values) accountState {
 	return accountState{
-		Sort:  oneOf(q, "sort", "newest", "balance", "recent", "active"),
+		Sort:  oneOf(q, "sort", "newest", "recent", "active"),
 		Range: oneOf(q, "range", "7d", "today", "30d"),
 		Order: oneOf(q, "order", "newest", "oldest"),
 	}
@@ -56,18 +56,17 @@ func (s accountState) since(now time.Time) time.Time {
 }
 
 type accountPage struct {
-	State          accountState
-	Currency       string
-	Balance        balance
-	Shelf          []subaccount
-	Now            time.Time
-	Subaccounts    int
-	SetAside       int64
-	SubaccountsCut bool
-	Rows           []activityRow
-	InRange        int
-	RangeCut       bool
-	Funds          fundsForm
+	State       accountState
+	Currency    string
+	Balance     balance
+	Shelf       []subaccount
+	Now         time.Time
+	Subaccounts int   // all of the account's, not only the shelf's
+	SetAside    int64 // what the shelf's sub-accounts can spend
+	Rows        []activityRow
+	InRange     int
+	RangeCut    bool
+	Funds       fundsForm
 	// ShowAddress is true in usdc_visible mode only; any other mode, or none, shows no address (fail closed).
 	ShowAddress bool
 	// Address is empty when it could not be loaded.
@@ -76,8 +75,8 @@ type accountPage struct {
 
 func (p accountPage) shelfMeta() string {
 	money := FormatMoney(p.SetAside, p.Currency)
-	if p.SubaccountsCut {
-		return fmt.Sprintf("%s set aside across the newest %d; the total may be higher. Separate from Available above.", money, p.Subaccounts)
+	if len(p.Shelf) < p.Subaccounts {
+		return fmt.Sprintf("%s set aside across the %d shown; %d sub-accounts in all. Separate from Available above.", money, len(p.Shelf), p.Subaccounts)
 	}
 	return fmt.Sprintf("%s set aside across %d. Separate from Available above.", money, p.Subaccounts)
 }
@@ -92,7 +91,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	if err != nil {
 		return nil, err
 	}
-	subs, subsCut, err := s.api.subaccounts(ctx, bearer, id)
+	shelf, err := s.api.subaccounts(ctx, bearer, id, subaccountQuery{Sort: st.Sort}, shelfCap)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +103,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	}
 
 	p := accountPage{
-		State: st, Now: now, Currency: acct.Currency, Balance: acct.balance, Subaccounts: len(subs), SetAside: setAside(subs), SubaccountsCut: subsCut,
+		State: st, Now: now, Currency: acct.Currency, Balance: acct.balance, Subaccounts: shelf.Counts.Total, SetAside: setAside(shelf.Rows), Shelf: shelf.Rows,
 		Funds: fundsForm{Idem: uuid.NewString()}, ShowAddress: acct.Mode == "usdc_visible",
 	}
 	if p.ShowAddress {
@@ -113,8 +112,6 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 			slog.Warn("dashboard: deposit address failed", "err", err)
 		}
 	}
-	sortSubaccounts(subs, st.Sort)
-	p.Shelf = subs[:min(len(subs), shelfCap)]
 	rows := activityRows(act, since, now)
 	if st.Order == "oldest" {
 		slices.Reverse(rows)

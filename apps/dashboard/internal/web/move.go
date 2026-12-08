@@ -29,17 +29,6 @@ type moved struct {
 	Back   bool
 }
 
-// movable is the sub-accounts that can take or return money: accounts-api refuses a pending, closing or closed one.
-func movable(subs []subaccount) []subaccount {
-	var out []subaccount
-	for _, a := range subs {
-		if a.Status == "active" || a.Status == "frozen" {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
 // moveMoney posts an allocation or a return under the key the form was rendered with (move:<idem>), so a double click, a
 // retry or two tabs move the money once. The reply never shows a new balance: the page's poll reads it from accounts-api.
 func (s *server) moveMoney(w http.ResponseWriter, r *http.Request) {
@@ -130,8 +119,7 @@ func (s *server) moveOptions(ctx context.Context, bearer string) ([]subaccount, 
 	if err != nil {
 		return nil, err
 	}
-	subs, _, err := s.api.subaccounts(ctx, bearer, id)
-	return movable(subs), err
+	return s.api.movableSubaccounts(ctx, bearer, id)
 }
 
 // moveReply answers htmx with the panel alone; a form posted without JavaScript gets it on a page of its own.

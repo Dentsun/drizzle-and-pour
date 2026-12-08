@@ -1,9 +1,7 @@
 package web
 
 import (
-	"cmp"
 	"fmt"
-	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -71,38 +69,6 @@ func setAside(subs []subaccount) int64 {
 	return sum
 }
 
-// sortByAvailable puts the largest Available first; a sub-account without a balance goes last.
-func sortByAvailable(subs []subaccount) {
-	available := func(a subaccount) int64 {
-		if a.Balance == nil {
-			return math.MinInt64
-		}
-		return a.Balance.Available
-	}
-	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(available(b), available(a)) })
-}
-
-// sortByLastUsed puts the most recently used first; a sub-account never used goes last. The sort is stable, so ties keep
-// the order the list came in (newest first).
-func sortByLastUsed(subs []subaccount) {
-	slices.SortStableFunc(subs, func(a, b subaccount) int {
-		switch {
-		case a.LastUsedAt == nil && b.LastUsedAt == nil:
-			return 0
-		case a.LastUsedAt == nil:
-			return 1
-		case b.LastUsedAt == nil:
-			return -1
-		}
-		return b.LastUsedAt.Compare(*a.LastUsedAt)
-	})
-}
-
-// sortByActivity puts the most card transactions in the last seven days first; ties keep the order the list came in.
-func sortByActivity(subs []subaccount) {
-	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(b.Transactions7d, a.Transactions7d) })
-}
-
 // shelfFoot is the line under a shelf card: the week's transaction count when the sort is Most active, else when the
 // sub-account was last used.
 func shelfFoot(a subaccount, sort string, now time.Time) string {
@@ -120,18 +86,6 @@ func shelfFoot(a subaccount, sort string, now time.Time) string {
 
 // cardMask is a card as the pages show it: the last four digits behind a mask.
 func cardMask(c *cardSummary) string { return "•••• " + c.Last4 }
-
-// sortSubaccounts orders a list by the sort a page asked for; newest, the order accounts-api lists them in, changes nothing.
-func sortSubaccounts(subs []subaccount, sort string) {
-	switch sort {
-	case "balance":
-		sortByAvailable(subs)
-	case "recent":
-		sortByLastUsed(subs)
-	case "active":
-		sortByActivity(subs)
-	}
-}
 
 // statusLabel names a sub-account state that is not the normal one; active has no label.
 func statusLabel(status string) string {

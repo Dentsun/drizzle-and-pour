@@ -74,9 +74,27 @@ type (
 		LastUsedAt     *time.Time   `json:"last_used_at"`
 		Transactions7d int64        `json:"transactions_7d"`
 	}
+	subaccountCounts struct {
+		Total  int `json:"total"`
+		Active int `json:"active"`
+		Frozen int `json:"frozen"`
+	}
 	subaccountPage struct {
-		Subaccounts []subaccount `json:"subaccounts"`
-		NextCursor  string       `json:"next_cursor"`
+		Subaccounts []subaccount     `json:"subaccounts"`
+		NextCursor  string           `json:"next_cursor"`
+		Matched     int              `json:"matched"`
+		Counts      subaccountCounts `json:"counts"`
+	}
+	// subaccountQuery is what accounts-api filters and sorts on: Status "" for all, a name search, and a sort of newest,
+	// recent or active.
+	subaccountQuery struct{ Status, Q, Sort string }
+	// subaccountList is the first rows of a query: how many sub-accounts match it, the account's counts by status, and
+	// whether more rows follow.
+	subaccountList struct {
+		Rows    []subaccount
+		Matched int
+		Counts  subaccountCounts
+		More    bool
 	}
 	hold struct {
 		LifecycleID  string    `json:"lifecycle_id"`
@@ -253,34 +271,53 @@ func (c *client) sendBankTransfer(ctx context.Context, key, accountID string, ce
 	return t, err
 }
 
-// maxSubaccountPages bounds one page view; more sub-accounts than this many pages hold are cut off and the page says so.
-// shortcut: no paging in the UI and one ledger read per sub-account behind each call, so a customer with hundreds of sub-accounts
-// shows the newest ones only. Add paging when the sub-accounts page is built for real.
-const (
-	subaccountPageSize = 50
-	maxSubaccountPages = 4
-)
+// maxSubaccountCallRows is the most rows accounts-api returns in one call to the sub-account list.
+const maxSubaccountCallRows = 100
 
-// subaccounts lists the account's sub-accounts, newest first, following next_cursor up to maxSubaccountPages pages. more is true when
-// it stopped with pages left.
-func (c *client) subaccounts(ctx context.Context, bearer, accountID string) (all []subaccount, more bool, err error) {
+// subaccounts reads the first want sub-accounts that match qy, in qy's order, following next_cursor in calls of at most
+// maxSubaccountCallRows. It reads no row past want, so what a page shows sets what it reads.
+func (c *client) subaccounts(ctx context.Context, bearer, accountID string, qy subaccountQuery, want int) (subaccountList, error) {
+	var out subaccountList
 	cursor := ""
-	for range maxSubaccountPages {
-		q := url.Values{"limit": {fmt.Sprint(subaccountPageSize)}}
-		if cursor != "" {
-			q.Set("cursor", cursor)
+	for first := true; len(out.Rows) < want; first = false {
+		q := url.Values{"limit": {fmt.Sprint(min(want-len(out.Rows), maxSubaccountCallRows))}}
+		for k, v := range map[string]string{"status": qy.Status, "q": qy.Q, "sort": qy.Sort, "cursor": cursor} {
+			if v != "" {
+				q.Set(k, v)
+			}
 		}
 		var p subaccountPage
 		if err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/sub-accounts?"+q.Encode(), bearer, "", nil, &p); err != nil {
-			return nil, false, err
+			return subaccountList{}, err
 		}
-		all = append(all, p.Subaccounts...)
-		if p.NextCursor == "" {
-			return all, false, nil
+		if first {
+			out.Matched, out.Counts = p.Matched, p.Counts
+		}
+		out.Rows = append(out.Rows, p.Subaccounts...)
+		out.More = p.NextCursor != ""
+		if !out.More {
+			break
 		}
 		cursor = p.NextCursor
 	}
-	return all, true, nil
+	return out, nil
+}
+
+// movableSubaccounts is the sub-accounts the Move money form offers: active ones, then frozen ones while there is room,
+// at most maxSubaccountCallRows in all. accounts-api refuses a pending, closing or closed one.
+func (c *client) movableSubaccounts(ctx context.Context, bearer, accountID string) ([]subaccount, error) {
+	var out []subaccount
+	for _, status := range []string{"active", "frozen"} {
+		l, err := c.subaccounts(ctx, bearer, accountID, subaccountQuery{Status: status}, maxSubaccountCallRows-len(out))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l.Rows...)
+		if len(out) == maxSubaccountCallRows {
+			break
+		}
+	}
+	return out, nil
 }
 
 // activityPageSize is the most postings accounts-api returns in one page.

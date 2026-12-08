@@ -19,27 +19,29 @@ func TestAccount_StatusIsPlainTextAndOnlyForExceptions(t *testing.T) {
 	}
 }
 
-func TestAccount_ShelfSortsByBalanceAndShowsSixThenViewAll(t *testing.T) {
+func TestAccount_ShelfReadsSixInTheChosenSortAndShowsViewAll(t *testing.T) {
 	g := newRig(t)
-	var subs []string
-	for i := 1; i <= 8; i++ {
-		subs = append(subs, fmt.Sprintf(`{"id":"a%d","name":"Sub %d","status":"active","balance":{"posted_minor":%d,"held_minor":0,"available_minor":%d}}`, i, i, i*100, i*100))
-	}
-	g.fake.subaccounts[""] = `{"subaccounts":[` + strings.Join(subs, ",") + `]}`
+	g.fake.subaccounts[""] = manySubaccounts(8)
 
+	g.forgetCalls()
 	newest := g.get("/account").Body.String()
-	before(t, newest, ">Sub 1<", ">Sub 2<")
-	if strings.Contains(newest, ">Sub 7<") {
+	before(t, newest, ">Sub 008<", ">Sub 007<")
+	if strings.Contains(newest, ">Sub 002<") {
 		t.Error("the shelf shows at most six sub-accounts")
 	}
 	mustContain(t, newest, `<span class="name">View all 8</span>`)
-
-	byBalance := g.get("/account?sort=balance").Body.String()
-	before(t, byBalance, ">Sub 8<", ">Sub 7<")
-	if strings.Contains(byBalance, ">Sub 2<") {
-		t.Error("sorted by balance, the two smallest fall off the six-card shelf")
+	if calls := g.fake.subaccountCalls(); len(calls) != 1 || !strings.Contains(calls[0], "limit=6") || !strings.Contains(calls[0], "sort=newest") {
+		t.Errorf("the shelf made %v, want one call for six sub-accounts", calls)
 	}
-	mustContain(t, byBalance, `<a id="sort-balance" href="/account?order=newest&amp;range=7d&amp;sort=balance" aria-current="true"`)
+
+	g.forgetCalls()
+	mustContain(t, g.get("/account?sort=active").Body.String(), `<a id="sort-active" href="/account?order=newest&amp;range=7d&amp;sort=active" aria-current="true"`)
+	if calls := g.fake.subaccountCalls(); len(calls) != 1 || !strings.Contains(calls[0], "sort=active") {
+		t.Errorf("sort=active made %v, want the shelf's sort sent to accounts-api", calls)
+	}
+	if strings.Contains(g.get("/account").Body.String(), "sort-balance") {
+		t.Error("the shelf has no balance sort: balances are the ledger's")
+	}
 }
 
 // The clock is 2026-12-06 18:00 UTC.
@@ -134,18 +136,18 @@ func TestAccount_ControlsAreHtmxFragmentRequests(t *testing.T) {
 	g := newRig(t)
 	body := g.get("/account").Body.String()
 	for _, href := range []string{
-		"/account?order=newest&amp;range=7d&amp;sort=balance",
+		"/account?order=newest&amp;range=7d&amp;sort=recent",
 		"/account?order=newest&amp;range=today&amp;sort=newest",
 		"/account?order=newest&amp;range=30d&amp;sort=newest",
 		"/account?order=oldest&amp;range=7d&amp;sort=newest",
 	} {
 		mustContain(t, body, `href="`+href+`"`, `hx-get="`+href+`" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live"`)
 	}
-	frag := g.do("GET", "/account?sort=balance", nil, g.fake.bearer, "HX-Request", "true").Body.String()
+	frag := g.do("GET", "/account?sort=recent", nil, g.fake.bearer, "HX-Request", "true").Body.String()
 	if strings.Contains(frag, "<html") {
 		t.Error("a control gets the fragment alone")
 	}
-	mustContain(t, frag, `hx-get="/account?order=newest&amp;range=7d&amp;sort=balance" hx-trigger="every 2s"`)
+	mustContain(t, frag, `hx-get="/account?order=newest&amp;range=7d&amp;sort=recent" hx-trigger="every 2s"`)
 }
 
 func TestAccount_HasNoMoneyActionsItCannotDo(t *testing.T) {

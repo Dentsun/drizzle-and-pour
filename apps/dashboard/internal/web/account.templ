@@ -28,7 +28,6 @@ templ shelfPanel(p accountPage) {
 				@segLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
 				@segLink("sort-recent", p.State.withSort("recent"), "Recent", p.State.Sort == "recent")
 				@segLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
-				@segLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
 		}

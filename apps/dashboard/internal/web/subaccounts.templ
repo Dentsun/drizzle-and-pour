@@ -43,7 +43,6 @@ templ subaccountsBody(p subaccountsPage) {
 						@textLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
 						@textLink("sort-recent", p.State.withSort("recent"), "Recently used", p.State.Sort == "recent")
 						@textLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
-						@textLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 					</nav>
 				</div>
 			</div>
@@ -84,7 +83,7 @@ templ subaccountsBody(p subaccountsPage) {
 			}
 			<div class="foot banded">
 				<span>{ shown(len(p.Rows), p.Matched, false) }</span>
-				if len(p.Rows) < p.Matched {
+				if len(p.Rows) < p.Matched && p.State.Show < maxSubaccountShow {
 					<a id="show-more" class="link" href={ templ.SafeURL(p.State.showMore()) } { swapTo(p.State.showMore())... }>Show more</a>
 				}
 			</div>
