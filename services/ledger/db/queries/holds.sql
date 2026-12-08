@@ -6,10 +6,20 @@ on conflict (lifecycle_id) do nothing
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
 
 -- name: InsertTombstoneHold :one
--- A release that arrived before its authorization. expires_at is database time with no meaning: the row is never active.
+-- A release that arrived before its authorization: reversed for a base release, pending for an increment void.
+-- expires_at is database time with no meaning: a pending row gets the real one when the base authorization takes it over.
 insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
-values (@account_id, @lifecycle_id, 0, 0, 'reversed', now())
+values (@account_id, @lifecycle_id, 0, 0, @status, now())
 on conflict (lifecycle_id) do nothing
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
+
+-- name: ActivatePendingHold :one
+-- The base authorization lands on the row an earlier increment void left. A row that is no longer pending (taken over or
+-- reversed by a call that committed first) is not touched.
+update holds
+   set account_id = @account_id, authorized_minor = @amount_minor, held_minor = @amount_minor, status = 'active',
+       expires_at = @expires_at, updated_at = now()
+ where lifecycle_id = @lifecycle_id and status = 'pending'
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
 
 -- name: GetHoldByLifecycle :one
@@ -68,10 +78,10 @@ update holds
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
 
 -- name: ReverseHold :one
--- INV-6: a hold leaves active exactly once; the guard makes a second final transition touch nothing.
+-- INV-6: a hold leaves active (or pending) exactly once; the guard makes a second final transition touch nothing.
 update holds
    set status = 'reversed', held_minor = 0, updated_at = now()
- where id = @id and status = 'active'
+ where id = @id and status in ('active', 'pending')
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at;
 
 -- name: CaptureActiveHold :one

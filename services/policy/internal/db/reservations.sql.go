@@ -12,8 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const insertTombstone = `-- name: InsertTombstone :exec
+insert into reservations (lifecycle_id, stan, amount_minor, open_minor, usage_date, status)
+values ($1, $2, 0, 0, $3, 'released')
+on conflict (lifecycle_id, stan) do nothing
+`
+
+type InsertTombstoneParams struct {
+	LifecycleID string
+	Stan        string
+	UsageDate   time.Time
+}
+
+// Under the (lifecycle, stan) claim: a row already there is the reservation, ended, or an earlier tombstone.
+func (q *Queries) InsertTombstone(ctx context.Context, arg InsertTombstoneParams) error {
+	_, err := q.db.Exec(ctx, insertTombstone, arg.LifecycleID, arg.Stan, arg.UsageDate)
+	return err
+}
+
 const lockOpenReservation = `-- name: LockOpenReservation :one
-select id, spender_id, open_minor, usage_date from reservations
+select id, spender_id::uuid as spender_id, open_minor, usage_date from reservations
  where lifecycle_id = $1 and stan = $2 and status = 'reserved'
  for update
 `
@@ -30,6 +48,7 @@ type LockOpenReservationRow struct {
 	UsageDate time.Time
 }
 
+// An open reservation always has a spender (only a tombstone has none); the cast keeps the generated type non-null.
 func (q *Queries) LockOpenReservation(ctx context.Context, arg LockOpenReservationParams) (LockOpenReservationRow, error) {
 	row := q.db.QueryRow(ctx, lockOpenReservation, arg.LifecycleID, arg.Stan)
 	var i LockOpenReservationRow
@@ -43,7 +62,7 @@ func (q *Queries) LockOpenReservation(ctx context.Context, arg LockOpenReservati
 }
 
 const lockOpenReservationsOfLifecycle = `-- name: LockOpenReservationsOfLifecycle :many
-select id, spender_id, open_minor, usage_date from reservations
+select id, spender_id::uuid as spender_id, open_minor, usage_date from reservations
  where lifecycle_id = $1 and status = 'reserved'
  order by id
  for update
@@ -122,4 +141,20 @@ func (q *Queries) SettleReservation(ctx context.Context, arg SettleReservationPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const tombstoneExists = `-- name: TombstoneExists :one
+select exists (select 1 from reservations where lifecycle_id = $1 and stan = $2 and spender_id is null)
+`
+
+type TombstoneExistsParams struct {
+	LifecycleID string
+	Stan        string
+}
+
+func (q *Queries) TombstoneExists(ctx context.Context, arg TombstoneExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, tombstoneExists, arg.LifecycleID, arg.Stan)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }

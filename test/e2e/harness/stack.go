@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/fund"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
@@ -68,9 +69,6 @@ func prometheusURL() string {
 // the whole ledger, so a shorter one would compete with a load run for the database); the load test waits two of them
 // after a run, so a check that began after the last tap has finished.
 const InvariantInterval = time.Minute
-
-// shopMerchantID is Shop3's merchant, whose acquirer key a run chooses.
-const shopMerchantID = "SHOP30000000001"
 
 // Stack is the running services and clients for the ones a test talks to.
 type Stack struct {
@@ -171,7 +169,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		}},
 		{"network-sim", "./sims/network-sim/cmd/network-sim", networkSimAddr, []string{
 			"DRIZZLE_NETWORK_SIM_ADDR=" + networkSimAddr, "DRIZZLE_NETWORK_SIM_CARD_AUTH_ADDR=" + cardAuthAddr,
-			"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=" + shopMerchantID + "=" + merchantKey, "DRIZZLE_NETWORK_SIM_RPC_URL=" + chainURL(),
+			scenarios.MerchantKeysEnv + "=" + scenarios.OutsideShop + "=" + merchantKey, "DRIZZLE_NETWORK_SIM_RPC_URL=" + chainURL(),
 		}},
 		{"bank-sim", "./sims/bank-sim/cmd/bank-sim", bankSimAddr, []string{
 			"DRIZZLE_BANK_SIM_ADDR=" + bankSimAddr, "DRIZZLE_BANK_SIM_WEBHOOK_URL=http://" + accountsAddr + "/v1/webhooks/bank", "DRIZZLE_BANK_SIM_WEBHOOK_SECRET=" + webhookSecret,
@@ -187,7 +185,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
 			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + SignerAddr,
 			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
-			// The same dev certificates the signer container mounts (make certs, run by host-stack).
+			// The dev certificates make certs writes (run by host-stack); the signer container reads certs-init's copies.
 			"DRIZZLE_TREASURY_TLS_CERT=" + filepath.Join(root, "deploy", "certs", "dev", "treasury.pem"),
 			"DRIZZLE_TREASURY_TLS_KEY=" + filepath.Join(root, "deploy", "certs", "dev", "treasury-key.pem"),
 			"DRIZZLE_TREASURY_TLS_CA=" + filepath.Join(root, "deploy", "certs", "dev", "ca.pem"),
@@ -237,9 +235,9 @@ func Start(ctx context.Context) (*Stack, error) {
 // attach uses the services of the services stack. The shop's acquirer key is the one the stack was started with
 // (DRIZZLE_NETWORK_SIM_MERCHANT_KEYS, the variable Compose reads), because the harness did not generate it.
 func attach(ctx context.Context) (*Stack, error) {
-	merchantKey, err := shopKeyFrom(os.Getenv("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS"))
+	merchantKey, err := scenarios.OutsideShopKey(os.Getenv(scenarios.MerchantKeysEnv))
 	if err != nil {
-		return nil, fmt.Errorf("harness: %s=1: %w", ExternalEnv, err)
+		return nil, fmt.Errorf("harness: %s=1: %w (make test-e2e sets it)", ExternalEnv, err)
 	}
 	for _, a := range []string{ledgerAddr, ledgerMetrics, policyAddr, accountsAddr, cardAuthAddr, networkSimAddr, bankSimAddr, pourAddr, treasuryAddr, reconAddr, SignerAddr} {
 		if err := waitDial(ctx, a, 30*time.Second); err != nil {
@@ -262,16 +260,6 @@ func attach(ctx context.Context) (*Stack, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-// shopKeyFrom finds Shop3's key in an `ID=key,ID=key` list.
-func shopKeyFrom(list string) (string, error) {
-	for _, pair := range strings.Split(list, ",") {
-		if id, key, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && id == shopMerchantID && key != "" {
-			return key, nil
-		}
-	}
-	return "", fmt.Errorf("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS has no %s entry (make test-e2e sets it)", shopMerchantID)
 }
 
 // dialClients connects to the services' gRPC. Calls to pour and recon carry DRIZZLE_OPS_USER and DRIZZLE_OPS_PASSWORD

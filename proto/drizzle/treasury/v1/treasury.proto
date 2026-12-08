@@ -49,6 +49,11 @@ service TreasuryService {
   // InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
   // "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
   rpc CancelUnverified(CancelUnverifiedRequest) returns (CancelUnverifiedResponse);
+  // SetRampProviderFaults replaces the local mock ramp provider's fault switches (an omitted field is off) and returns
+  // the state now held. It is process state: a restart turns both off. A repeat holds the same state, so it is
+  // harmless. FailedPrecondition unless the ramp provider is the local mock, so it never reaches a real provider;
+  // InvalidArgument for a delay above 30000 ms.
+  rpc SetRampProviderFaults(SetRampProviderFaultsRequest) returns (SetRampProviderFaultsResponse);
 }
 
 message GetDepositAddressRequest {
@@ -167,4 +172,17 @@ message CancelUnverifiedResponse {
   Transfer transfer = 1;
   // "cancel:<intent_key>" when a cancel row exists; empty otherwise.
   string cancel_intent_key = 2;
+}
+
+message SetRampProviderFaultsRequest {
+  // How long each provider send waits before it does anything, at most 30000.
+  uint32 delay_ms = 1;
+  // How many of the next provider sends fail as a provider refusal, each one counted toward the order's three, before
+  // anything is stored or sent.
+  uint32 fail_next = 2;
+}
+
+message SetRampProviderFaultsResponse {
+  uint32 delay_ms = 1;
+  uint32 fail_next = 2;
 }

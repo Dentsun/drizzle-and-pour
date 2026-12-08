@@ -50,6 +50,8 @@ type Options struct {
 	Signer signerv1.SignerServiceClient
 	// Ramp is true when a ramp provider is configured: a short EnsureLiquidity then buys the shortfall.
 	Ramp bool
+	// RampMock is the local mock ramp provider, nil for any other provider or none: SetRampProviderFaults needs it.
+	RampMock *ramp.Mock
 }
 
 // Service is the TreasuryService server.
@@ -245,6 +247,20 @@ func (s *Service) rampOrder(ctx context.Context, req *treasuryv1.EnsureLiquidity
 		return nil, status.Error(codes.Unavailable, "the order is stored but could not be started; retry")
 	}
 	return &o, nil
+}
+
+// SetRampProviderFaults replaces the mock provider's switches; it is refused for any other provider, so it can never
+// reach live money.
+func (s *Service) SetRampProviderFaults(_ context.Context, req *treasuryv1.SetRampProviderFaultsRequest) (*treasuryv1.SetRampProviderFaultsResponse, error) {
+	if s.o.RampMock == nil {
+		return nil, status.Error(codes.FailedPrecondition, "the ramp provider is not the local mock")
+	}
+	delay := time.Duration(req.GetDelayMs()) * time.Millisecond
+	if delay > ramp.MaxDelay {
+		return nil, status.Errorf(codes.InvalidArgument, "delay_ms must be at most %d", ramp.MaxDelay.Milliseconds())
+	}
+	s.o.RampMock.SetFaults(ramp.Faults{Delay: delay, FailNext: int(req.GetFailNext())})
+	return &treasuryv1.SetRampProviderFaultsResponse{DelayMs: req.GetDelayMs(), FailNext: req.GetFailNext()}, nil
 }
 
 func transferOf(t db.Transfer) *treasuryv1.Transfer {

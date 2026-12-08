@@ -142,6 +142,12 @@ func (f *FakeLedger) AccountCount() int {
 // Fund posts a deposit of minor to the account with this code and returns the transaction.
 func (f *FakeLedger) Fund(t *testing.T, code string, minor int64) *ledgerv1.Transaction {
 	t.Helper()
+	return f.FundOn(t, code, minor, "2026-12-05")
+}
+
+// FundOn is Fund with the business date (YYYY-MM-DD) the transaction carries.
+func (f *FakeLedger) FundOn(t *testing.T, code string, minor int64, businessDate string) *ledgerv1.Transaction {
+	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	acct, ok := f.accounts[code]
@@ -150,7 +156,7 @@ func (f *FakeLedger) Fund(t *testing.T, code string, minor int64) *ledgerv1.Tran
 	}
 	f.posted[acct.Id] += minor
 	tx := &ledgerv1.Transaction{
-		Id: newID(), Type: "deposit_usdc", BusinessDate: "2026-12-05", CreatedAt: timestamppb.Now(),
+		Id: newID(), Type: "deposit_usdc", BusinessDate: businessDate, CreatedAt: timestamppb.Now(),
 		Entries: []*ledgerv1.Entry{
 			{AccountCode: "deposit_usdc", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: minor},
 			{AccountCode: code, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: minor},
@@ -296,7 +302,7 @@ func (f *FakeLedger) GetBalance(_ context.Context, req *ledgerv1.GetBalanceReque
 	return nil, status.Error(codes.NotFound, "no such account")
 }
 
-// ListTransactions filters by account and pages by ID, as the ledger does.
+// ListTransactions filters by account and business-date range (both ends included) and pages by ID, as the ledger does.
 func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTransactionsRequest) (*ledgerv1.ListTransactionsResponse, error) {
 	if err := f.readFailure(); err != nil {
 		return nil, err
@@ -312,7 +318,8 @@ func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTrans
 	var ids []string
 	byID := map[string]*ledgerv1.Transaction{}
 	for _, tx := range f.txs {
-		if req.GetAccountId() == "" || slices.ContainsFunc(tx.Entries, func(e *ledgerv1.Entry) bool { return e.AccountCode == code }) {
+		inRange := (req.GetFrom() == "" || tx.BusinessDate >= req.GetFrom()) && (req.GetTo() == "" || tx.BusinessDate <= req.GetTo())
+		if inRange && (req.GetAccountId() == "" || slices.ContainsFunc(tx.Entries, func(e *ledgerv1.Entry) bool { return e.AccountCode == code })) {
 			ids = append(ids, tx.Id)
 			byID[tx.Id] = tx
 		}

@@ -57,7 +57,7 @@ func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Messa
 	ctx, cancel := h.ownerCtx(ctx, c)
 	defer cancel()
 
-	d, err := h.decide(ctx, r)
+	d, err := h.decideInTurn(ctx, r)
 	var row db.AuthMessage
 	if err == nil {
 		row, err = h.complete(ctx, r, d)
@@ -69,9 +69,10 @@ func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Messa
 	return replyFromRow(msg, row), outcomeOf(row)
 }
 
-// decide runs the rules that need no call, then policy, then the ledger. A returned error means the outcome is not
-// known: the caller voids.
-func (h *Handler) decide(ctx context.Context, r *request) (decision, error) {
+// decideInTurn runs the rules that need no call, then decide once the card's earlier taps are done. A full line, or a
+// turn that would leave less than a policy budget of the deadline, is an error, so the tap takes the void path like
+// any other failure and is answered 91 without calling policy or the ledger.
+func (h *Handler) decideInTurn(ctx context.Context, r *request) (decision, error) {
 	switch {
 	case r.procCode != "000000":
 		return decision{code: codeInvalidTxn}, nil
@@ -79,6 +80,24 @@ func (h *Handler) decide(ctx context.Context, r *request) (decision, error) {
 		return decision{code: codeInvalidAmount}, nil
 	}
 
+	qctx := ctx
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		qctx, cancel = context.WithDeadline(ctx, dl.Add(-h.opts.PolicyBudget))
+		defer cancel()
+	}
+	start := h.clock.Now()
+	leave, err := h.cards.enter(qctx, string(r.panHash))
+	h.observe(ctx, "queue", start)
+	if err != nil {
+		return decision{}, fmt.Errorf("card queue: %w", err)
+	}
+	defer leave()
+	return h.decide(ctx, r)
+}
+
+// decide calls policy, then the ledger. A returned error means the outcome is not known: the caller voids.
+func (h *Handler) decide(ctx context.Context, r *request) (decision, error) {
 	start := h.clock.Now()
 	pctx, cancel := context.WithTimeout(ctx, h.opts.PolicyBudget)
 	resp, err := h.policy.Authorize(pctx, &policyv1.AuthorizeRequest{

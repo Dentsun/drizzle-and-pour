@@ -271,6 +271,7 @@ func TestPolicy_UndecodableEvent_ReturnsAnErrorAndLeavesNothing(t *testing.T) {
 }
 
 // The service connects as policy_app, which can add rows but not delete them or rewrite what a reservation counted.
+// Only the daily prune deletes, and only from the inbox (TestPrune_RoleDeletesOnlyItsOwnTables).
 func TestPolicy_AppRoleCannotDeleteOrRewriteHistory(t *testing.T) {
 	e := newEnv(t)
 	sp := e.d.SeedSpender()
@@ -278,7 +279,6 @@ func TestPolicy_AppRoleCannotDeleteOrRewriteHistory(t *testing.T) {
 	app := e.d.AppPool(1)
 	for _, sql := range []string{
 		`delete from reservations`,
-		`delete from inbox`,
 		`update reservations set amount_minor = 1`,
 		`update reservations set usage_date = usage_date + 1`,
 		`delete from decisions`,

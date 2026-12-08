@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,19 +17,34 @@ import (
 
 // Authorize decides one authorization message and, on approval, reserves its amount against the spender's UTC-day limit.
 //
-// One READ COMMITTED transaction does everything. The advisory lock on (lifecycle, stan) is the idempotency claim: a
-// concurrent duplicate waits there and then reads the committed decision. The daily limit is taken before the new
-// reservation row is inserted and no existing reservation row is ever locked after it, because Release and the event
-// route lock a reservation first and the limit counter second (ADR 0045).
+// The spender is read and the rules before the daily limit are evaluated before the transaction: the read model is
+// eventually consistent by design, so the spender is a plain read either way. Then one READ COMMITTED transaction
+// claims the key and writes. The advisory lock on (lifecycle, stan) is the idempotency claim: a concurrent duplicate
+// waits there and then reads the committed decision, so its own evaluation is thrown away. A tombstone under the key
+// (a Release got there first) stores a LIFECYCLE_REVERSED decline and reserves nothing (ADR 0116). The last statement takes
+// the daily limit, inserts the reservation and stores the decision at once, so the spender's limit_usage row is held
+// for the commit alone. The limit is taken before the new reservation row is inserted and no existing reservation row
+// is ever locked after it, because Release and the event route lock a reservation first and the limit counter second
+// (ADR 0045).
 func (p *Policy) Authorize(ctx context.Context, req *policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
 	in, err := validateAuthorize(req)
 	if err != nil {
 		return nil, err
 	}
+	var spender *db.Spender
+	switch s, err := db.New(p.pool).GetSpenderByHmac(ctx, in.panHMAC); {
+	case err == nil:
+		spender = &s
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, failed("authorize", err)
+	}
+	now := p.clock.Now()
+	results := evaluate(in, spender, now)
+
 	var resp *policyv1.AuthorizeResponse
 	err = p.inTx(ctx, "authorize", func(q *db.Queries) error {
 		var err error
-		resp, err = p.authorize(ctx, q, in)
+		resp, err = authorize(ctx, q, in, spender, results, now.UTC().Truncate(24*time.Hour))
 		return err
 	})
 	if err != nil {
@@ -37,7 +53,7 @@ func (p *Policy) Authorize(ctx context.Context, req *policyv1.AuthorizeRequest) 
 	return resp, nil
 }
 
-func (p *Policy) authorize(ctx context.Context, q *db.Queries, in input) (*policyv1.AuthorizeResponse, error) {
+func authorize(ctx context.Context, q *db.Queries, in input, spender *db.Spender, results []ruleResult, day time.Time) (*policyv1.AuthorizeResponse, error) {
 	if err := q.LockDecisionKey(ctx, db.LockDecisionKeyParams{LifecycleID: in.lifecycleID, Stan: in.stan}); err != nil {
 		return nil, err
 	}
@@ -48,62 +64,78 @@ func (p *Policy) authorize(ctx context.Context, q *db.Queries, in input) (*polic
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-
-	// A plain read: the read model is eventually consistent by design, so no lock on the spender.
-	var spender *db.Spender
-	switch s, err := q.GetSpenderByHmac(ctx, in.panHMAC); {
-	case err == nil:
-		spender = &s
-	case !errors.Is(err, pgx.ErrNoRows):
+	switch released, err := q.TombstoneExists(ctx, db.TombstoneExistsParams{LifecycleID: in.lifecycleID, Stan: in.stan}); {
+	case err != nil:
 		return nil, err
+	case released:
+		return record(ctx, q, in, spender, []ruleResult{{rule: ruleNotReleased, reason: commonv1.Reason_REASON_LIFECYCLE_REVERSED}})
 	}
-
-	now := p.clock.Now()
-	results := evaluate(in, spender, now)
-	if results[len(results)-1].passed {
-		day := now.UTC().Truncate(24 * time.Hour)
-		daily := ruleResult{rule: ruleDailyLimit, passed: true}
-		_, err := q.ReserveDaily(ctx, db.ReserveDailyParams{
-			SpenderID: spender.ID, UsageDate: day, Amount: in.amount, DailyLimit: spender.DailyLimitMinor})
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			daily = ruleResult{rule: ruleDailyLimit, reason: commonv1.Reason_REASON_LIMIT_EXCEEDED}
-		case err != nil:
-			return nil, err
-		default:
-			if err := q.InsertReservation(ctx, db.InsertReservationParams{
-				SpenderID: spender.ID, LifecycleID: in.lifecycleID, Stan: in.stan, AmountMinor: in.amount, UsageDate: day}); err != nil {
-				return nil, err
-			}
-		}
-		results = append(results, daily)
+	if !results[len(results)-1].passed {
+		return record(ctx, q, in, spender, results)
 	}
-	return record(ctx, q, in, spender, results)
+	return reserveDaily(ctx, q, in, spender, results, day)
 }
 
 // record stores the decision the rule results add up to and returns it as the reply.
 func record(ctx context.Context, q *db.Queries, in input, spender *db.Spender, results []ruleResult) (*policyv1.AuthorizeResponse, error) {
-	last := results[len(results)-1]
-	stored := make([]storedRule, len(results))
-	for i, r := range results {
-		stored[i] = storedRule{Rule: r.rule, Passed: r.passed, Reason: r.reason.String()}
-	}
-	raw, err := json.Marshal(stored)
+	raw, err := ruleJSON(results)
 	if err != nil {
 		return nil, err
 	}
+	last := results[len(results)-1]
 	params := db.InsertDecisionParams{LifecycleID: in.lifecycleID, Stan: in.stan, Approved: last.passed, Reason: last.reason.String(), RuleResults: raw}
-	resp := &policyv1.AuthorizeResponse{Approved: last.passed, Reason: last.reason}
 	if spender != nil {
 		params.SpenderID = &spender.ID
-		resp.AccountId, resp.LedgerAccountId = spender.AccountID.String(), spender.LedgerAccountID.String()
 	}
 	row, err := q.InsertDecision(ctx, params)
 	if err != nil {
 		return nil, err
 	}
-	resp.DecisionId = row.ID.String()
-	return resp, nil
+	return reply(last, spender, row.ID.String()), nil
+}
+
+// reserveDaily applies the daily limit to results, which all passed, and stores the decision either way.
+func reserveDaily(ctx context.Context, q *db.Queries, in input, spender *db.Spender, results []ruleResult, day time.Time) (*policyv1.AuthorizeResponse, error) {
+	fits := slices.Concat(results, []ruleResult{{rule: ruleDailyLimit, passed: true}})
+	over := slices.Concat(results, []ruleResult{{rule: ruleDailyLimit, reason: commonv1.Reason_REASON_LIMIT_EXCEEDED}})
+	fitsJSON, err := ruleJSON(fits)
+	if err != nil {
+		return nil, err
+	}
+	overJSON, err := ruleJSON(over)
+	if err != nil {
+		return nil, err
+	}
+	row, err := q.ReserveDailyAndDecide(ctx, db.ReserveDailyAndDecideParams{
+		LifecycleID: in.lifecycleID, Stan: in.stan, SpenderID: spender.ID, UsageDate: day, Amount: in.amount, DailyLimit: spender.DailyLimitMinor,
+		ApprovedReason: fits[len(fits)-1].reason.String(), ApprovedRules: fitsJSON,
+		DeclinedReason: over[len(over)-1].reason.String(), DeclinedRules: overJSON,
+	})
+	if err != nil {
+		return nil, err
+	}
+	last := over[len(over)-1]
+	if row.Approved {
+		last = fits[len(fits)-1]
+	}
+	return reply(last, spender, row.ID.String()), nil
+}
+
+func ruleJSON(results []ruleResult) ([]byte, error) {
+	stored := make([]storedRule, len(results))
+	for i, r := range results {
+		stored[i] = storedRule{Rule: r.rule, Passed: r.passed, Reason: r.reason.String()}
+	}
+	return json.Marshal(stored)
+}
+
+// reply is the answer to a new decision; a known card's reply names its accounts even on a decline.
+func reply(last ruleResult, spender *db.Spender, decisionID string) *policyv1.AuthorizeResponse {
+	resp := &policyv1.AuthorizeResponse{Approved: last.passed, Reason: last.reason, DecisionId: decisionID}
+	if spender != nil {
+		resp.AccountId, resp.LedgerAccountId = spender.AccountID.String(), spender.LedgerAccountID.String()
+	}
+	return resp
 }
 
 // storedRule is one entry of decisions.rule_results; it never carries the card hash.

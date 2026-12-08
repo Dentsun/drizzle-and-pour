@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ type PourOps interface {
 type Treasury interface {
 	GetDepositAddress(ctx context.Context, in *treasuryv1.GetDepositAddressRequest, opts ...grpc.CallOption) (*treasuryv1.GetDepositAddressResponse, error)
 	GetOnChainBalances(ctx context.Context, in *treasuryv1.GetOnChainBalancesRequest, opts ...grpc.CallOption) (*treasuryv1.GetOnChainBalancesResponse, error)
+	SetRampProviderFaults(ctx context.Context, in *treasuryv1.SetRampProviderFaultsRequest, opts ...grpc.CallOption) (*treasuryv1.SetRampProviderFaultsResponse, error)
 }
 
 // Recon is the part of recon's gRPC client that the operator commands use.
@@ -85,6 +87,33 @@ func (a *app) balances(ctx context.Context) (*treasuryv1.GetOnChainBalancesRespo
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return tr.GetOnChainBalances(ctx, &treasuryv1.GetOnChainBalancesRequest{})
+}
+
+// rampFaults replaces the mock ramp provider's switches: a flag left out is off.
+func (a *app) rampFaults(ctx context.Context, args []string) error {
+	var delayMS, failNext uint
+	if _, err := flags("treasury ramp-faults", args, nil, func(fs *flag.FlagSet) {
+		fs.UintVar(&delayMS, "delay-ms", 0, "")
+		fs.UintVar(&failNext, "fail-next", 0, "")
+	}); err != nil {
+		return err
+	}
+	if delayMS > math.MaxUint32 || failNext > math.MaxUint32 {
+		return usageError{"treasury ramp-faults: --delay-ms and --fail-next must fit in 32 bits"}
+	}
+	tr, closeTreasury, err := a.DialTreasury(a.treasuryTarget)
+	if err != nil {
+		return fmt.Errorf("treasury %s: %w", a.treasuryTarget, err)
+	}
+	defer func() { _ = closeTreasury() }()
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	res, err := tr.SetRampProviderFaults(ctx, &treasuryv1.SetRampProviderFaultsRequest{DelayMs: uint32(delayMS), FailNext: uint32(failNext)})
+	if err != nil {
+		return err
+	}
+	a.printf("delay_ms %d\nfail_next %d\n", res.GetDelayMs(), res.GetFailNext())
+	return nil
 }
 
 // formatUSDC writes 6-decimal base units as a decimal string without going through a float.

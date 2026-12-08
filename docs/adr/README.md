@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025 and 0026, which are superseded for their triggers (0025 by 0026, 0026 by 0113). Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
+Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025 and 0026, which are superseded for their triggers (0025 by 0026, 0026 by 0113), and 0109, whose production-budget race assertion is superseded by 0119. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
 
 Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0003, 0004 and 0108), and each ADR stands without them.
 
@@ -144,16 +144,17 @@ Some ADRs name working files that are not in this repository: the design spec, `
 
 ## Sprint 6 decisions
 
-- 0109 Same-card burst: a per-card queue in card-auth (builds on 0029 and 0045)
+- 0109 Same-card burst: a per-card queue in card-auth (builds on 0029 and 0045; production-budget race assertion superseded by 0119)
 - 0110 Metrics source and the read-only replication slot grant
 - 0111 Ops timeline reads: lifecycle filters on pour and recon (builds on 0104)
 - 0112 Dashboard paging contract: keyset cursors on the list routes (builds on 0041)
 - 0113 CI shape: a fast job on dev, Docker suites on main (supersedes the trigger rule of 0026)
 - 0114 Prune retention for outbox and inbox rows
 - 0115 Fault switches: slow replies, duplicate messages and the mock ramp (builds on 0048)
-- 0116 Reservation tombstone for a release that arrives before its authorize (builds on 0037)
+- 0116 Reservation tombstone for a release that arrives before its authorize (builds on 0037; closes the ADR 0045 known gap)
 - 0117 Dev key files are owner-only
 - 0118 Acquirer token retry resends the stored 0100 (builds on 0050 and 0106)
+- 0119 Same-card burst: the race test splits at the production budgets (supersedes 0109's production-budget race assertion)
 
 ## Release CI fixes
 

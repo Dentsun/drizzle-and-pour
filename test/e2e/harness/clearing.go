@@ -2,8 +2,6 @@ package harness
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,25 +9,45 @@ import (
 	"testing"
 	"time"
 
-	moov "github.com/moov-io/iso8583"
-
 	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/closeday"
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
-	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 )
 
-const (
-	// settleWithin bounds one day close: pour retries a file network-sim has not cut without limit. It is longer than
-	// drizzlectl's own bound because a test stack can be slow under load.
-	settleWithin = 3 * time.Minute
-	// retryBlockedFor is how long ReSettle asks again while a blocked batch may still belong to the failed run.
-	retryBlockedFor = 10 * time.Second
-)
+// retryBlockedFor is how long ReSettle asks again while a blocked batch may still belong to the failed run.
+const retryBlockedFor = 10 * time.Second
 
 // Day is one closed business day: what network-sim cut and what pour made of it.
-type Day struct {
-	closeday.Cut
-	Batch *pourv1.Batch
+type Day = scenarios.Day
+
+// Scenarios is how the scenarios of apps/drizzlectl/scenarios reach this stack. The poll is drizzlectl's, so a wait
+// for policy gets the same minute (scenarios.MaxProbes taps) as ProbeUntil.
+func (s *Stack) Scenarios() scenarios.Stack {
+	return scenarios.Stack{HTTP: http.DefaultClient, NetworkSimURL: s.NetworkSimURL, AccountsURL: s.AccountsURL, BankSimURL: s.BankSimURL,
+		CardAuthAddr: cardAuthAddr, MerchantKey: s.MerchantKey, Pour: s.Pour, Clock: clock.System(), Poll: 250 * time.Millisecond}
+}
+
+// Play runs a scenario of apps/drizzlectl/scenarios, the steps drizzlectl's scenario command runs, on the customer's
+// account and, unless the scenario brings its own cards, funded card. It logs each day it closed and fails the test on
+// the first wrong step.
+func (s *Stack) Play(t testing.TB, sc scenarios.Scenario, cust Customer, c Card) scenarios.Result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute) // hold expiry closes eight days
+	defer cancel()
+	res, err := sc.Run(ctx, s.Scenarios(), scenarios.Account{ID: cust.AccountID, Bearer: cust.session}, scenarios.Card{Number: c.Number, Expiry: c.Expiry})
+	for _, d := range res.Days {
+		logDay(t, d)
+	}
+	if err != nil {
+		t.Fatalf("%s: %v", sc.Name, err)
+	}
+	return res
+}
+
+func logDay(t testing.TB, d Day) {
+	t.Helper()
+	t.Logf("closed %s: %d records, network-sim net %d, pour %s net %d", d.BusinessDate, d.RecordCount, d.NetMinor, d.Batch.GetStatus(), d.Batch.GetNetMinor())
 }
 
 // CloseDay closes the open business date as an operator does (drizzlectl close-day): network-sim cuts the file, pour
@@ -37,18 +55,12 @@ type Day struct {
 // chain first, so treasury needs the USDC (FundTreasury). Blocked is returned, not failed, so a test can assert it.
 func (s *Stack) CloseDay(t testing.TB) Day {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
-	defer cancel()
-	cut, err := closeday.CutDay(ctx, http.DefaultClient, s.NetworkSimURL, "")
+	d, err := s.Scenarios().CloseDay(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := closeday.Settle(ctx, s.Pour, cut.BusinessDate, 100*time.Millisecond)
-	if err != nil {
-		t.Fatalf("pour closing %s: %v", cut.BusinessDate, err)
-	}
-	t.Logf("closed %s: %d records, network-sim net %d, pour %s net %d", cut.BusinessDate, cut.RecordCount, cut.NetMinor, batch.GetStatus(), batch.GetNetMinor())
-	return Day{Cut: cut, Batch: batch}
+	logDay(t, d)
+	return d
 }
 
 // CloseDays closes n days and fails unless each batch is Closed.
@@ -63,9 +75,7 @@ func (s *Stack) CloseDays(t testing.TB, n int) {
 
 // Closed reports whether pour closed the day: settled (a positive net paid on chain and posted, or a zero net) or
 // receivable (a negative net).
-func Closed(b *pourv1.Batch) bool {
-	return b.GetStatus() == "settled" || b.GetStatus() == "receivable"
-}
+func Closed(b *pourv1.Batch) bool { return scenarios.Closed(b) }
 
 // ReSettle has pour close a date again, as after a rejected file was corrected, and waits for the outcome.
 //
@@ -74,7 +84,7 @@ func Closed(b *pourv1.Batch) bool {
 // for retryBlockedFor; only a close that starts a new run can come back closed.
 func (s *Stack) ReSettle(t testing.TB, date string) *pourv1.Batch {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), settleWithin)
+	ctx, cancel := context.WithTimeout(context.Background(), scenarios.SettleWithin)
 	defer cancel()
 	giveUp := time.Now().Add(retryBlockedFor)
 	for {
@@ -152,7 +162,7 @@ func (s *Stack) ForcePost(t testing.TB, c Card, amountMinor int64, mcc, merchant
 }
 
 // SetFaults replaces network-sim's fault switches as a set: a switch left out is off. The values are booleans, except
-// advice_offset_minor, which is cents.
+// advice_offset_minor, which is cents, and slow_replies_ms, which is milliseconds.
 func (s *Stack) SetFaults(t testing.TB, faults map[string]any) {
 	t.Helper()
 	call(t, http.MethodPut, s.NetworkSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
@@ -247,42 +257,4 @@ func (s *Stack) SettlementAdviceNet(t testing.TB, date string) int64 {
 	}
 	call(t, http.MethodGet, s.NetworkSimURL+"/v1/settlement-advice/"+date, "", nil, http.StatusOK, &advice)
 	return advice.NetMinor
-}
-
-// Increment sends an incremental 0100 (DE48 INC) for an approved lifecycle straight to card-auth and returns its
-// response code. network-sim's control API cannot send one: it sends only a first authorization on a new lifecycle.
-// The increment is on the lifecycle network-sim opened, so a capture against it is still queued through network-sim.
-// shortcut: the 0100 goes straight to card-auth, not through network-sim; move it into network-sim when Shop3 or Allowance need incrementals (ADR 0067).
-func (s *Stack) Increment(t testing.TB, lifecycleID string, c Card, amountMinor int64, merchantID, mcc string) string {
-	t.Helper()
-	var stanBytes [4]byte
-	if _, err := rand.Read(stanBytes[:]); err != nil {
-		t.Fatal(err)
-	}
-	// STANs of the simulator count up from 1; these start at 900000, so no (DE32, DE11, DE7) is shared.
-	stan := fmt.Sprintf("%06d", 900000+binary.BigEndian.Uint32(stanBytes[:])%100000)
-	msg := moov.NewMessage(iso8583.Spec())
-	msg.MTI("0100")
-	for de, v := range map[int]string{
-		2: c.Number, 3: "000000", 4: fmt.Sprint(amountMinor), 7: time.Now().UTC().Format("0102150405"), 11: stan, 14: c.Expiry,
-		18: mcc, 22: "071", 32: "100001", 37: fmt.Sprintf("%012s", stan), 41: "E2E00001", 42: merchantID, 43: "E2E harness",
-		48: "INC", 49: "840", 62: lifecycleID,
-	} {
-		if err := msg.Field(de, v); err != nil {
-			t.Fatalf("increment DE%d: cannot be set", de) // never the cause: DE2 is a card number
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cl, err := iso8583.Dial(ctx, cardAuthAddr, nil)
-	if err != nil {
-		t.Fatalf("increment: dial card-auth: %v", err)
-	}
-	defer func() { _ = cl.Close() }()
-	reply, err := cl.Send(ctx, msg)
-	if err != nil {
-		t.Fatalf("increment: no reply: %v", err)
-	}
-	code, _ := reply.GetString(39)
-	return code
 }

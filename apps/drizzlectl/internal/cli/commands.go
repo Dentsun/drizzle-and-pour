@@ -219,11 +219,6 @@ type outcome struct {
 	TimeoutReversalCode string `json:"timeout_reversal_code"`
 }
 
-// authorize sends one 0100 through network-sim on a fresh key, so every tap is a new purchase.
-func (a *app) authorize(ctx context.Context, c card, amountMinor int64, merchant string) (outcome, error) {
-	return a.authorizeKeyed(ctx, c, amountMinor, merchant, uuid.NewString())
-}
-
 // authorizeKeyed sends one 0100 under key: network-sim stores the reply, so the same key and body answers with the same
 // code, approval and lifecycle and places no second hold.
 func (a *app) authorizeKeyed(ctx context.Context, c card, amountMinor int64, merchant, key string) (outcome, error) {

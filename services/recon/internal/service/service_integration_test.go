@@ -365,3 +365,62 @@ func TestListExceptions_Filters(t *testing.T) {
 		t.Fatalf("bad status: err %v, want InvalidArgument", err)
 	}
 }
+
+func TestRecon_GetRun_ReturnsTheLatestRunForTheDate(t *testing.T) {
+	e := newEnv(t)
+	get := func(d string) (*reconv1.ReconRun, error) {
+		resp, err := e.svc.GetRun(context.Background(), &reconv1.GetRunRequest{BusinessDate: d})
+		return resp.GetRun(), err
+	}
+	if _, err := get(date); status.Code(err) != codes.NotFound {
+		t.Fatalf("GetRun before any run: %v, want NotFound", err)
+	}
+	e.run("recon:1")
+	e.offLedgerOutflow()
+	second := e.run("recon:2")
+	got, err := get(date)
+	if err != nil || got.GetRunNo() != 2 || got.GetBlockNumber() != second.GetBlockNumber() || got.GetExceptionsOpened() != 1 {
+		t.Fatalf("GetRun = %v, %v; want run 2 at block %d with 1 exception opened", got, err, second.GetBlockNumber())
+	}
+	if _, err := get("2026-12-04"); status.Code(err) != codes.NotFound {
+		t.Fatalf("GetRun of another date: %v, want NotFound", err)
+	}
+	if _, err := get("2026-12-5"); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("GetRun of a malformed date: %v, want InvalidArgument", err)
+	}
+	if n := e.count(`select count(*) from recon_runs`); n != 2 {
+		t.Fatalf("%d runs stored, want 2: GetRun only reads", n)
+	}
+}
+
+func TestListExceptions_FiltersByLifecycle(t *testing.T) {
+	e := newEnv(t)
+	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 3, NetMinor: 430, TransferIntentKey: "settlement:" + date},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1", LifecycleId: "lc-fine"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 2, Kind: "refund", AmountMinor: 100, Status: "posted", LedgerTransactionId: "tx2", LifecycleId: "lc-refund"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 3, Kind: "purchase", AmountMinor: 200, Status: "posted", LedgerTransactionId: "tx-missing", LifecycleId: "lc-missing"},
+	)
+	e.run("recon:" + date)
+	list := func(lifecycle, st string) []*reconv1.Exception {
+		t.Helper()
+		resp, err := e.svc.ListExceptions(context.Background(), &reconv1.ListExceptionsRequest{LifecycleId: lifecycle, Status: st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.GetExceptions()
+	}
+	if got := list("lc-missing", "open"); len(got) != 1 || got[0].GetType() != match.UnmatchedClearing || got[0].GetRef() != "f:3" {
+		t.Fatalf("exceptions for lc-missing %v, want the one unmatched_clearing at f:3", got)
+	}
+	for _, lc := range []string{"lc-fine", "lc-refund", "lc-unknown"} {
+		if got := list(lc, ""); len(got) != 0 {
+			t.Errorf("exceptions for %s %v, want none", lc, got)
+		}
+	}
+	if got := list("lc-missing", "resolved"); len(got) != 0 {
+		t.Errorf("resolved exceptions for lc-missing %v, want none while it is open", got)
+	}
+	if got := list("", ""); len(got) != 1 {
+		t.Errorf("exceptions without a lifecycle %v, want all (1)", got)
+	}
+}

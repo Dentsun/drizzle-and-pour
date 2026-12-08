@@ -68,9 +68,15 @@ func (c Config) DSN() string {
 	return u.String()
 }
 
-// NewPool builds a pool for c. It does not connect until first use; call Healthy to check.
+// NewPool builds a pool for c. It does not connect until first use; call Healthy to check. Under a recording span,
+// each connection acquire and each statement gets a child span (see statementTracer).
 func NewPool(ctx context.Context, c Config) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, c.DSN())
+	cfg, err := pgxpool.ParseConfig(c.DSN())
+	if err != nil {
+		return nil, fmt.Errorf("pg: new pool: %w", err)
+	}
+	cfg.ConnConfig.Tracer = newStatementTracer()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("pg: new pool: %w", err)
 	}

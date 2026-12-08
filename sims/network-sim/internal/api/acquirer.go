@@ -194,7 +194,7 @@ func (h *Handler) acquirerAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.acquirerRun(w, r, merchant, "authorizations", key, body, nil, func(ctx context.Context) reply {
-		out, err := h.sim.AuthorizeToken(ctx, in)
+		out, err := h.sim.AuthorizeToken(ctx, in, "acquirer:"+merchant+":authorizations|"+key)
 		if err != nil {
 			return acquirerFailure(err)
 		}

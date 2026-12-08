@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
@@ -25,6 +26,43 @@ func TestRamp_OtherChain_Refused(t *testing.T) {
 	}
 	if _, err := ramp.NewMock(chain.LocalChainID, nil, nil, acts, common.Address{}, common.Address{}, common.Address{}, clock.System()); err != nil {
 		t.Fatalf("NewMock on Anvil's chain: %v", err)
+	}
+}
+
+func newMock(t *testing.T) *ramp.Mock {
+	t.Helper()
+	m, err := ramp.NewMock(chain.LocalChainID, nil, nil, &transfer.Activities{Unlocked: &chain.EVM{}}, common.Address{}, common.Address{}, common.Address{}, clock.System())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The delay holds the send for its length; the injected failure then refuses before anything is stored (the nil pool
+// would panic), counts as a provider failure, and is used up. A send whose context ends during the delay stops there.
+func TestRampProvider_DelaySwitchSlowsTheSend(t *testing.T) {
+	m := newMock(t)
+	m.SetFaults(ramp.Faults{Delay: 50 * time.Millisecond, FailNext: 1})
+	start := time.Now()
+	_, err := m.Send(context.Background(), "ramp:liq:2026-12-04", 1)
+	if took := time.Since(start); took < 50*time.Millisecond {
+		t.Fatalf("send took %s, want at least the 50ms delay", took)
+	}
+	if !errors.Is(err, ramp.ErrFailed) {
+		t.Fatalf("send with an injected failure: %v, want ErrFailed", err)
+	}
+	if f := m.Faults(); f.FailNext != 0 || f.Delay != 50*time.Millisecond {
+		t.Fatalf("faults after the send %+v, want the failure used up and the delay kept", f)
+	}
+
+	m.SetFaults(ramp.Faults{Delay: time.Minute, FailNext: 1})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := m.Send(ctx, "ramp:liq:2026-12-04", 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("send cancelled during the delay: %v, want the context's error", err)
+	}
+	if f := m.Faults(); f.FailNext != 1 {
+		t.Fatalf("faults %+v, want the failure still armed: a cancelled send never reached it", f)
 	}
 }
 

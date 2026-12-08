@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/invariantjob"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
@@ -82,6 +84,7 @@ func run(ctx context.Context) error {
 	job := invariantjob.New(pool, cfg.InvariantInterval)
 	go job.Run(jobCtx)
 	go serveMetrics(jobCtx, cfg.MetricsAddr, job)
+	go prune.Daily(jobCtx, pool, clock.System(), prune.Outbox(cfg.PruneOutboxAfter))
 
 	slog.Info("ledger listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User)
 	return srv.Serve(ctx, lis)

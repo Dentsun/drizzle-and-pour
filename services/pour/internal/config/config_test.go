@@ -103,3 +103,27 @@ func TestOpsAuth_RequiredButUnset_RefusesToStart(t *testing.T) {
 		t.Fatal("ops auth required with no password, and pour would start")
 	}
 }
+
+// Retention defaults to ADR 0114's windows; a zero or malformed value is refused.
+func TestLoad_PruneRetention(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", pan.MinKeyBytes))
+	t.Setenv("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PruneOutboxAfter != 168*time.Hour {
+		t.Errorf("PruneOutboxAfter = %v, want 168h", cfg.PruneOutboxAfter)
+	}
+	t.Setenv("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneOutboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER=48h: %v, %v", cfg.PruneOutboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER", "")
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -223,12 +224,38 @@ func pageParams(limit int32, token, accountID string, newestFirst bool) (pageReq
 	return p, nil
 }
 
+// dateRange validates the from and to business dates of a ListTransactions request. An empty date is no bound.
+func dateRange(from, to string) (f, t pgtype.Date, err error) {
+	for _, d := range []struct {
+		name, text string
+		into       *pgtype.Date
+	}{{"from", from, &f}, {"to", to, &t}} {
+		if d.text == "" {
+			continue
+		}
+		day, perr := time.Parse(time.DateOnly, d.text)
+		if perr != nil {
+			return f, t, status.Errorf(codes.InvalidArgument, "%s %q is not YYYY-MM-DD", d.name, d.text)
+		}
+		*d.into = pgtype.Date{Time: day, Valid: true}
+	}
+	if f.Valid && t.Valid && f.Time.After(t.Time) {
+		return f, t, status.Error(codes.InvalidArgument, "from is after to")
+	}
+	return f, t, nil
+}
+
 // ListTransactions pages transactions by ID (time-ordered under uuidv7), keyset style, with their entries: ascending,
-// or newest first, and optionally only those with an entry on one account (ADR 0041).
+// or newest first, optionally only those with an entry on one account (ADR 0041) and only those whose business date is
+// within from and to, both included (ADR 0112).
 // A row that commits after the page that would have held it was served is not revisited: the contract is that every
 // row committed before paging started is served exactly once.
 func (l *Ledger) ListTransactions(ctx context.Context, req *ledgerv1.ListTransactionsRequest) (*ledgerv1.ListTransactionsResponse, error) {
 	p, err := pageParams(req.GetLimit(), req.GetPageToken(), req.GetAccountId(), req.GetNewestFirst())
+	if err != nil {
+		return nil, err
+	}
+	from, to, err := dateRange(req.GetFrom(), req.GetTo())
 	if err != nil {
 		return nil, err
 	}
@@ -238,13 +265,13 @@ func (l *Ledger) ListTransactions(ctx context.Context, req *ledgerv1.ListTransac
 		var err error
 		switch {
 		case p.account != nil && p.newestFirst:
-			rows, err = q.ListAccountTransactionsBefore(ctx, db.ListAccountTransactionsBeforeParams{AccountID: *p.account, Before: p.cursor, PageSize: p.size + 1})
+			rows, err = q.ListAccountTransactionsBefore(ctx, db.ListAccountTransactionsBeforeParams{AccountID: *p.account, Before: p.cursor, FromDate: from, ToDate: to, PageSize: p.size + 1})
 		case p.account != nil:
-			rows, err = q.ListAccountTransactionsAfter(ctx, db.ListAccountTransactionsAfterParams{AccountID: *p.account, After: p.cursor, PageSize: p.size + 1})
+			rows, err = q.ListAccountTransactionsAfter(ctx, db.ListAccountTransactionsAfterParams{AccountID: *p.account, After: p.cursor, FromDate: from, ToDate: to, PageSize: p.size + 1})
 		case p.newestFirst:
-			rows, err = q.ListTransactionsBefore(ctx, db.ListTransactionsBeforeParams{Before: p.cursor, PageSize: p.size + 1})
+			rows, err = q.ListTransactionsBefore(ctx, db.ListTransactionsBeforeParams{Before: p.cursor, FromDate: from, ToDate: to, PageSize: p.size + 1})
 		default:
-			rows, err = q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: p.cursor, PageSize: p.size + 1})
+			rows, err = q.ListTransactionsAfter(ctx, db.ListTransactionsAfterParams{After: p.cursor, FromDate: from, ToDate: to, PageSize: p.size + 1})
 		}
 		if err != nil {
 			return err

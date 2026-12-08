@@ -11,6 +11,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 )
 
 // Config is pour's runtime configuration.
@@ -54,6 +55,9 @@ type Config struct {
 	// OpsAuth is the basic auth pour's gRPC requires and its calls to recon send (DRIZZLE_OPS_USER, DRIZZLE_OPS_PASSWORD;
 	// off when unset, unless DRIZZLE_OPS_AUTH_REQUIRED=1 makes that an error).
 	OpsAuth opsauth.Config
+	// PruneOutboxAfter is how long outbox rows are kept before the daily prune deletes them
+	// (DRIZZLE_POUR_PRUNE_OUTBOX_AFTER, a Go duration, default 168h).
+	PruneOutboxAfter time.Duration
 }
 
 // CrashMidClearingFile is the one known CrashPoint.
@@ -89,8 +93,12 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	pruneOutbox, err := prune.After("DRIZZLE_POUR_PRUNE_OUTBOX_AFTER", prune.OutboxAfter)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return Config{
-		PG: pgCfg, PANKey: key, OpsAuth: opsAuth,
+		PG: pgCfg, PANKey: key, OpsAuth: opsAuth, PruneOutboxAfter: pruneOutbox,
 		CrashPoint: point, CrashMarker: marker, CrashAfter: crashAfter,
 		Addr:                  env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
 		TemporalTarget:        env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),

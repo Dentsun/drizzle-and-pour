@@ -35,8 +35,9 @@ type LimitUsage struct {
 }
 
 type Reservation struct {
-	ID          uuid.UUID
-	SpenderID   uuid.UUID
+	ID uuid.UUID
+	// Null only on a tombstone: a release that arrived before its authorize.
+	SpenderID   *uuid.UUID
 	LifecycleID string
 	Stan        string
 	AmountMinor int64

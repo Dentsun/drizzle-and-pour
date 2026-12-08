@@ -29,7 +29,7 @@ const listAccountHoldsAfter = `-- name: ListAccountHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = $1 and id > $2
-   and ($3::text is null or status = $3)
+   and ($3::text is null and status <> 'pending' or status = $3)
  order by id limit $4::int
 `
 
@@ -81,7 +81,7 @@ const listAccountHoldsBefore = `-- name: ListAccountHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = $1 and id < $2
-   and ($3::text is null or status = $3)
+   and ($3::text is null and status <> 'pending' or status = $3)
  order by id desc limit $4::int
 `
 
@@ -134,13 +134,19 @@ select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses
   from transactions t
  where t.id = any(array(select distinct e.transaction_id from entries e
                          where e.account_id = $1 and e.transaction_id > $2
-                         order by e.transaction_id limit $3::int))
+                           and ($3::date is null and $4::date is null
+                                or exists (select 1 from transactions x where x.id = e.transaction_id
+                                              and ($3::date is null or x.business_date >= $3)
+                                              and ($4::date is null or x.business_date <= $4)))
+                         order by e.transaction_id limit $5::int))
  order by t.id
 `
 
 type ListAccountTransactionsAfterParams struct {
 	AccountID uuid.UUID
 	After     uuid.UUID
+	FromDate  pgtype.Date
+	ToDate    pgtype.Date
 	PageSize  int32
 }
 
@@ -148,8 +154,17 @@ type ListAccountTransactionsAfterParams struct {
 // transactions are fetched by primary key, so the cost is the page's own rows whatever else the ledger holds (ADR 0041).
 // A join here lets the planner seq-scan transactions under a generic plan. distinct: one transaction may have
 // several entries on the account.
+// The business-date range is checked inside the page of IDs, so a page is full whenever the account has more in range.
+// shortcut: a range with few rows on an account with a long history walks that account's entries (one primary-key probe
+// each); add a (business_date, id) index and drive from it when an account's history makes that slow.
 func (q *Queries) ListAccountTransactionsAfter(ctx context.Context, arg ListAccountTransactionsAfterParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listAccountTransactionsAfter, arg.AccountID, arg.After, arg.PageSize)
+	rows, err := q.db.Query(ctx, listAccountTransactionsAfter,
+		arg.AccountID,
+		arg.After,
+		arg.FromDate,
+		arg.ToDate,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -181,18 +196,30 @@ select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses
   from transactions t
  where t.id = any(array(select distinct e.transaction_id from entries e
                          where e.account_id = $1 and e.transaction_id < $2
-                         order by e.transaction_id desc limit $3::int))
+                           and ($3::date is null and $4::date is null
+                                or exists (select 1 from transactions x where x.id = e.transaction_id
+                                              and ($3::date is null or x.business_date >= $3)
+                                              and ($4::date is null or x.business_date <= $4)))
+                         order by e.transaction_id desc limit $5::int))
  order by t.id desc
 `
 
 type ListAccountTransactionsBeforeParams struct {
 	AccountID uuid.UUID
 	Before    uuid.UUID
+	FromDate  pgtype.Date
+	ToDate    pgtype.Date
 	PageSize  int32
 }
 
 func (q *Queries) ListAccountTransactionsBefore(ctx context.Context, arg ListAccountTransactionsBeforeParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listAccountTransactionsBefore, arg.AccountID, arg.Before, arg.PageSize)
+	rows, err := q.db.Query(ctx, listAccountTransactionsBefore,
+		arg.AccountID,
+		arg.Before,
+		arg.FromDate,
+		arg.ToDate,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +366,7 @@ const listHoldsAfter = `-- name: ListHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > $1
-   and ($2::text is null or status = $2)
+   and ($2::text is null and status <> 'pending' or status = $2)
  order by id limit $3::int
 `
 
@@ -349,6 +376,7 @@ type ListHoldsAfterParams struct {
 	PageSize int32
 }
 
+// The hold listings leave out pending rows: no hold has landed for them yet.
 func (q *Queries) ListHoldsAfter(ctx context.Context, arg ListHoldsAfterParams) ([]Hold, error) {
 	rows, err := q.db.Query(ctx, listHoldsAfter, arg.After, arg.Status, arg.PageSize)
 	if err != nil {
@@ -384,7 +412,7 @@ const listHoldsBefore = `-- name: ListHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < $1
-   and ($2::text is null or status = $2)
+   and ($2::text is null and status <> 'pending' or status = $2)
  order by id desc limit $3::int
 `
 
@@ -429,16 +457,25 @@ const listTransactionsAfter = `-- name: ListTransactionsAfter :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id > $1
- order by t.id limit $2::int
+   and ($2::date is null or t.business_date >= $2)
+   and ($3::date is null or t.business_date <= $3)
+ order by t.id limit $4::int
 `
 
 type ListTransactionsAfterParams struct {
 	After    uuid.UUID
+	FromDate pgtype.Date
+	ToDate   pgtype.Date
 	PageSize int32
 }
 
 func (q *Queries) ListTransactionsAfter(ctx context.Context, arg ListTransactionsAfterParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listTransactionsAfter, arg.After, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTransactionsAfter,
+		arg.After,
+		arg.FromDate,
+		arg.ToDate,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -469,16 +506,25 @@ const listTransactionsBefore = `-- name: ListTransactionsBefore :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id < $1
- order by t.id desc limit $2::int
+   and ($2::date is null or t.business_date >= $2)
+   and ($3::date is null or t.business_date <= $3)
+ order by t.id desc limit $4::int
 `
 
 type ListTransactionsBeforeParams struct {
 	Before   uuid.UUID
+	FromDate pgtype.Date
+	ToDate   pgtype.Date
 	PageSize int32
 }
 
 func (q *Queries) ListTransactionsBefore(ctx context.Context, arg ListTransactionsBeforeParams) ([]Transaction, error) {
-	rows, err := q.db.Query(ctx, listTransactionsBefore, arg.Before, arg.PageSize)
+	rows, err := q.db.Query(ctx, listTransactionsBefore,
+		arg.Before,
+		arg.FromDate,
+		arg.ToDate,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
