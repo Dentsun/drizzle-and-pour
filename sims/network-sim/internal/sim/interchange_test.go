@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -166,6 +167,95 @@ func TestInterchange_ModesAtTheCut(t *testing.T) {
 		if got := purchaseInterchange(tc.mode, 540, "5814", entryModeTap, mainCard); got != tc.want {
 			t.Errorf("%s: %d, want %d", tc.mode, got, tc.want)
 		}
+	}
+}
+
+func TestRefund_TakesBackItsShareOfInterchange(t *testing.T) {
+	var l lifecycleInterchange
+	l.capture(540, 12)
+	if got := l.refund(100); got != 2 { // 100/540 of 12 is 2.22
+		t.Errorf("a $1.00 refund of a $5.40 tap with 12 interchange takes back %d, want 2", got)
+	}
+}
+
+func TestRefund_FullRefundTakesBackAllInterchange(t *testing.T) {
+	var l lifecycleInterchange
+	l.capture(540, 12)
+	var got []int64
+	for _, amount := range []int64{100, 200, 240} {
+		got = append(got, l.refund(amount))
+	}
+	// Rounding each refund on its own would give 2, 4 and 5, one cent short.
+	if got[0] != 2 || got[1] != 5 || got[2] != 5 || l.takenBack != 12 {
+		t.Errorf("refunds of 100, 200 and 240 take back %v (total %d), want 2, 5, 5 (12)", got, l.takenBack)
+	}
+	var whole lifecycleInterchange
+	whole.capture(540, 12)
+	if got := whole.refund(540); got != 12 {
+		t.Errorf("a full refund takes back %d, want 12", got)
+	}
+}
+
+// Any interleaving of captures and refunds on one lifecycle: each take-back is between zero and its refund, the total
+// never passes the earned interchange, and it equals it once everything captured is refunded.
+func TestRefund_CumulativeTakeBackNeverExceedsInterchange(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var l lifecycleInterchange
+		steps := rapid.IntRange(1, 20).Draw(t, "steps")
+		for i := range steps {
+			if l.refunded == l.captured || rapid.Bool().Draw(t, fmt.Sprint("capture", i)) {
+				amount := rapid.Int64Range(1, maxAmount).Draw(t, fmt.Sprint("amount", i))
+				l.capture(amount, rapid.Int64Range(0, amount).Draw(t, fmt.Sprint("fee", i)))
+			} else {
+				amount := rapid.Int64Range(1, l.captured-l.refunded).Draw(t, fmt.Sprint("refund", i))
+				if got := l.refund(amount); got < 0 || got > amount {
+					t.Fatalf("a refund of %d takes back %d", amount, got)
+				}
+			}
+			if l.takenBack > l.earned {
+				t.Fatalf("taken back %d is more than the %d earned", l.takenBack, l.earned)
+			}
+		}
+		if rest := l.captured - l.refunded; rest > 0 {
+			if got := l.refund(rest); got < 0 || got > rest {
+				t.Fatalf("the last refund of %d takes back %d", rest, got)
+			}
+		}
+		if l.takenBack != l.earned {
+			t.Fatalf("fully refunded, taken back %d, want the %d earned", l.takenBack, l.earned)
+		}
+	})
+}
+
+// A cheaper capture after a refund lowers the lifecycle's rate, so the share already taken back is above the new target:
+// the next refund takes back nothing rather than a negative amount, and the last one still makes the total exact.
+func TestRefund_TakeBackNeverNegativeWhenTheShareFalls(t *testing.T) {
+	var l lifecycleInterchange
+	l.capture(1000, 20)
+	if got := l.refund(1000); got != 20 {
+		t.Fatalf("the first full refund takes back %d, want 20", got)
+	}
+	l.capture(100_000, 1200)
+	if got := l.refund(100); got != 0 { // half_up(1100 × 1220 / 101000) − 20 = 13 − 20
+		t.Errorf("a refund after the share fell takes back %d, want 0", got)
+	}
+	if got := l.refund(99_900); got != 1200 || l.takenBack != 1220 {
+		t.Errorf("the rest takes back %d (total %d), want 1200 (1220)", got, l.takenBack)
+	}
+}
+
+func TestRefund_HugeAmountsDoNotOverflow(t *testing.T) {
+	var l lifecycleInterchange
+	l.capture(999_999_999_998, 25_000_000_010)
+	if got := l.refund(499_999_999_999); got != 12_500_000_005 {
+		t.Errorf("half of the largest purchase takes back %d, want 12500000005", got)
+	}
+}
+
+func TestRefund_NothingCapturedTakesBackNothing(t *testing.T) {
+	var l lifecycleInterchange
+	if got := l.refund(100); got != 0 {
+		t.Errorf("a refund with nothing captured takes back %d, want 0", got)
 	}
 }
 

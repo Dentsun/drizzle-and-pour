@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 )
@@ -88,6 +89,34 @@ func purchaseInterchange(mode string, amount int64, mcc, entryMode, pan string) 
 		return flatRate.fee(amount)
 	}
 	return 0
+}
+
+// lifecycleInterchange is one lifecycle's running totals in (business date, seq) order: what was captured and the
+// interchange it earned, what was refunded and the interchange those refunds took back (ADR 0099).
+type lifecycleInterchange struct{ captured, earned, refunded, takenBack int64 }
+
+func (l *lifecycleInterchange) capture(amount, fee int64) {
+	l.captured += amount
+	l.earned += fee
+}
+
+// refund returns the refund's take-back: the refunded share of the earned interchange so far, rounded half up, less
+// what earlier refunds took back. It is clamped to 0..amount, so a cheaper capture after a refund never makes it
+// negative, and the take-backs still add up to the earned interchange exactly once everything captured is refunded.
+// It never reads the interchange mode: a take-back comes from the stored fees only.
+func (l *lifecycleInterchange) refund(amount int64) int64 {
+	l.refunded += amount
+	if l.captured == 0 {
+		return 0
+	}
+	// target = (2·refunded·earned + captured) / (2·captured): refunded·earned can pass an int64.
+	twoC := new(big.Int).Lsh(big.NewInt(l.captured), 1)
+	n := new(big.Int).Mul(big.NewInt(l.refunded), big.NewInt(l.earned))
+	n.Lsh(n, 1).Add(n, big.NewInt(l.captured))
+	target := n.Quo(n, twoC).Int64() // at most earned, since refunded ≤ captured
+	takeBack := min(max(target-l.takenBack, 0), amount)
+	l.takenBack += takeBack
+	return takeBack
 }
 
 // Interchange returns the switch: "rules", "flat" or "off".
