@@ -183,6 +183,6 @@ erDiagram
 ## Other services
 
 - `policy` owns `spenders`, `limit_usage` (one row per spender and UTC day), `reservations` (`reserved`, `committed` or `released`), `decisions` (unique per lifecycle ID and STAN) and its `inbox` (ADR 0044, 0045).
-- `recon` owns `recon_runs`, `pending_items` and `exceptions` (open or resolved) (ADR 0075, 0092).
+- `recon` owns `recon_runs`, `pending_items` and `exceptions` (open or resolved) (ADR 0075, 0092). It also reads `pg_replication_slots`, a cluster-wide view, as `drizzle_metrics`, a login with `pg_monitor` and no table grant, for the slot gauges (ADR 0110).
 - `signer` owns `keys` (labels and addresses; the private keys stay in SoftHSM2), `allow_list` and an append-only `sign_log` (ADR 0073).
 - `bank-sim` owns `transfers`, `returns`, `debits`, the `statement_entries` view and `webhook_deliveries` (ADR 0089).
