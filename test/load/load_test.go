@@ -19,12 +19,15 @@ import (
 )
 
 const (
-	coffeeShop  = "SIMCOFFEE000001"
-	tapMinor    = 100
-	warmupTaps  = 100 // a short run first, so connection set-up is not in the measured run
-	cardBuffer  = 10000
-	dailyLimit  = 200000 // policy's default daily limit per card, in minor units
-	resultsFile = "results/latest.json"
+	coffeeShop = "SIMCOFFEE000001"
+	tapMinor   = 100
+	warmupTaps = 100 // a short run first, so connection set-up is not in the measured run
+	// warmupAttempts: a connection's first call costs more than policy's 20 ms budget, so a cold tap can be answered 91;
+	// the warm-up repeats until one run approves every tap. Each attempt spends warmupTaps of the cards' funds and limit.
+	warmupAttempts = 3
+	cardBuffer     = 10000
+	dailyLimit     = 200000 // policy's default daily limit per card, in minor units
+	resultsFile    = "results/latest.json"
 )
 
 var stack *harness.Stack
@@ -144,7 +147,7 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	}
 
 	// Separate customers: one account or one card would serialise every tap on one balance row and one limit row.
-	perCard := (th.Rate*th.Seconds+warmupTaps)/nCards + 1
+	perCard := (th.Rate*th.Seconds+warmupTaps*warmupAttempts)/nCards + 1
 	if perCard*tapMinor > dailyLimit {
 		t.Fatalf("%d taps of %d on each of %d cards is over the %d daily limit: raise DRIZZLE_LOAD_CARDS", perCard, tapMinor, nCards, dailyLimit)
 	}
@@ -174,8 +177,15 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		t.Fatalf("the ledger's invariants were already broken before the run: %+v", before)
 	}
 
-	if w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor}); w.Approved != w.Sent {
-		t.Fatalf("the warm-up run approved %d of %d taps, so the cards are not ready: %+v", w.Approved, w.Sent, w)
+	for attempt := 1; ; attempt++ {
+		w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor})
+		if w.Approved == w.Sent {
+			break
+		}
+		if attempt == warmupAttempts {
+			t.Fatalf("the warm-up approved %d of %d taps on each of %d attempts, so the cards are not ready: %+v", w.Approved, w.Sent, attempt, w)
+		}
+		t.Logf("warm-up attempt %d approved %d of %d taps (codes %v); trying again", attempt, w.Approved, w.Sent, w.ResponseCodes)
 	}
 	res := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: th.Seconds, AmountMinor: tapMinor})
 
