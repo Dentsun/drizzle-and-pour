@@ -103,3 +103,13 @@ func TestRefundEntries_BalanceWithAndWithoutTakeBack(t *testing.T) {
 		})
 	}
 }
+
+func TestCrashRecord_SetCountOrHalfThePending(t *testing.T) {
+	for _, c := range []struct{ after, pending, want int }{
+		{0, 6, 3}, {0, 7, 3}, {0, 2, 1}, {0, 1, 1}, {2, 6, 2}, {9, 6, 9},
+	} {
+		if got := crashRecord(c.after, c.pending); got != c.want {
+			t.Errorf("crashRecord(%d, %d) = %d, want %d", c.after, c.pending, got, c.want)
+		}
+	}
+}

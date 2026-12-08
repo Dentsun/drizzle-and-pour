@@ -26,6 +26,7 @@ import (
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -105,12 +106,17 @@ func run(ctx context.Context) error {
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterWorkflow(dayclose.ScheduledClose)
-	w.RegisterActivity(&dayclose.Activities{
+	acts := &dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
 		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Policy: policyv1.NewPolicyServiceClient(policyConn),
 		Treasury: treasuryv1.NewTreasuryServiceClient(treasuryConn), Recon: reconv1.NewReconServiceClient(reconConn),
 		NetworkConfirmTimeout: cfg.NetworkConfirmTimeout,
-	})
+	}
+	if cfg.CrashPoint == config.CrashMidClearingFile {
+		slog.Warn("pour: crash point set, the first clearing file posted exits the process midway", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker, "crash_after", cfg.CrashAfter)
+		acts.Crash, acts.CrashAfter = crashpoint.Once(cfg.CrashPoint, cfg.CrashMarker, os.Exit), cfg.CrashAfter
+	}
+	w.RegisterActivity(acts)
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("temporal worker: %w", err)
 	}

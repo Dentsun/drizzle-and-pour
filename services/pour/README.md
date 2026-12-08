@@ -79,6 +79,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 | `DRIZZLE_POUR_RECON_TARGET` | `localhost:9151` | Recon gRPC, for the day's reconciliation |
 | `DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT` | `10m` | A Go duration: how long the close waits for network-sim to confirm the payment |
 | `DRIZZLE_POUR_CLOSE_SCHEDULE` | empty (off) | Cron spec of the `daily-close` Temporal schedule |
+| `DRIZZLE_POUR_CRASH_POINT`, `_MARKER`, `_AFTER` | empty (off) | Chaos tests only: see Failure modes |
 
 ## Data
 
@@ -95,6 +96,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 - A second accepted file for a date would break the partial unique index: that is a bug, so it retries and nothing posts.
 - Temporal down: `CloseDay` writes nothing and returns Unavailable.
 - A crash mid-file, or a ledger reply lost after the ledger committed: the record is still `pending` with no event, so the retry calls the ledger again under the same key, gets the stored transaction back and commits the record once. Posted records are skipped.
+- The chaos test forces the crash mid-file: with `DRIZZLE_POUR_CRASH_POINT=mid_clearing_file` and `DRIZZLE_POUR_CRASH_MARKER=<file>`, `PostRecords` writes the record's key (`clr:<file_id>:<seq>`) to the marker and exits with code 3 right after the ledger commits the `DRIZZLE_POUR_CRASH_AFTER`-th pending record (empty is half of them) and before pour marks it `posted`. A restart with the marker in place runs on (`platform/crashpoint`). Empty is off; an unknown point, a missing marker or a count that is not a non-negative number stops start-up. Temporal retries the activity once its one-minute timeout passes, and each record posts once (`test/chaos/pour_kill_test.go`, `make test-chaos`). The hook never fires for a rejected file: the file is checked whole before any record is stored.
 - Two attempts at once (a timed-out attempt and its retry): both may call the ledger for one record, which the key makes one transaction; only the attempt whose update changes the `pending` row publishes.
 - Unknown card: the record is `unknown_card`, one exception, the batch `blocked`; the run waits. After the card is added, `ResumeDay` posts it and the day goes on. A resume while the card is still unknown publishes that record's `clearing.exception` again (recon keeps one per date, type and ref) but no second `settlement.blocked`.
 - Advice mismatch or failed transfer: the batch is `blocked` and the run waits for `ResumeDay`, which only checks again. Nothing is paid before the advice matches, and a failed transfer is never sent a second time (INV-7); `RetrySettlement` pays the day under a new key.

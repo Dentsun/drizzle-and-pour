@@ -48,6 +48,10 @@ type Activities struct {
 	Recon         reconv1.ReconServiceClient
 	// NetworkConfirmTimeout bounds how long ConfirmSettled waits for network-sim to confirm the day's payment.
 	NetworkConfirmTimeout time.Duration
+	// Crash, when set, is the chaos tests' crash point in PostRecords: it gets the key of the CrashAfter-th pending
+	// record (half of them when CrashAfter is 0) after the ledger commits that record and before pour marks it posted.
+	Crash      func(key string)
+	CrashAfter int
 }
 
 // FileRef names a stored clearing file: pour's own file ID, its business date and the hex sha256 of the body as served.
