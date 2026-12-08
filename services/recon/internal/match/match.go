@@ -137,15 +137,18 @@ func records(d Day) []Finding {
 		ref := fmt.Sprintf("%s:%d", r.GetFileId(), r.GetSeq())
 		tx, ok := d.NetworkPayable[r.GetLedgerTransactionId()]
 		if !ok {
-			out = append(out, Finding{UnmatchedClearing, ref, "no ledger transaction on network_payable"})
+			out = append(out, Finding{UnmatchedClearing, ref, lifecycle(r) + "no ledger transaction on network_payable"})
 			continue
 		}
 		if got := credit(tx, "network_payable"); got != want {
-			out = append(out, Finding{UnmatchedClearing, ref, fmt.Sprintf("network_payable %d minor, record %d minor", got, want)})
+			out = append(out, Finding{UnmatchedClearing, ref, lifecycle(r) + fmt.Sprintf("network_payable %d minor, record %d minor", got, want)})
 		}
 	}
 	return out
 }
+
+// lifecycle starts a record's detail with its payment, so the ops timeline finds the exception by lifecycle ID.
+func lifecycle(r *pourv1.ClearingRecord) string { return "lifecycle " + r.GetLifecycleId() + ": " }
 
 // credit is what tx credits the account, less what it debits it.
 func credit(tx *ledgerv1.Transaction, code string) int64 {
