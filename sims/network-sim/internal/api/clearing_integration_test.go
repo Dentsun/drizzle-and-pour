@@ -759,7 +759,7 @@ func TestRefund_ModeChangeLeavesCutRecordsAlone(t *testing.T) {
 			t.Errorf("%s of %v: interchange %d, want %d", r["kind"], r["lifecycle_id"], got, want)
 		}
 	}
-	if tr := p.trailer; num(tr, "interchange_minor") != -12 || num(tr, "net_minor") != 540-540+12 || !p.hashOK() {
+	if tr := p.trailer; num(tr, "interchange_minor") != -12 || num(tr, "net_minor") != 12 || !p.hashOK() { // 540 − 540 + 12
 		t.Errorf("trailer %v (hash ok %v), want interchange -12 and net 12", tr, p.hashOK())
 	}
 	if again := e.file(t, today); again != dayOne {
