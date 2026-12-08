@@ -239,7 +239,7 @@ func (s *Sim) insertAuthorization(ctx context.Context, q *db.Queries, in AuthReq
 
 // deliver sends the stored 0100 once and records the reply. lose discards the reply as if it never arrived.
 func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lose bool) (Outcome, error) {
-	req, err := authMessage(a, m)
+	req, err := request(a, m)
 	if err != nil {
 		return Outcome{}, err
 	}

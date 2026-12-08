@@ -24,6 +24,15 @@ func authMessage(a db.Authorization, m db.Merchant) (*moov.Message, error) {
 	return fill(msg, fields)
 }
 
+// request is the 0100 to send for a stored authorization: the bytes a token spend stored with it, so a resend repeats
+// exactly what was sent, or else the message built from the row.
+func request(a db.Authorization, m db.Merchant) (*moov.Message, error) {
+	if a.Request != nil {
+		return iso8583.Unpack(a.Request)
+	}
+	return authMessage(a, m)
+}
+
 // reversalMessage builds the 0400 for a stored reversal. DE90 names the 0100 it undoes. DE95 is set only for a partial
 // reversal; without it card-auth releases the whole hold.
 func reversalMessage(a db.Authorization, m db.Merchant, r db.Reversal) (*moov.Message, error) {

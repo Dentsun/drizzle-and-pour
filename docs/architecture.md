@@ -156,6 +156,7 @@ erDiagram
   merchants ||--o{ authorizations : "sent for"
   authorizations ||--o{ reversals : "one per STAN"
   merchants ||--o{ payment_tokens : "redeemable at"
+  payment_tokens |o--o| authorizations : "spent by (token_hash)"
   clearing_files ||--o{ clearing_records : "one file per business date"
   clearing_files ||--o{ settlements : "settled by"
 ```
