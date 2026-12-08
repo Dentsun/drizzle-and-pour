@@ -1,6 +1,6 @@
 # Ledger design (milestone M1)
 
-Status: **agreed, simplified to an MVP on 2026-12-04**. Decisions are recorded in ADRs 0017 (design), 0018 (holds), 0019 (treasury posts deposits and sweeps) and 0020 (adjustments, point-in-time balances, paging); ADR 0021 to 0023 (proposed) cover capture keys, events and the invariant job. Cites only the public invariants (INV-1 to INV-9 in `AGENTS.md`), so it can be read without the private spec.
+Status: **agreed, simplified to an MVP on 2026-12-04**. Decisions are recorded in ADRs 0017 (design), 0018 (holds), 0019 (treasury posts deposits and sweeps) and 0020 (adjustments, point-in-time balances, paging); ADRs 0021 to 0023 cover capture keys, events and the invariant job. Cites only the public invariants (INV-1 to INV-9 in `AGENTS.md`), so it can be read without the private spec.
 
 The ledger is the one place money state lives. This is a personal learning project, so the design is a strong MVP: it solves the real pain points with the least machinery, and section 9 lists what was deliberately left out and when to bring it back.
 

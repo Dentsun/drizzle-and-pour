@@ -1,6 +1,8 @@
 # Architecture decisions
 
-Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
+Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025, which is superseded for its triggers by 0026. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
+
+Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0003, 0004 and 0108), and each ADR stands without them.
 
 ## Repo and project rules
 
@@ -48,7 +50,7 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 
 ## CI and shared contracts
 
-- 0025 CI pipeline
+- 0025 CI pipeline (superseded for its triggers by 0026)
 - 0026 CI runs only on release pull requests
 - 0028 Shared proto package `drizzle.common.v1`
 - 0035 The acquirer API contract is written first
@@ -144,6 +146,10 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 
 - 0106 A refused token spend releases its transaction before the reason is read
 - 0107 Parallel test binaries: bounded pool close and a token image per build
+
+## Public docs
+
+- 0108 Public docs: the architecture note is tracked, the milestone plans are untracked
 
 ## Adding one
 
