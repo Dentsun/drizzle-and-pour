@@ -63,7 +63,7 @@ func CallStatus(ctx context.Context, hc *http.Client, method, url, bearer, idemK
 // Do sends a request the caller built, such as a form post, and reads the reply as Call does.
 func Do(hc *http.Client, req *http.Request, out any) (int, error) {
 	route := req.Method + " " + req.URL.Path
-	resp, err := hc.Do(req)
+	resp, err := hc.Do(req) //nolint:gosec // G704: the URL is a service address the operator configured
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", route, err)
 	}

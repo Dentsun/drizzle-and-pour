@@ -62,7 +62,8 @@ const usage = `usage: drizzlectl <command> [flags]
   help                                   this text (also --help and -h)
 
 environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_BANK_SIM_URL (` + defaultBankSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
-             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CARD_AUTH_TARGET (` + defaultCardAuthTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS`
+             DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CARD_AUTH_TARGET (` + defaultCardAuthTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS,
+             DRIZZLE_NETWORK_SIM_MERCHANT_KEYS (the outside shop's acquirer key, for scenario outside-merchant)`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {

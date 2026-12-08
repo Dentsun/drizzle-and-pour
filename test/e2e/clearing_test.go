@@ -52,13 +52,6 @@ func wantRecord(t *testing.T, d harness.Day, lifecycleID, kind string, amountMin
 	return r
 }
 
-func wantNoHolds(t *testing.T, cust harness.Customer) {
-	t.Helper()
-	if holds := stack.Holds(t, cust); len(holds) != 0 {
-		t.Errorf("holds %+v, want none", holds)
-	}
-}
-
 // played funds an account and, unless the scenario brings its own cards, a card as the scenario needs, and plays it: the
 // steps of apps/drizzlectl/scenarios, which check the codes, that each day closes, and the balances and holds the
 // customer sees after each step. The tests add what only the test stack can read: pour's clearing records, the
