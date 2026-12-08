@@ -21,6 +21,7 @@ Shared Go packages used by every service. A package belongs here only if two or 
 | `settlementkey` | A day's settlement intent keys: `Key(date, n)` builds `settlement:<date>` (n = 1) or `settlement:<date>:<n>` (an operator's retry), and `Parse` accepts only the canonical form; `treasury`, `pour` and `drizzlectl` parse keys with it | built |
 | `mtls` | `ServerConfig` (requires a client certificate from the given CA that names one DNS SAN) and `ClientConfig` (trusts only the given CA), TLS 1.3 only; the treasury-to-signer link (ADR 0083) | built |
 | `devca` | A CA held in memory (its key is never encoded) and `Issue` for server or client leaves; `tools/devca` (`make certs`) and the mTLS tests use it | built |
+| `ratelimit` | `New(clock, burst, interval)`: an in-memory token bucket per key (GCRA, at most 100,000 keys) whose `Allow` says how long to wait when refused; `ClientIP` keys a limit on the peer address, reading `X-Forwarded-For` right to left only when the peer is in the trusted prefixes; `ForwardedFor` is the header a server passes on for its caller; `ParsePrefixes` reads a CIDR list. `network-sim`'s payment-token limit and `accounts-api`'s sign-up and log-in limits (ADR 0104) | built |
 | `ids` | Dropped: call `uuid.NewV7()` from `github.com/google/uuid`, or let Postgres 18 generate `uuidv7()` (ADR 0024) | dropped |
 | `config` | Dropped: each service loads its own `DRIZZLE_` variables as `pg.LoadConfig` does; add a package if that gets repetitive (ADR 0024) | dropped |
 
