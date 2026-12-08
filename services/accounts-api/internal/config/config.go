@@ -4,11 +4,14 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 )
 
 // MinJWTKeyBytes is the shortest HS256 key accepted: the size of the hash output.
@@ -43,6 +46,11 @@ type Config struct {
 	// Brokers are the Kafka bootstrap servers, for the card events behind activity and merchant names (DRIZZLE_KAFKA_BROKERS,
 	// comma or space separated, default localhost:19092).
 	Brokers []string
+	// TrustedProxies are the peers whose X-Forwarded-For names the client the sign-up and log-in limits are keyed on
+	// (DRIZZLE_TRUSTED_PROXIES, a CIDR list, read only with DRIZZLE_TRUST_FORWARDED_FOR=1). Nil keys on the peer address.
+	TrustedProxies []netip.Prefix
+	// IPBurst replaces the per-address burst of sign-up and log-in (DRIZZLE_ACCOUNTS_IP_BURST); 0 keeps the server's.
+	IPBurst int
 }
 
 // Load reads the configuration; empty or unset variables mean the default, except the keys and the webhook secret, which
@@ -73,12 +81,49 @@ func Load() (Config, error) {
 	if len(webhookSecret) < MinWebhookSecretBytes {
 		return Config{}, fmt.Errorf("config: DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET is required and must be at least %d bytes; bank-sim signs with the same value", MinWebhookSecretBytes)
 	}
+	trusted, err := trustedProxies()
+	if err != nil {
+		return Config{}, err
+	}
+	burst := 0
+	if v := os.Getenv("DRIZZLE_ACCOUNTS_IP_BURST"); v != "" {
+		if burst, err = strconv.Atoi(v); err != nil || burst < 1 {
+			return Config{}, errors.New("config: DRIZZLE_ACCOUNTS_IP_BURST must be a whole number of 1 or more")
+		}
+	}
 	return Config{
+		TrustedProxies: trusted, IPBurst: burst,
 		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
 		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
 		BankWebhookSecret: webhookSecret,
 		Brokers:           strings.FieldsFunc(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }),
 	}, nil
+}
+
+// trustedProxies reads DRIZZLE_TRUSTED_PROXIES when DRIZZLE_TRUST_FORWARDED_FOR is set. One without the other is refused:
+// a list that is silently ignored, or a flag that trusts nobody, would leave the limits keyed on the wrong address.
+func trustedProxies() ([]netip.Prefix, error) {
+	trust := false
+	if v := os.Getenv("DRIZZLE_TRUST_FORWARDED_FOR"); v != "" {
+		var err error
+		if trust, err = strconv.ParseBool(v); err != nil {
+			return nil, errors.New("config: DRIZZLE_TRUST_FORWARDED_FOR must be 1 or 0")
+		}
+	}
+	list := os.Getenv("DRIZZLE_TRUSTED_PROXIES")
+	switch {
+	case trust && list == "":
+		return nil, errors.New("config: DRIZZLE_TRUST_FORWARDED_FOR=1 needs DRIZZLE_TRUSTED_PROXIES, the proxies' CIDR prefixes")
+	case !trust && list != "":
+		return nil, errors.New("config: DRIZZLE_TRUSTED_PROXIES is read only with DRIZZLE_TRUST_FORWARDED_FOR=1")
+	case !trust:
+		return nil, nil
+	}
+	prefixes, err := ratelimit.ParsePrefixes(list)
+	if err != nil {
+		return nil, fmt.Errorf("config: DRIZZLE_TRUSTED_PROXIES: %w", err)
+	}
+	return prefixes, nil
 }
 
 func env(key, def string) string {

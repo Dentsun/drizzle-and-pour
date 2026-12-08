@@ -18,6 +18,7 @@ import (
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
@@ -117,6 +118,10 @@ func (s *Server) fingerprint(email, password string, displayName *string) []byte
 // CreateCustomer signs a customer up. The key claim, the customer row, the ledger account, the account row and the
 // stored reply share one transaction, and the HTTP reply is written after the commit (ADR 0040).
 func (s *Server) CreateCustomer(w http.ResponseWriter, r *http.Request, params api.CreateCustomerParams) {
+	// First, so a refused sign-up hashes nothing and stores nothing, its key included.
+	if limited(w, s.signUps, ratelimit.ClientIP(r, s.trusted)) {
+		return
+	}
 	key := params.IdempotencyKey
 	if !validIdempotencyKey(key) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "Idempotency-Key must be 1 to 255 printable ASCII characters")

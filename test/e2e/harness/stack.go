@@ -116,6 +116,10 @@ type proc struct {
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
+// suiteIPBurst is accounts-api's per-address sign-up and log-in burst for a test run (DRIZZLE_ACCOUNTS_IP_BURST); make
+// test-e2e passes the same value to the Compose stack it attaches to.
+const suiteIPBurst = "10000"
+
 // Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, bank-sim, pour, treasury and recon, in
 // that order, and waits for each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
 // or the signer) is missing.
@@ -158,6 +162,8 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
 			"DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET=" + webhookSecret, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
+			// Every customer signs up and logs in from this one address; the suites make more than the per-address burst.
+			"DRIZZLE_ACCOUNTS_IP_BURST=" + suiteIPBurst,
 			"DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
 		}},
 		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{

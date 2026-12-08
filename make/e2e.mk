@@ -15,12 +15,15 @@ OTLP_ENDPOINT = http://127.0.0.1:$${DRIZZLE_OTLP_HTTP_PORT:-4318}
 # the production 80/20/30ms). The deadline stays under network-sim's 2s reply timeout.
 CARD_AUTH_ROOMY = DRIZZLE_CARD_AUTH_DEADLINE=1500ms DRIZZLE_CARD_AUTH_POLICY_BUDGET=600ms DRIZZLE_CARD_AUTH_LEDGER_BUDGET=600ms
 E2E_EXTERNAL_STACKS = postgres kafka temporal obs chain services
+# The suite signs every customer up from one address, past accounts-api's per-address burst of 20 (the harness sets the
+# same value when it starts the services itself).
+ACCOUNTS_ROOMY = DRIZZLE_ACCOUNTS_IP_BURST=10000
 
 .PHONY: test-e2e
 ifeq ($(DRIZZLE_E2E_EXTERNAL),1)
 # The shop's acquirer key is random per run and reaches both the container and the test binary.
 test-e2e:
-	merchant=$$(openssl rand -hex 16); export DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=SHOP30000000001=$$merchant $(CARD_AUTH_ROOMY); \
+	merchant=$$(openssl rand -hex 16); export DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=SHOP30000000001=$$merchant $(CARD_AUTH_ROOMY) $(ACCOUNTS_ROOMY); \
 	$(MAKE) up STACKS=chain && \
 	DRIZZLE_CHAIN_RPC_URL=http://anvil:8545 $(MAKE) up STACKS="$(E2E_EXTERNAL_STACKS)" && \
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) DRIZZLE_E2E_EXTERNAL=1 go test -tags e2e -count=1 -v -timeout 25m ./test/e2e/...
