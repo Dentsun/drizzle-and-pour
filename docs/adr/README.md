@@ -130,6 +130,11 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0097 arm64 signer image under emulation (extends 0012)
 - 0098 Ops timeline from ledger holds (amends 0095)
 
+## Release CI fixes
+
+- 0106 A refused token spend releases its transaction before the reason is read
+- 0107 Parallel test binaries: bounded pool close and a token image per build
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.

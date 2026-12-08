@@ -182,8 +182,24 @@ func (d *DB) Pool(user, password string, maxConns int32) *pgxpool.Pool {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	d.t.Cleanup(p.Close)
+	d.t.Cleanup(func() { closeWithin(p, poolCloseWait) })
 	return p
+}
+
+// poolCloseWait bounds how long a test waits for a pool's connections to come back. A deadlocked request never returns
+// its connection, so an unbounded Close would hang the test that reports the deadlock.
+const poolCloseWait = 10 * time.Second
+
+func closeWithin(p *pgxpool.Pool, wait time.Duration) {
+	closed := make(chan struct{})
+	go func() {
+		p.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(wait):
+	}
 }
 
 // AppPool opens a pool as the app role.
