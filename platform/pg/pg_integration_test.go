@@ -85,7 +85,7 @@ func recordSpans(t *testing.T) (*tracetest.SpanRecorder, trace.Tracer) {
 	return rec, tp.Tracer("test")
 }
 
-const secretArg = "hmac-must-not-leak"
+const markerArg = "arg-must-not-leak"
 
 // sqlcTx runs what a service handler runs: a transaction holding one sqlc-style named query with an argument.
 func sqlcTx(ctx context.Context, pool *pgxpool.Pool) error {
@@ -95,7 +95,7 @@ func sqlcTx(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var got string
-	if err := tx.QueryRow(ctx, "-- name: EchoArg :one\nselect $1::text", secretArg).Scan(&got); err != nil {
+	if err := tx.QueryRow(ctx, "-- name: EchoArg :one\nselect $1::text", markerArg).Scan(&got); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -126,7 +126,7 @@ func TestNewPool_StatementAndAcquireSpansUnderRecordingParent(t *testing.T) {
 			t.Errorf("span %q has parent %s, want the handler span %s", s.Name(), s.Parent().SpanID(), parent.SpanContext().SpanID())
 		}
 		for _, a := range s.Attributes() {
-			if strings.Contains(a.Value.Emit(), secretArg) {
+			if strings.Contains(a.Value.String(), markerArg) {
 				t.Errorf("span %q attribute %s holds a query argument", s.Name(), a.Key)
 			}
 		}
