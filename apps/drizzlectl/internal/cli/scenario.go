@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,9 +21,41 @@ const (
 	casinoMerchant = "SIMCASINO000001" // MCC 7995
 )
 
-// scenarioFunding is the money each scenario's card needs: 100.00, except the race, which has funds for one tap.
-var scenarioFunding = map[string]int64{
-	"approved-tap": 10000, "decline-matrix": 10000, "duplicate-request": 10000, "race-last-funds": 500, "reversal": 10000,
+const (
+	kindCLI  = "cli"  // runs with `drizzlectl scenario NAME`
+	kindMake = "make" // needs a signing key, a chain transfer, a process kill or a trace query: runs with a make target
+)
+
+// scenarioDef is one scenario: how it runs and, for the CLI ones, the money its card needs.
+type scenarioDef struct {
+	Name, Kind string
+	Target     string // the make target, for kindMake
+	Funding    int64  // minor units credited to the card's account, for kindCLI
+}
+
+// scenarios is the one list of scenarios, in the order `scenario list` prints them. A scenario is named here once.
+// Funding is 100.00, except the race, which has funds for one tap.
+var scenarios = []scenarioDef{
+	{Name: "approved-tap", Kind: kindCLI, Funding: 10000},
+	{Name: "decline-matrix", Kind: kindCLI, Funding: 10000},
+	{Name: "duplicate-request", Kind: kindCLI, Funding: 10000},
+	{Name: "race-last-funds", Kind: kindCLI, Funding: 500},
+	{Name: "reversal", Kind: kindCLI, Funding: 10000},
+	{Name: "fund-from-wallet", Kind: kindMake, Target: "test-e2e"},
+	{Name: "ramp-shortfall", Kind: kindMake, Target: "test-e2e"},
+	{Name: "recon-clean-and-faults", Kind: kindMake, Target: "test-e2e"},
+	{Name: "one-trace", Kind: kindMake, Target: "test-e2e"},
+	{Name: "crash-safety", Kind: kindMake, Target: "test-chaos"},
+}
+
+func (a *app) listScenarios() {
+	for _, s := range scenarios {
+		if s.Kind == kindMake {
+			a.printf("%s %s %s\n", s.Name, s.Kind, s.Target)
+		} else {
+			a.printf("%s %s\n", s.Name, s.Kind)
+		}
+	}
 }
 
 type step struct {
@@ -39,13 +72,25 @@ type customer struct {
 
 func (a *app) scenario(ctx context.Context, args []string) error {
 	if len(args) != 1 {
-		return usageError{"scenario: want exactly one scenario name"}
+		return usageError{"scenario: want exactly one scenario name, or list"}
 	}
 	name := args[0]
-	funding, ok := scenarioFunding[name]
-	if !ok {
-		return usageError{fmt.Sprintf("scenario: unknown scenario %q", name)}
+	if name == "list" {
+		a.listScenarios()
+		return nil
 	}
+	i := slices.IndexFunc(scenarios, func(s scenarioDef) bool { return s.Name == name })
+	if i < 0 {
+		names := make([]string, len(scenarios))
+		for j, s := range scenarios {
+			names[j] = s.Name
+		}
+		return usageError{fmt.Sprintf("scenario: unknown scenario %q; the scenarios are %s (see `scenario list`)", name, strings.Join(names, ", "))}
+	}
+	if scenarios[i].Kind == kindMake {
+		return usageError{fmt.Sprintf("scenario: %s is not a command; it runs with `make %s`", name, scenarios[i].Target)}
+	}
+	funding := scenarios[i].Funding
 	c, err := a.newCustomer(ctx)
 	if err != nil {
 		return err

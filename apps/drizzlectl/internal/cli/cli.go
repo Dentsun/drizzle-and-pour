@@ -42,7 +42,8 @@ const usage = `usage: drizzlectl <command> [flags]
                                          instead and waits until it is posted (no --reason or --authorized-by)
   tap      --card NUMBER --expiry YYMM --amount 4.50 [--merchant ID] [--key K]
   status   --account ID                  posted, held and available in cents, the holds, and overdrawn when it is
-  scenario NAME                          approved-tap, decline-matrix, duplicate-request, race-last-funds, reversal
+  scenario NAME                          play a scenario and check it; NAME is a cli one from scenario list
+  scenario list                          every scenario, and whether it runs here or with a make target
   capture  --lifecycle ID --amount 5.40 [--final=false] [--key K]
                                          queue a clearing record on network-sim's open business date
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
