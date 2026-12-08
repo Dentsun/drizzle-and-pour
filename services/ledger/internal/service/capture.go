@@ -124,6 +124,7 @@ func captureHold(ctx context.Context, q *db.Queries, ev *events, c captureReques
 	}
 	var hold *db.Hold
 	switch h, err := q.LockHoldByLifecycle(ctx, c.lifecycleID); {
+	case err == nil && h.Status == holdPending: // no hold has landed yet; the lock still orders this capture with the base hold
 	case err == nil:
 		hold = &h
 	case !errors.Is(err, pgx.ErrNoRows):

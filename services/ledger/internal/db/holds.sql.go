@@ -13,6 +13,46 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activatePendingHold = `-- name: ActivatePendingHold :one
+update holds
+   set account_id = $1, authorized_minor = $2, held_minor = $2, status = 'active',
+       expires_at = $3, updated_at = now()
+ where lifecycle_id = $4 and status = 'pending'
+returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
+`
+
+type ActivatePendingHoldParams struct {
+	AccountID   uuid.UUID
+	AmountMinor int64
+	ExpiresAt   time.Time
+	LifecycleID string
+}
+
+// The base authorization lands on the row an earlier increment void left. A row that is no longer pending (taken over or
+// reversed by a call that committed first) is not touched.
+func (q *Queries) ActivatePendingHold(ctx context.Context, arg ActivatePendingHoldParams) (Hold, error) {
+	row := q.db.QueryRow(ctx, activatePendingHold,
+		arg.AccountID,
+		arg.AmountMinor,
+		arg.ExpiresAt,
+		arg.LifecycleID,
+	)
+	var i Hold
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.LifecycleID,
+		&i.AuthorizedMinor,
+		&i.CapturedMinor,
+		&i.HeldMinor,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const captureActiveHold = `-- name: CaptureActiveHold :one
 update holds
    set captured_minor = captured_minor + $1::bigint,
@@ -291,7 +331,7 @@ func (q *Queries) InsertIncrementVoid(ctx context.Context, arg InsertIncrementVo
 
 const insertTombstoneHold = `-- name: InsertTombstoneHold :one
 insert into holds (account_id, lifecycle_id, authorized_minor, held_minor, status, expires_at)
-values ($1, $2, 0, 0, 'reversed', now())
+values ($1, $2, 0, 0, $3, now())
 on conflict (lifecycle_id) do nothing
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
 `
@@ -299,11 +339,13 @@ returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_m
 type InsertTombstoneHoldParams struct {
 	AccountID   uuid.UUID
 	LifecycleID string
+	Status      string
 }
 
-// A release that arrived before its authorization. expires_at is database time with no meaning: the row is never active.
+// A release that arrived before its authorization: reversed for a base release, pending for an increment void.
+// expires_at is database time with no meaning: a pending row gets the real one when the base authorization takes it over.
 func (q *Queries) InsertTombstoneHold(ctx context.Context, arg InsertTombstoneHoldParams) (Hold, error) {
-	row := q.db.QueryRow(ctx, insertTombstoneHold, arg.AccountID, arg.LifecycleID)
+	row := q.db.QueryRow(ctx, insertTombstoneHold, arg.AccountID, arg.LifecycleID, arg.Status)
 	var i Hold
 	err := row.Scan(
 		&i.ID,
@@ -450,11 +492,11 @@ func (q *Queries) ReserveFunds(ctx context.Context, arg ReserveFundsParams) (int
 const reverseHold = `-- name: ReverseHold :one
 update holds
    set status = 'reversed', held_minor = 0, updated_at = now()
- where id = $1 and status = 'active'
+ where id = $1 and status in ('active', 'pending')
 returning id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
 `
 
-// INV-6: a hold leaves active exactly once; the guard makes a second final transition touch nothing.
+// INV-6: a hold leaves active (or pending) exactly once; the guard makes a second final transition touch nothing.
 func (q *Queries) ReverseHold(ctx context.Context, id uuid.UUID) (Hold, error) {
 	row := q.db.QueryRow(ctx, reverseHold, id)
 	var i Hold

@@ -61,17 +61,18 @@ select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses
  order by t.id desc;
 
 -- name: ListHoldsAfter :many
+-- The hold listings leave out pending rows: no hold has landed for them yet.
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > @after
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id limit @page_size::int;
 
 -- name: ListHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < @before
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id desc limit @page_size::int;
 
 -- name: ListAccountHoldsAfter :many
@@ -79,7 +80,7 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = @account_id and id > @after
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id limit @page_size::int;
 
 -- name: ListAccountHoldsBefore :many
@@ -87,5 +88,5 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = @account_id and id < @before
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id desc limit @page_size::int;

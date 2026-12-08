@@ -522,18 +522,30 @@ func TestIncrementVoid_BlocksLateIncrement(t *testing.T) {
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
-// ADR 0018: with no hold at all a void does nothing, so a base authorization that is still on its way is not blocked.
-func TestIncrementVoid_WithoutHoldDoesNothing(t *testing.T) {
+// ADR 0018: a void with no hold at all moves no money and does not block a base authorization that is still on its way;
+// it leaves only a pending row with the increment's tombstone.
+func TestIncrementVoid_WithoutHoldDoesNotBlockTheBaseHold(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 8000)
+	outbox := e.count(t, "outbox")
 
 	if h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1"); h != nil {
 		t.Fatalf("got hold %v, want none", h)
 	}
-	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
-		t.Fatalf("a void with no hold wrote %d holds and %d events", h, ev)
+	if n := e.countWhere(t, "select count(*) from holds where status = 'pending' and held_minor = 0 and authorized_minor = 0"); n != 1 {
+		t.Fatalf("%d pending rows, want 1", n)
+	}
+	if n := e.count(t, "outbox"); n != outbox {
+		t.Fatalf("a void with no hold wrote %d outbox events", n-outbox)
+	}
+	if resp, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{}); err != nil || len(resp.GetHolds()) != 0 {
+		t.Fatalf("ListHolds = %v, %v; want no holds before the base hold lands", resp.GetHolds(), err)
 	}
 	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 100), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 100, 100)
+	if h := e.hold(t, "L1"); h.AccountId != alice {
+		t.Fatalf("the hold is on account %s, want %s", h.AccountId, alice)
+	}
+	e.requireHeld(t, "customer:alice", 100)
 }
 
 // A void can reach the ledger before the base hold and the increment it voids. The base authorization still lands,
