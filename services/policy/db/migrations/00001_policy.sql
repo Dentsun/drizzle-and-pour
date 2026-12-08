@@ -1,9 +1,8 @@
 -- +goose Up
 -- Run as the table owner. The policy_app role is created by deploy/compose/postgres/init/04-policy-role.sh (and by the
 -- test harness) and gets only what the service needs: nothing here is deleted, and the facts a row was built from
--- (amount, usage_date) never change.
+-- (amount, usage_date) never change. 00004 lets the daily prune delete old inbox rows (ADR 0114).
 
--- shortcut: inbox rows are never deleted; the daily prune job that also covers the outbox tables is not built yet (ADR 0044).
 create table inbox (
   consumer     text        not null,
   event_id     uuid        not null,

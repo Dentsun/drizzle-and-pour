@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -206,6 +207,23 @@ func closeWithin(p *pgxpool.Pool, wait time.Duration) {
 func (d *DB) AppPool(maxConns int32) *pgxpool.Pool {
 	d.t.Helper()
 	return d.Pool(shared.cfg.AppRole, shared.cfg.AppRole, maxConns)
+}
+
+// AppDeletes lists, sorted, the tables in the public schema the app role may delete rows from.
+func (d *DB) AppDeletes() []string {
+	d.t.Helper()
+	rows, err := d.Owner.Query(context.Background(),
+		`select c.relname::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		 where n.nspname = 'public' and c.relkind in ('r', 'p') and has_table_privilege($1, c.oid, 'DELETE')
+		 order by 1`, shared.cfg.AppRole)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return tables
 }
 
 // Up applies every migration as the table owner.
