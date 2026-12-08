@@ -59,6 +59,69 @@ func TestJudge_ExactlyAtTheThresholdPasses(t *testing.T) {
 	}
 }
 
+// goodBurst is a same-card run that met BurstTarget: one approval, every other tap declined 51.
+func goodBurst() harness.LoadResult {
+	r := harness.LoadResult{RatePerSecond: 25, DurationSeconds: 2, Planned: 50, Sent: 50, Approved: 1, Declined: 49, MaxLagMs: 4, ElapsedMs: 2010,
+		ResponseCodes: map[string]int{"00": 1, "51": 49}}
+	r.Latency.P50, r.Latency.P99, r.Latency.Max = 6, 38, 41
+	return r
+}
+
+func TestJudge_BurstPassesOneApprovalAndDeclines(t *testing.T) {
+	if got := Judge(goodBurst(), BurstTarget); len(got) != 0 {
+		t.Errorf("failures %v, want none", got)
+	}
+}
+
+func TestJudge_BurstFailsOnNinetyOneOrSecondApproval(t *testing.T) {
+	for name, c := range map[string]struct {
+		mutate func(*harness.LoadResult)
+		want   string
+	}{
+		"a 91": {func(r *harness.LoadResult) {
+			r.ResponseCodes["51"], r.ResponseCodes["91"], r.Declined, r.Errors = 48, 1, 48, 1
+		}, "91"},
+		"a second approval": {func(r *harness.LoadResult) {
+			r.ResponseCodes["00"], r.ResponseCodes["51"], r.Approved, r.Declined = 2, 48, 2, 48
+		}, "approved 2"},
+		"no approval": {func(r *harness.LoadResult) {
+			r.ResponseCodes["00"], r.ResponseCodes["51"], r.Approved, r.Declined = 0, 50, 0, 50
+		}, "approved 0"},
+		"an empty reply": {func(r *harness.LoadResult) {
+			r.ResponseCodes["51"], r.Declined, r.Errors = 48, 48, 1
+		}, "no reply"},
+		"a decline other than 51": {func(r *harness.LoadResult) {
+			r.ResponseCodes["51"], r.ResponseCodes["05"] = 48, 1
+			r.Declined = 49
+		}, "51"},
+		"p99 over the burst's threshold": {func(r *harness.LoadResult) { r.Latency.P99 = 100.5 }, "p99"},
+		"short of the run":               {func(r *harness.LoadResult) { r.Sent, r.Declined, r.ResponseCodes["51"] = 40, 39, 39 }, "sent"},
+		"generator behind":               {func(r *harness.LoadResult) { r.MaxLagMs = 2000 }, "behind"},
+	} {
+		r := goodBurst()
+		c.mutate(&r)
+		got := Judge(r, BurstTarget)
+		if len(got) == 0 || !strings.Contains(strings.Join(got, ";"), c.want) {
+			t.Errorf("%s: failures %v, want one naming %q", name, got, c.want)
+		}
+	}
+}
+
+func TestJudge_BurstZeroResultFails(t *testing.T) {
+	if got := Judge(harness.LoadResult{}, BurstTarget); len(got) == 0 {
+		t.Error("an all-zero result passed the burst rule, want failures: the gate must not pass vacuously")
+	}
+}
+
+func TestBurstRequest_TapsOneCardForTheTargetsRun(t *testing.T) {
+	card := harness.LoadCard{PAN: "9999420000000012", Expiry: "2912"}
+	req := BurstRequest(card, 100)
+	if len(req.Cards) != 1 || req.Cards[0] != card || req.AmountMinor != 100 ||
+		req.RatePerSecond != BurstTarget.Rate || req.DurationSeconds != BurstTarget.Seconds {
+		t.Errorf("request %+v, want one card tapped for 100 at the burst target's rate and duration", req)
+	}
+}
+
 const metricsBody = `# TYPE ledger_invariant_ok gauge
 ledger_invariant_ok 1
 ledger_invariant_failures_total 0

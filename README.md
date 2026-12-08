@@ -206,7 +206,7 @@ CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit an
 - `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
 - `make up STACKS="postgres kafka temporal obs services"` starts the Drizzle services as containers (opt-in; see [deploy/compose](deploy/compose/README.md)). Then `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios against them. `make test-e2e` alone starts the services itself.
 - `make test-chaos` runs the crash tests on a fresh stack. It kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second run) and checks that the money still moves once.
-- `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049).
+- `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049). It then runs a same-card burst, 50 taps at 25 a second on one card funded for one, and fails unless exactly one is approved, every other tap is declined 51 (no 91, no missing reply) and p99 is at or under 100 ms.
 - `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist.
 
 `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at `network-sim` and has `pour` post it.
