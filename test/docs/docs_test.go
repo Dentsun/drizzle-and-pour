@@ -59,6 +59,7 @@ func readmes(files []string) []string {
 var (
 	// Scenario and decision IDs are a letter and a number standing alone; a letter after a dash, a percent sign or a
 	// quote is a flag, a URL escape or a sample value.
+	// shortcut: any standalone A or D with one or two digits (n>=1) counts, so a table column named D1 would be flagged; reword it or narrow the pattern then.
 	idPattern = regexp.MustCompile(`(?:^|[^\w%"'.-])([AD])(\d{1,2})\b`)
 	reqID     = regexp.MustCompile(`\bN?FR-[A-Z0-9]+`)
 	specNote  = regexp.MustCompile(`(?i)\bspec(?:ification)?\b[^\n]{0,12}(?:section|§)\s*\d|\bsection \d+ of the (?:spec|PRD)\b|§\s*\d`)
@@ -108,7 +109,7 @@ func TestDocs_CitationPatternCatchesIDs(t *testing.T) {
 }
 
 var (
-	makeCall   = regexp.MustCompile("(?:`|^[ \t]*(?:\\$ )?)(?:[A-Z_][A-Z0-9_]*=\\S* )*make([a-z][a-z0-9-]*)")
+	makeCall   = regexp.MustCompile("(?:`|^[ \t]*(?:\\$ )?)(?:[A-Z_][A-Z0-9_]*=\\S* )*make ([a-z][a-z0-9-]*)")
 	makeRule   = regexp.MustCompile(`(?m)^([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)[ \t]*:(?:[^=]|$)`)
 	makefiles  = []string{"Makefile"}
 	targetsDir = "make"
@@ -134,6 +135,18 @@ func targets(t *testing.T) map[string]bool {
 		}
 	}
 	return have
+}
+
+func TestDocs_MakeCallPatternMatches(t *testing.T) {
+	for line, want := range map[string]string{"make nosuchtarget": "nosuchtarget", "STACKS=x make up": "up", "`make hosted-check`": "hosted-check", "$ make lint": "lint"} {
+		m := makeCall.FindStringSubmatch(line)
+		if m == nil || m[1] != want {
+			t.Errorf("%q: got %v, want target %q", line, m, want)
+		}
+	}
+	if m := makeCall.FindStringSubmatch("makefile notes"); m != nil {
+		t.Errorf("prose starting with make matched %v", m)
+	}
 }
 
 func TestDocs_MakeTargetsExist(t *testing.T) {
