@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -49,6 +50,52 @@ func TestDevCA_GeneratesVerifiableChain(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ca-key.pem")); !os.IsNotExist(err) {
 		t.Errorf("the CA's private key was written (stat err %v); it must not outlive the run", err)
+	}
+}
+
+// Windows does not keep POSIX modes, so there the test checks the modes devca asks for rather than the files' modes.
+func TestDevCA_KeyFilesAreOwnerOnly(t *testing.T) {
+	asked := map[string]fs.FileMode{}
+	restore := chmod
+	chmod = func(path string, mode fs.FileMode) error {
+		asked[path] = mode
+		return restore(path, mode)
+	}
+	t.Cleanup(func() { chmod = restore })
+
+	dir := filepath.Join(t.TempDir(), "dev")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	// A directory and a leaf left by an older or interrupted run: both must be tightened too.
+	if err := os.WriteFile(filepath.Join(dir, "signer-key.pem"), []byte("stale"), 0o644); err != nil { //nolint:gosec // the stale file under test
+		t.Fatal(err)
+	}
+	if err := generate(dir, now); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]fs.FileMode{dir: 0o700}
+	for _, f := range []string{"ca.pem", "signer.pem", "signer-key.pem", "treasury.pem", "treasury-key.pem"} {
+		want[filepath.Join(dir, f)] = 0o600
+	}
+	for path, mode := range want {
+		if asked[path] != mode {
+			t.Errorf("%s: devca set mode %v, want %v", path, asked[path], mode)
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != mode {
+			t.Errorf("%s: mode %v, want %v", path, info.Mode().Perm(), mode)
+		}
+	}
+	if len(asked) != len(want) {
+		t.Errorf("devca set modes on %v, want exactly %v", asked, want)
 	}
 }
 

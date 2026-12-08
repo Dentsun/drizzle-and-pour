@@ -1,6 +1,7 @@
 // Command devca writes the local CA certificate and the signer and treasury leaves for the treasury-to-signer mTLS link
 // (ADR 0083): devca [-out deploy/certs/dev]. It refuses to run over an existing CA, and never writes the CA's private
-// key, so rotating means deleting the directory and running it again. `make certs` runs it.
+// key, so rotating means deleting the directory and running it again. The directory is 0700 and every file 0600
+// (ADR 0117). `make certs` runs it.
 package main
 
 import (
@@ -38,7 +39,10 @@ func generate(dir string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // readable for the containers, see write's shortcut
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := chmod(dir, 0o700); err != nil {
 		return err
 	}
 	for _, l := range []struct {
@@ -64,8 +68,14 @@ func generate(dir string, now time.Time) error {
 	return write(caPath, ca.CertPEM)
 }
 
-// shortcut: dev keys are world-readable so the containers' non-root users (signer 10001, distroless 65532) can read
-// the read-only bind mount on a Linux host; hosted keys come from Kubernetes Secrets instead.
+// chmod is a variable so the test can see the modes asked for on Windows, which does not keep them.
+var chmod = os.Chmod
+
+// write leaves every file owner-only (ADR 0117); the containers read copies that Compose's certs-init owns for them.
+// The chmod also tightens a file an interrupted run left behind, which WriteFile's mode does not.
 func write(path string, data []byte) error {
-	return os.WriteFile(path, data, 0o644) //nolint:gosec // see the shortcut above
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return err
+	}
+	return chmod(path, 0o600)
 }
