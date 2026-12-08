@@ -64,30 +64,6 @@ func (q *Queries) AnswerReversal(ctx context.Context, arg AnswerReversalParams) 
 	return err
 }
 
-const answeredReversals = `-- name: AnsweredReversals :many
-select new_total_minor from reversals where lifecycle_id = $1 and status = 'answered' and response_code = '00'
-`
-
-func (q *Queries) AnsweredReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
-	rows, err := q.db.Query(ctx, answeredReversals, lifecycleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*int64
-	for rows.Next() {
-		var new_total_minor *int64
-		if err := rows.Scan(&new_total_minor); err != nil {
-			return nil, err
-		}
-		items = append(items, new_total_minor)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const anyMerchantAllowsOrigin = `-- name: AnyMerchantAllowsOrigin :one
 select exists (select 1 from merchants where allowed_origins @> array[$1::text])
 `
@@ -987,6 +963,32 @@ func (q *Queries) SpendPaymentToken(ctx context.Context, arg SpendPaymentTokenPa
 	var i SpendPaymentTokenRow
 	err := row.Scan(&i.Pan, &i.Expiry)
 	return i, err
+}
+
+const standingReversals = `-- name: StandingReversals :many
+select new_total_minor from reversals
+where lifecycle_id = $1 and (status = 'sent' or (status = 'answered' and response_code = '00'))
+`
+
+// Approved reversals, and those still on the wire: the issuer may approve one after a capture has checked.
+func (q *Queries) StandingReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
+	rows, err := q.db.Query(ctx, standingReversals, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*int64
+	for rows.Next() {
+		var new_total_minor *int64
+		if err := rows.Scan(&new_total_minor); err != nil {
+			return nil, err
+		}
+		items = append(items, new_total_minor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const storeReply = `-- name: StoreReply :exec

@@ -314,13 +314,31 @@ func (s *Sim) ReverseForMerchant(ctx context.Context, merchant, lifecycleID stri
 	if err != nil {
 		return Outcome{}, err
 	}
-	// shortcut: not under the business-date lock queue() takes, so a racing capture can land in the file after this 0400; only the simulator can race, add the lock if a test needs it.
-	if t, err := s.q.LifecycleTotals(ctx, lifecycleID); err != nil {
+	// The check and the reversal's row share the business-date lock queue() takes, so a capture and a reversal commit one
+	// after the other and the second sees the first: approved() counts a reversal still on the wire. The 0400 goes out
+	// after the commit, so no send holds the lock.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	if _, err := q.LockBusinessDate(ctx); err != nil {
+		return Outcome{}, err
+	}
+	if t, err := q.LifecycleTotals(ctx, lifecycleID); err != nil {
 		return Outcome{}, err
 	} else if t.CapturedMinor > 0 {
 		return Outcome{}, fmt.Errorf("%w: the authorization has been captured, refund it instead", ErrInvalidState)
 	}
-	return s.reverse(ctx, a, m, nil, "merchant")
+	r, err := s.insertReversal(ctx, q, lifecycleID, nil, "merchant")
+	if err != nil {
+		return Outcome{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Outcome{}, err
+	}
+	return s.sendReversal(ctx, a, m, r)
 }
 
 // MerchantForKey returns the merchant whose API key this is, or ErrNotFound.

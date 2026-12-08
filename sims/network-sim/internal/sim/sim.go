@@ -319,17 +319,28 @@ func (s *Sim) Reverse(ctx context.Context, in ReverseRequest) (Outcome, error) {
 }
 
 func (s *Sim) reverse(ctx context.Context, a db.Authorization, m db.Merchant, newTotal *int64, reason string) (Outcome, error) {
-	stan, err := s.q.NextSTAN(ctx)
+	r, err := s.insertReversal(ctx, s.q, a.LifecycleID, newTotal, reason)
 	if err != nil {
 		return Outcome{}, err
 	}
-	now := s.clock.Now()
-	r := db.Reversal{LifecycleID: a.LifecycleID, Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), NewTotalMinor: newTotal, Reason: reason}
-	if err := s.q.InsertReversal(ctx, db.InsertReversalParams{
-		LifecycleID: r.LifecycleID, Stan: r.Stan, TransmittedAt: r.TransmittedAt, NewTotalMinor: newTotal, Reason: reason, Now: now,
-	}); err != nil {
-		return Outcome{}, err
+	return s.sendReversal(ctx, a, m, r)
+}
+
+// insertReversal stores a 0400 under a new STAN on q, which may be a transaction.
+func (s *Sim) insertReversal(ctx context.Context, q *db.Queries, lifecycleID string, newTotal *int64, reason string) (db.Reversal, error) {
+	stan, err := q.NextSTAN(ctx)
+	if err != nil {
+		return db.Reversal{}, err
 	}
+	now := s.clock.Now()
+	r := db.Reversal{LifecycleID: lifecycleID, Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), NewTotalMinor: newTotal, Reason: reason}
+	return r, q.InsertReversal(ctx, db.InsertReversalParams{
+		LifecycleID: r.LifecycleID, Stan: r.Stan, TransmittedAt: r.TransmittedAt, NewTotalMinor: newTotal, Reason: reason, Now: now,
+	})
+}
+
+// sendReversal sends the stored 0400 and records the answer.
+func (s *Sim) sendReversal(ctx context.Context, a db.Authorization, m db.Merchant, r db.Reversal) (Outcome, error) {
 	req, err := reversalMessage(a, m, r)
 	if err != nil {
 		return Outcome{}, err
