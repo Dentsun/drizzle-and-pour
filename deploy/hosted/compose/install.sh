@@ -35,12 +35,20 @@ run() {
 }
 
 nightly="$ROOT/deploy/hosted/compose/nightly.sh"
-# The cron environment is bare, so the lines carry the values that are not defaults. All are paths and names, no secret.
+# The cron environment is bare, so the block carries every setting that shapes the Compose configuration: the three
+# below always, and each of the others when the installer set it (a nightly run that computes another configuration makes
+# `up` recreate containers). All are paths and names, no secret.
+vars="COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
+DRIZZLE_DOMAIN=$DRIZZLE_DOMAIN
+HOSTED_SECRETS_DIR=$SECRETS"
+for v in DRIZZLE_COMPOSE_SUBNET DRIZZLE_DEMO_STATE_DIR DRIZZLE_CADDY_HTTP_PORT DRIZZLE_CADDY_HTTPS_PORT DRIZZLE_CONNECT_PORT DRIZZLE_NETWORK_SIM_PORT; do
+	eval "val=\${$v:-}"
+	[ -z "$val" ] || vars="$vars
+$v=$val"
+done
 block="# BEGIN drizzle-demo
 CRON_TZ=UTC
-COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
-DRIZZLE_DOMAIN=$DRIZZLE_DOMAIN
-HOSTED_SECRETS_DIR=$SECRETS
+$vars
 0 2 * * * DRIZZLE_DEMO_RESET_CONFIRM=drizzle-demo flock -n /tmp/drizzle-demo.lock sh $nightly reset >>$ROOT/deploy/hosted/compose/nightly.log 2>&1
 0 4 * * * flock -n /tmp/drizzle-demo.lock sh $nightly load >>$ROOT/deploy/hosted/compose/nightly.log 2>&1
 # END drizzle-demo"

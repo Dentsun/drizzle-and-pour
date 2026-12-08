@@ -297,7 +297,7 @@ func clusterJobs(t *testing.T) (hours map[string]int, confirm string) {
 func TestComposeFallback_CronLinesRunTheResetScript(t *testing.T) {
 	hours, confirm := clusterJobs(t)
 	dir := secretsDir(t)
-	out, err := shell(t, []string{"HOSTED_SECRETS_DIR=" + dir, "DRIZZLE_DOMAIN=" + publicDomain}, composeDir+"/install.sh", "--dry-run")
+	out, err := shell(t, []string{"HOSTED_SECRETS_DIR=" + dir, "DRIZZLE_DOMAIN=" + publicDomain, "DRIZZLE_COMPOSE_SUBNET=10.9.0.0/24"}, composeDir+"/install.sh", "--dry-run")
 	if err != nil {
 		t.Fatalf("install.sh --dry-run: %v\n%s", err, out)
 	}
@@ -354,6 +354,12 @@ func TestComposeFallback_CronLinesRunTheResetScript(t *testing.T) {
 	}
 	if !strings.Contains(block, "CRON_TZ=UTC") {
 		t.Error("the cron block does not pin CRON_TZ=UTC: the times are UTC")
+	}
+	// The nightly run must compute the Compose configuration the install did, from cron's bare environment.
+	for _, want := range []string{"DRIZZLE_DOMAIN=" + publicDomain, "HOSTED_SECRETS_DIR=" + dir, "DRIZZLE_COMPOSE_SUBNET=10.9.0.0/24"} {
+		if !strings.Contains(block, want+"\n") {
+			t.Errorf("the cron block does not set %s", want)
+		}
 	}
 	if strings.Contains(load, "DRIZZLE_DEMO_RESET_CONFIRM") {
 		t.Error("the load line carries the reset's confirm value")
