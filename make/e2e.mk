@@ -28,7 +28,9 @@ test-e2e:
 	DRIZZLE_CHAIN_RPC_URL=http://anvil:8545 $(MAKE) up STACKS="$(E2E_EXTERNAL_STACKS)" && \
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) DRIZZLE_E2E_EXTERNAL=1 go test -tags e2e -count=1 -v -timeout 25m ./test/e2e/...
 else
+# The second go test starts card-auth again at its production budgets for the same-card race alone.
 test-e2e:
 	$(MAKE) host-stack
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) $(CARD_AUTH_ROOMY) go test -tags e2e -count=1 -v -timeout 25m ./test/e2e/...
+	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) go test -tags e2e -count=1 -v -timeout 10m -run '^TestScenario_RaceLastFunds_OneApprovalAtProductionBudgets$$' ./test/e2e/...
 endif

@@ -141,7 +141,17 @@ func TestScenario_DuplicateRequest_OneHold(t *testing.T) {
 }
 
 // Race for the last funds: 20 concurrent $5.00 taps on $5.00 give one approval and nineteen 51.
-func TestScenario_RaceLastFunds_OneApproval(t *testing.T) {
+func TestScenario_RaceLastFunds_OneApproval(t *testing.T) { raceLastFunds(t) }
+
+// The same race at card-auth's production budgets, which make test-e2e runs in a go test of its own, without the roomy
+// ones: the card's taps queue in card-auth, so the losers' waits do not count against the policy and ledger budgets.
+func TestScenario_RaceLastFunds_OneApprovalAtProductionBudgets(t *testing.T) {
+	requireProductionBudgets(t)
+	raceLastFunds(t)
+}
+
+func raceLastFunds(t *testing.T) {
+	t.Helper()
 	cust, c := funded(t, 500)
 	res := stack.Scenario(t, "race-last-funds", map[string]any{"card": asCard(c)})
 	counts := map[string]int{}

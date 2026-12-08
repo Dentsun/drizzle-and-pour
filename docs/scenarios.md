@@ -7,6 +7,7 @@ Status:
 - `passes on dev`: the test was on `dev` before sprint 5.
 - `sprint 4`: added with the sub-account and API-client work.
 - `sprint 5`: added this sprint. It is first run in the stream's Docker pass, and a row is only as good as that run.
+- `sprint 6`: added in sprint 6, first run in that stream's Docker pass.
 
 Run them with `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` against a Compose stack (`make up STACKS="postgres kafka temporal obs chain services"`), or `make test-e2e` alone, which starts the services itself. The crash tests run with `make test-chaos` on a fresh stack. The harness is `test/e2e/harness`.
 
@@ -18,6 +19,7 @@ Run them with `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` against a Compose stack (`m
 | Decline matrix | Unknown card, expired, frozen, blocked category, over the daily limit, over the available balance and a non-USD amount decline with their codes, in that order, and none leaves a hold | `TestScenario_DeclineMatrix_CodesInOrderAndNoHold` | passes on dev |
 | Duplicate request | The same authorization sent three times gets three identical replies and one hold | `TestScenario_DuplicateRequest_OneHold` | passes on dev |
 | Race for the last $5 | Twenty concurrent $5.00 taps on $5.00 approve exactly one and decline the rest with 51 | `TestScenario_RaceLastFunds_OneApproval` | passes on dev |
+| Race for the last $5 at production budgets | The same race with card-auth at its 80 ms deadline and 20 and 30 ms call budgets: one approval and nineteen 51, because the card's taps wait in card-auth's per-card line, not at its rows. `make test-e2e` runs it in a go test of its own | `TestScenario_RaceLastFunds_OneApprovalAtProductionBudgets` | sprint 6 |
 | Reversal | A reversal releases the hold once, a repeat changes nothing, and a network timeout reversal leaves no hold | `TestScenario_Reversal_ReleasedOnceThenTimeoutReversal` | passes on dev |
 | Tip | Authorize $4.50, clear $5.40: $5.40 posted and the hold gone | `TestScenario_Tip` | passes on dev |
 | Incremental (hotel) | Authorize $100, add $50, clear $142: one hold of $150, $142 posted, the hold released | `TestScenario_Incremental` | passes on dev |
