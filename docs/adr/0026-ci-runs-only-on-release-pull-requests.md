@@ -1,10 +1,10 @@
 ---
-status: accepted
+status: superseded by 0113 (trigger rule only)
 ---
 
 # CI runs only on release pull requests
 
-Decided by Denton, 2026-12-04. Supersedes the trigger in [ADR 0025](0025-ci-pipeline.md); its jobs, pinning and caching stay as they are.
+Decided by Denton, 2026-12-04. Its trigger rule is superseded by [ADR 0113](0113-ci-fast-job-on-dev-docker-suites-on-main.md) (pull requests into `dev` now run a fast job; the Docker suites stay on pull requests into `main`). Supersedes the trigger in [ADR 0025](0025-ci-pipeline.md); its jobs, pinning and caching stay as they are.
 
 This is a solo project that will never run in production. Every task already runs `make lint`, `make test`, `make test-int` (and `make test-e2e` once it exists) locally, and the task loop's reviewers read that output before a pull request into `dev` is opened. CI repeats the work and makes each pull request wait on it. The same rule applies to Allowance and Shop3, so the three repositories follow one rule.
 
