@@ -15,6 +15,7 @@ The hosted demo on one k3s node (ADRs 0084, 0103 and 0104): the Kustomize base f
 | `edge/services.yaml` | Ops credentials, required on pour and recon and sent by them and the dashboard. Also the dashboard's ops-page auth (not optional), accounts-api's trusted proxies, and network-sim's merchant key (from the Secret) and Shop3's origin. |
 | `jobs/` | A Kustomize component that the VM and k3d share: the nightly reset and load CronJobs, their scripts, and the `demo-reset` ConfigMap. See [Nightly jobs](#nightly-jobs). |
 | `k3d/` | The edge on a local k3d cluster: `../../k8s/overlays/local` (Anvil) plus `edge` and `jobs`, with no certificate resolver, so Traefik serves its default certificate and never calls Let's Encrypt. The reset's seed tops treasury up on Anvil. Only `make hosted-check` and the k3d tests use it. |
+| `install/` | The VM install: `deploy.sh` (from your machine), `install-k3s.sh` (on the VM) and `apply.sh`, which `make hosted-check` runs too. See [install/README.md](install/README.md). |
 | `staging/` | A component that switches every route to `le-staging`. Add it to `kustomization.yaml` for a first run on a new host. |
 | `secrets.example.env` | Every key of every Secret, grouped by Secret, with names only. |
 
@@ -25,8 +26,9 @@ Host names end in the placeholder suffix `localhost`, and the install replaces i
 ```sh
 make hosted-secrets   # writes deploy/hosted/.secrets/ (Git ignores it); prints the basic-auth password once
 make hosted-render    # kubectl kustomize deploy/hosted, offline
-make hosted-check     # k3d cluster drizzle-hosted: build and import, Secrets, server dry run, apply, every pod ready
+make hosted-check    # k3d cluster drizzle-hosted: build and import, then install/apply.sh (Secrets, server dry run, apply, every pod ready)
 make hosted-down      # deletes that cluster
+make hosted-images    # the images the VM install builds (k3d-up's, less token-deploy)
 ```
 
 ## The `.secrets` files

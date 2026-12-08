@@ -96,13 +96,17 @@ Each repo resets its own demo data; none touches another's databases. The times 
 
 Drizzle's reset drops only the databases its Postgres init script creates. Shop3's `shop3` database is not on that list.
 
-## Open items for the install
+## The install
 
-- Shop3's `shop3` database and role: Drizzle's base does not create them.
-- The routes for `shop.localhost` and `allowance.localhost`, with the TLS annotations above.
+`deploy/hosted/install` applies the three overlays in this order: Drizzle's, Allowance's, then Shop3's. It also does what no base does:
+
+- It creates Shop3's `shop3` database and role on the platform Postgres, and Secret `shop3-app`. It creates Allowance's `allowance-secrets` from `allowance.env` in the secrets directory, or generates it once.
+- It replaces the placeholder suffix `.localhost` in every host name and sets Shop3's three URLs.
+- It adds the TLS annotations above to Allowance's Ingress, and an Ingress for `shop.<domain>` that carries them.
 
 ## Untested on the VM
 
+- **The install itself** (`deploy/hosted/install`): every step of `install-k3s.sh` and `deploy.sh`, and the Allowance and Shop3 steps of `apply.sh`, which `make hosted-check` does not run. The list is in `deploy/hosted/install/README.md`.
 - Let's Encrypt issuance, on production (`le`) and on staging (`le-staging`).
 - **The ACME email.** Traefik's ACME reference marks `email` as required. The overlay sets none, because Let's Encrypt no longer needs one. Traefik may refuse to start, or refuse to register, without it.
 - **acme.json permissions.** Traefik needs mode 0600 on `acme.json` on the chart's persistent volume. The chart's examples set that with an extra init container, which this overlay leaves out.
