@@ -33,39 +33,7 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency conflict")
 )
 
-const (
-	dateLayout = "2006-01-02"
-	// The interchange flat rate: 1.5% plus 5 cents, rounded half up to the cent.
-	interchangeRatePermille = 15
-	interchangeFlatMinor    = 5
-)
-
-// interchange is the fee the issuer earns on a purchase of amount minor units: zero when the switch is off, otherwise
-// 1.5% plus 5 cents rounded half up, and never above the amount (the ledger refuses more).
-func interchange(amount int64, on bool) int64 {
-	if !on {
-		return 0
-	}
-	return min((amount*interchangeRatePermille+500)/1000+interchangeFlatMinor, amount)
-}
-
-// Interchange returns the switch: "off" or "flat".
-func (s *Sim) Interchange() string {
-	if s.flat.Load() {
-		return "flat"
-	}
-	return "off"
-}
-
-// SetInterchange flips the switch. It is process state: a restart returns to the configured start value.
-func (s *Sim) SetInterchange(mode string) error {
-	switch mode {
-	case "off", "flat":
-		s.flat.Store(mode == "flat")
-		return nil
-	}
-	return fmt.Errorf(`%w: mode must be "off" or "flat"`, ErrInvalid)
-}
+const dateLayout = "2006-01-02"
 
 // openDate returns the open business date, seeding it from the clock on first use.
 func (s *Sim) openDate(ctx context.Context, q *db.Queries) (time.Time, error) {
@@ -321,7 +289,9 @@ func writeLine(buf *bytes.Buffer, v any) error {
 	return enc.Encode(v)
 }
 
-// buildFile writes the file for the records, with their interchange already set, and returns it with its trailer.
+// buildFile writes the file for the records, with their interchange already set, and returns it with its trailer. The
+// trailer's interchange is the purchases' interchange less the refunds' take-backs, so it is negative on a day whose
+// refunds outweigh its purchases.
 func buildFile(fileID, date string, records []fileRecord) ([]byte, fileTrailer, error) {
 	var buf bytes.Buffer
 	if err := writeLine(&buf, fileHeader{Type: "header", FileID: fileID, BusinessDate: date, Version: 1}); err != nil {
@@ -335,10 +305,11 @@ func buildFile(fileID, date string, records []fileRecord) ([]byte, fileTrailer, 
 		}
 		if r.Kind == "refund" {
 			tr.RefundsMinor += r.AmountMinor
+			tr.InterchangeMinor -= r.InterchangeMinor // a refund's interchange is its take-back
 		} else {
 			tr.PurchasesMinor += r.AmountMinor
+			tr.InterchangeMinor += r.InterchangeMinor
 		}
-		tr.InterchangeMinor += r.InterchangeMinor
 	}
 	tr.NetMinor = tr.PurchasesMinor - tr.RefundsMinor - tr.InterchangeMinor
 	sum := sha256.Sum256(buf.Bytes())
@@ -402,13 +373,33 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 	if err != nil {
 		return Closed{}, err
 	}
-	on := s.flat.Load()
+	prior, err := q.PriorLifecycleInterchange(ctx, row.OpenDate)
+	if err != nil {
+		return Closed{}, err
+	}
+	lifecycles := make(map[string]*lifecycleInterchange, len(prior))
+	for _, p := range prior {
+		lifecycles[p.LifecycleID] = &lifecycleInterchange{captured: p.CapturedMinor, earned: p.EarnedMinor, refunded: p.RefundedMinor, takenBack: p.TakenBackMinor}
+	}
+	mode := s.Interchange()
 	lines := make([]fileRecord, len(records))
+	set := db.SetRecordInterchangeParams{Ids: make([]int64, 0, len(records)), Fees: make([]int64, 0, len(records))}
 	for i, r := range records {
-		fee := int64(0)
-		if r.Kind == "purchase" { // a refund carries none: the trailer has one interchange total
-			fee = interchange(r.AmountMinor, on)
+		// Same-day records count from here in seq order: their fees are not stored until the write below.
+		l := lifecycles[r.LifecycleID]
+		if l == nil {
+			l = &lifecycleInterchange{}
+			lifecycles[r.LifecycleID] = l
 		}
+		var fee int64
+		if r.Kind == "refund" {
+			fee = l.refund(r.AmountMinor)
+		} else {
+			fee = purchaseInterchange(mode, r.AmountMinor, r.Mcc, r.Presence, r.Pan)
+			l.capture(r.AmountMinor, fee)
+		}
+		set.Ids = append(set.Ids, r.ID)
+		set.Fees = append(set.Fees, fee)
 		lines[i] = fileRecord{
 			Seq: r.Seq, LifecycleID: r.LifecycleID, Kind: r.Kind, PAN: r.Pan, AmountMinor: r.AmountMinor, Currency: r.Currency,
 			InterchangeMinor: fee, Final: r.Final, MCC: r.Mcc, Merchant: r.Merchant,
@@ -416,6 +407,13 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 		if r.ApprovalCode != nil {
 			lines[i].ApprovalCode = *r.ApprovalCode
 		}
+	}
+	stored, err := q.SetRecordInterchange(ctx, set)
+	if err != nil {
+		return Closed{}, err
+	}
+	if stored != int64(len(records)) {
+		return Closed{}, fmt.Errorf("stored the interchange of %d of the %d records cut: a record was already priced", stored, len(records))
 	}
 	fileID, err := uuid.NewV7()
 	if err != nil {

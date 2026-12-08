@@ -125,6 +125,9 @@ func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) 
 	if err != nil {
 		return nil, err
 	}
+	if l.AfterPlaceHold != nil {
+		l.AfterPlaceHold(req.GetLifecycleId())
+	}
 	return &ledgerv1.PlaceHoldResponse{Hold: holdProto(hold)}, nil
 }
 

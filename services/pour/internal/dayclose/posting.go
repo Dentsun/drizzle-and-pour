@@ -47,8 +47,13 @@ func (a *Activities) PostRecords(ctx context.Context, ref FileRef) error {
 		return fmt.Errorf("list pending records of clearing file %s: %w", ref.FileID, err)
 	}
 	runID := activity.GetInfo(ctx).WorkflowExecution.RunID
-	for _, r := range records {
-		if err := a.postRecord(ctx, ref, date, runID, r); err != nil {
+	crashAt := crashRecord(a.CrashAfter, len(records))
+	for i, r := range records {
+		var crash func(key string)
+		if i+1 == crashAt {
+			crash = a.Crash
+		}
+		if err := a.postRecord(ctx, ref, date, runID, r, crash); err != nil {
 			// shortcut: a ledger refusal retries until an operator terminates the run; give it a blocked state if that happens outside tests
 			return fmt.Errorf("clearing record %s:%d: %w", ref.FileID, r.Seq, err)
 		}
@@ -56,8 +61,18 @@ func (a *Activities) PostRecords(ctx context.Context, ref FileRef) error {
 	return nil
 }
 
-// postRecord never puts the card hash in an error: the caller names the record by file and seq.
-func (a *Activities) postRecord(ctx context.Context, ref FileRef, date time.Time, runID string, r db.ClearingRecord) error {
+// crashRecord is the pending record, counted from 1, that the crash point waits for: after, or half of pending when
+// after is 0.
+func crashRecord(after, pending int) int {
+	if after > 0 {
+		return after
+	}
+	return max(1, pending/2)
+}
+
+// postRecord never puts the card hash in an error: the caller names the record by file and seq. A non-nil crash runs
+// once the ledger has the record and before pour marks it, so a restart finds it pending and posts it again by its key.
+func (a *Activities) postRecord(ctx context.Context, ref FileRef, date time.Time, runID string, r db.ClearingRecord, crash func(key string)) error {
 	now := a.Clock.Now()
 	exception := func(typ string) (outbox.Event, error) {
 		return outbox.Enveloped("clearing", ref.BusinessDate, "clearing.exception", now, otel.Traceparent(ctx), &eventsv1.ClearingException{
@@ -110,6 +125,9 @@ func (a *Activities) postRecord(ctx context.Context, ref FileRef, date time.Time
 		}
 		txID, exType = resp.GetTransaction().GetId(), exceptionType(resp.GetMatchKind(), resp.GetHold())
 	}
+	if crash != nil {
+		crash(key)
+	}
 
 	posted, err := outbox.Enveloped("clearing", ref.BusinessDate, "clearing.record.posted", now, otel.Traceparent(ctx), &eventsv1.ClearingRecordPosted{
 		BusinessDate: ref.BusinessDate, FileId: ref.FileID, Seq: r.Seq, LifecycleId: r.LifecycleID, Kind: r.Kind,
@@ -149,7 +167,7 @@ func (a *Activities) postRefund(ctx context.Context, ref FileRef, key, ledgerAcc
 	}
 	resp, err := a.Ledger.PostTransaction(ctx, &ledgerv1.PostTransactionRequest{
 		IdempotencyKey: key, Type: "refund", BusinessDate: ref.BusinessDate,
-		Entries: refundEntries(bal.GetBalance().GetAccountCode(), r.AmountMinor), Reference: reference,
+		Entries: refundEntries(bal.GetBalance().GetAccountCode(), r.AmountMinor, r.InterchangeMinor), Reference: reference,
 	})
 	if err != nil {
 		return "", fmt.Errorf("post refund: %w", err)
@@ -211,11 +229,15 @@ func cardNotFound(err error) bool {
 	return false
 }
 
-// refundEntries credits the customer the whole refund from network_payable. Refunds carry no interchange (ADR 0063),
-// so there is no interchange_revenue leg.
-func refundEntries(customerCode string, amountMinor int64) []*ledgerv1.Entry {
-	return []*ledgerv1.Entry{
-		{AccountCode: "network_payable", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: amountMinor},
-		{AccountCode: customerCode, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: amountMinor},
+// refundEntries credits the customer the whole refund: network_payable gives the amount less the take-back and
+// interchange_revenue gives the take-back (ADR 0099). The ledger refuses a zero amount, so a zero leg is left out.
+func refundEntries(customerCode string, amountMinor, takeBackMinor int64) []*ledgerv1.Entry {
+	var entries []*ledgerv1.Entry
+	if amountMinor > takeBackMinor {
+		entries = append(entries, &ledgerv1.Entry{AccountCode: "network_payable", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: amountMinor - takeBackMinor})
 	}
+	if takeBackMinor > 0 {
+		entries = append(entries, &ledgerv1.Entry{AccountCode: "interchange_revenue", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: takeBackMinor})
+	}
+	return append(entries, &ledgerv1.Entry{AccountCode: customerCode, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: amountMinor})
 }

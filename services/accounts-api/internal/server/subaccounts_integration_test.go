@@ -103,6 +103,31 @@ func TestCreateSubaccount_CreatesSubAccountCardAndPublishesSubaccountCreated(t *
 	}
 }
 
+func TestCards_SubaccountCardUsesAgentRange(t *testing.T) {
+	e := newEnv(t)
+	c := e.funded(t, "alice", 10000)
+	created := e.createSubaccount(t, http.StatusCreated, c, botBody)
+	if created.Card == nil || created.Card.Number == nil || !pan.IsAgentCard(*created.Card.Number) || !pan.Valid(*created.Card.Number) {
+		t.Fatalf("created card = %+v, want an agent-range number", created.Card)
+	}
+	var card api.Card
+	if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusCreated, "POST", movePath(created.Subaccount, "card"), c.Token, "replace-1", "")), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.Number == nil || !pan.IsAgentCard(*card.Number) || !pan.Valid(*card.Number) {
+		t.Fatalf("replacement card = %+v, want an agent-range number", card)
+	}
+}
+
+func TestCards_MainCardKeepsMainRange(t *testing.T) {
+	e := newEnv(t)
+	c := e.newCustomer(t, "alice")
+	card := e.issueCard(t, c, "card-1")
+	if card.Number == nil || pan.IsAgentCard(*card.Number) || !strings.HasPrefix(*card.Number, pan.Prefix) {
+		t.Fatalf("card number = %v, want the main range %s", card.Number, pan.Prefix)
+	}
+}
+
 func TestSubaccountCard_PublishesOnlySubaccountEvents(t *testing.T) {
 	e := newEnv(t)
 	c := e.funded(t, "alice", 10000)

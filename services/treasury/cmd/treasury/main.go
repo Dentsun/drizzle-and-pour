@@ -29,6 +29,7 @@ import (
 	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
@@ -132,7 +133,7 @@ func run(ctx context.Context) error {
 	}
 	if cfg.CrashPoint == config.CrashAfterSubmit {
 		slog.Warn("treasury: crash point set, the first settlement send exits the process", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)
-		acts.AfterSend = crashOnce(cfg.CrashMarker, os.Exit)
+		acts.AfterSend = crashpoint.Once(cfg.CrashPoint, cfg.CrashMarker, os.Exit)
 	}
 	meter := gootel.Meter("services/treasury")
 	if acts.OnUnverified, err = metrics.RegisterUnverified(meter); err != nil {
@@ -215,19 +216,4 @@ func checkRamp(ctx context.Context, node chainIDReader, provider, treasury commo
 		return errors.New("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS must not be the treasury address")
 	}
 	return nil
-}
-
-// crashOnce is the chaos test's after_submit hook: unless marker exists, it creates it and exits with code 3, so a
-// restarted process with the same configuration runs on. A marker that cannot be written means no crash, never a loop.
-func crashOnce(marker string, exit func(int)) func(string) {
-	return func(intentKey string) {
-		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // a path the operator set for the test
-		if err != nil {
-			return
-		}
-		_, _ = f.WriteString(intentKey + "\n")
-		_ = f.Close()
-		slog.Error("treasury: crash point after_submit, exiting", "intent_key", intentKey)
-		exit(3)
-	}
 }

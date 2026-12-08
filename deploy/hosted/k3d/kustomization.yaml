@@ -1,0 +1,25 @@
+# The hosted edge on a local k3d cluster, for make hosted-check and the k3d tests: the local overlay (Anvil and the
+# token Job instead of a testnet) plus the edge and the nightly jobs. The routes lose their certificate resolver, so k3d
+# never calls Let's Encrypt and Traefik serves its default certificate. The seed tops treasury up on Anvil.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s/overlays/local
+components:
+  - ../edge
+  - ../jobs
+patches:
+  - target:
+      kind: IngressRoute
+    patch: |-
+      - op: remove
+        path: /spec/tls/certResolver
+  - target:
+      kind: CronJob
+      name: demo-reset
+    patch: |-
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+        value:
+          name: DRIZZLE_CHAIN_RPC_URL
+          value: http://anvil:8545

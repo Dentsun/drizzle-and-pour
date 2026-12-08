@@ -157,6 +157,15 @@ func (s *Stack) PatchSubaccount(t testing.TB, cl APIClient, subaccountID string,
 	call(t, http.MethodPatch, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, patch, http.StatusOK, nil)
 }
 
+// CloseSubaccount starts closing a sub-account as the API client. It is closing at once; the job that returns the balance
+// and closes the card runs on a timer (one minute in accounts-api).
+func (s *Stack) CloseSubaccount(t testing.TB, cl APIClient, subaccountID string) Subaccount {
+	t.Helper()
+	var a Subaccount
+	call(t, http.MethodDelete, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, nil, http.StatusAccepted, &a)
+	return a
+}
+
 // AllocateToSubaccount moves amountMinor from the account's main balance to the sub-account as the API client.
 func (s *Stack) AllocateToSubaccount(t testing.TB, cl APIClient, subaccountID string, amountMinor int64) {
 	t.Helper()
@@ -209,6 +218,31 @@ func (s *Stack) AcquirerAuthorize(t testing.TB, merchantID, token, session strin
 	body := map[string]any{"token": token, "merchant_id": merchantID, "checkout_session_id": session, "amount_minor": amountMinor, "currency": "USD"}
 	call(t, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/authorizations", s.MerchantKey, body, want, &a)
 	return a
+}
+
+// AcquirerAuthorizeRefused sends an authorization the acquirer API refuses before any card message (HTTP 422) and returns
+// the contract's error code, such as token_rejected for a token that was already used.
+func (s *Stack) AcquirerAuthorizeRefused(t testing.TB, merchantID, token, session string, amountMinor int64) string {
+	t.Helper()
+	var e struct {
+		Error string `json:"error"`
+	}
+	body := map[string]any{"token": token, "merchant_id": merchantID, "checkout_session_id": session, "amount_minor": amountMinor, "currency": "USD"}
+	call(t, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/authorizations", s.MerchantKey, body, http.StatusUnprocessableEntity, &e)
+	return e.Error
+}
+
+// AcquirerCapture queues a purchase record for an authorization as the merchant that owns the API key. Unlike the control
+// route, this one refuses a total above the authorized amount.
+func (s *Stack) AcquirerCapture(t testing.TB, lifecycleID string, amountMinor int64, final bool) Queued {
+	t.Helper()
+	var out struct {
+		CaptureID    string `json:"capture_id"`
+		BusinessDate string `json:"business_date"`
+	}
+	body := map[string]any{"lifecycle_id": lifecycleID, "amount_minor": amountMinor, "final": final}
+	call(t, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/captures", s.MerchantKey, body, http.StatusCreated, &out)
+	return Queued{ID: out.CaptureID, LifecycleID: lifecycleID, BusinessDate: out.BusinessDate}
 }
 
 // NewSession returns a fresh checkout session ID.

@@ -1,6 +1,10 @@
 # Secrets: never committed. Use env.example (no leading dot) for examples.
 .env
 .env.*
+# The hosted Secrets' values (make hosted-secrets)
+deploy/hosted/.secrets/
+# The Compose fallback's cron output
+deploy/hosted/compose/nightly.log
 
 # Machine-specific Claude Code files
 CLAUDE.local.md

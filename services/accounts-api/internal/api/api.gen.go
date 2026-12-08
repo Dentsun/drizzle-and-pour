@@ -636,6 +636,9 @@ type IdempotencyKey = string
 // SubaccountId defines model for SubaccountId.
 type SubaccountId = openapi_types.UUID
 
+// RateLimited defines model for RateLimited.
+type RateLimited = Error
+
 // IssueCardParams defines parameters for IssueCard.
 type IssueCardParams struct {
 	// IdempotencyKey 1 to 255 characters.

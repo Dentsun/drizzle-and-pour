@@ -2,7 +2,7 @@
 
 A stablecoin-settled card issuer processor. It approves card taps in real time against its own double-entry ledger (Drizzle) and pays the card network in USDC at day end (Pour). The customer sees a USD account and a normal card; USDC only moves underneath.
 
-> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4) and on-chain settlement with reconciliation (M5) and USD account mode with a simulated bank, ACH and the just-in-time ramp (M6) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). Testnet only, no real cards or money.
+> Status: the ledger, authorization (M1, M2), clearing (M3), treasury (M4), on-chain settlement with reconciliation (M5), USD account mode with a simulated bank, ACH and the just-in-time ramp (M6) are built and run end to end on a local chain (Anvil with a mock USDC) and a simulated bank (bank-sim). The M7 work (agent sub-accounts, interchange rules, crash tests, the hosted setup) is built; the hosted setup's k3d check and the VM install are still to run (see `docs/hosting.md`). Testnet only, no real cards or money.
 
 ## Two paths: Drizzle and Pour
 
@@ -119,9 +119,9 @@ sequenceDiagram
   O->>PR: CloseDay(business date)
   PR->>N: fetch clearing file
   PR->>P: ResolveCard per record
-  PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund
+  PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund (its interchange take-back posts on the same transaction)
   PR->>L: ExpireHolds (as of the end of the business date)
-  PR->>PR: compute the day's net (purchases - refunds - interchange)
+  PR->>PR: compute the day's net (purchases - refunds - interchange, where the interchange is net of refunds' take-backs)
   PR->>N: fetch the settlement advice, compare its net
   Note over PR: net zero: settled, nothing paid. Negative: receivable. Either way straight to recon
   PR->>T: EnsureLiquidity (liq:date): net plus buffer on chain?
@@ -154,9 +154,10 @@ apps/            dashboard, drizzlectl
 platform/        shared Go packages, no business rules
 proto/, gen/     gRPC and event contracts, generated code
 contracts/       Foundry project for the mock USDC token
-deploy/          Docker Compose and k3s manifests
-test/            end-to-end, chaos, load and browser (ui) suites
+deploy/          Docker Compose, the Kustomize manifests (k8s) and the hosted overlay (hosted)
+test/            end-to-end, chaos, load, manifest, documentation and browser (ui) suites
 docs/adr/        architecture decision records
+docs/            the demo script, the acceptance scenarios by test name, and the hosting convention
 ```
 
 Boundary rules are in [AGENTS.md](AGENTS.md).
@@ -165,13 +166,17 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 
 - ISO 8583 authorizations (0100/0110, 0400/0410) over TCP, with holds, duplicate handling and concurrency safety
 - Full card lifecycle: tips, incrementals, partial and multiple clearings, force posts, hold expiry, reversals, refunds
-- Daily net settlement paid in USDC on Base Sepolia, with confirmation tracking
+- Interchange the way an issuer earns it: `network-sim` prices each purchase at the day's cut from a rule table (agent card, small ticket, merchant category, card presence), and a refund takes back its share of its purchase's interchange, to the cent. The rates are modelled, not real. Sub-account cards come from their own number range (`999943`), which is how the network recognises an agent card
+- Daily net settlement paid in USDC on Base Sepolia, with confirmation tracking; the net is purchases less refunds less interchange, and it matches the network's advice to the cent
 - USD account mode: fund by mock ACH or by sending testnet USDC, with just-in-time ramp behind the scenes
 - Daily three-way reconciliation (ledger, clearing, chain) with an exception queue
-- Idempotency and crash safety: no double hold, posting or on-chain transfer
-- Demo surface: web dashboard and the `drizzlectl` CLI
+- Idempotency and crash safety: no double hold, posting or on-chain transfer, shown by chaos tests that kill treasury, the ledger and pour at a chosen point
+- Agent sub-accounts, with their own card range, rules and an acquirer API that an outside merchant uses
+- Demo surface: web dashboard and the `drizzlectl` CLI, and a hosted setup on one VM
 
 ## Run the demo
+
+For the video, [docs/demo-script.md](docs/demo-script.md) has the steps, what to say, and the test behind each; [docs/scenarios.md](docs/scenarios.md) lists every acceptance scenario by test name.
 
 `make demo` starts the whole local stack in Compose (Postgres, Kafka, Temporal, the observability stack, Anvil with the mock token and every service), builds `drizzlectl` into `bin/` and runs [`scripts/demo.sh`](scripts/demo.sh). It needs Docker, Make and a POSIX shell (Git Bash on Windows). The script calls `drizzlectl` and nothing else, and tells one story ([ADR 0093](docs/adr/0093-make-demo-is-a-script-over-drizzlectl.md)):
 
@@ -185,13 +190,19 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 
 Running it again is safe. Sign-up replays by email, the bank transfer, the coffee tap and the clearing record carry keys derived from Ada's account and card, and the closed day is remembered, so the second run repeats the checks and changes nothing. The API shows a card number once, so the script keeps the card, the password and the closed day in an owner-only file under `~/.config/drizzlectl-demo/` (set `DRIZZLE_DEMO_STATE` to move it). After `make down STACKS="postgres kafka temporal obs chain services"` the file no longer matches the new database, and the story starts over. `make demo-check` checks the script's syntax and line endings and runs as part of `make test`.
 
-## Planned stack
+## Host the demo
+
+`docs/hosting.md` is the convention; `deploy/hosted` is the overlay (see its [README](deploy/hosted/README.md)). One command takes a bare Ubuntu arm64 VM to Drizzle, Allowance and Shop3 on one k3s node: `deploy/hosted/install/deploy.sh` ([install README](deploy/hosted/install/README.md)), after `make hosted-secrets` writes the Secrets and prints the basic-auth password once. A host where k3s does not fit runs the same stack on Compose behind Caddy (`deploy/hosted/compose/install.sh`).
+
+Public: the dashboard, `accounts-api`, the acquirer API on `network-sim` and read-only Grafana. Behind one basic-auth password: the Temporal UI, the rest of `network-sim` and the dashboard's `/ops`. No route: everything else, with the ops gRPC of `pour` and `recon` checking basic auth inside the service. The table in `docs/hosting.md` is the only list of exposed paths (read it for the detail), and `test/k8s` fails when the manifests and that table differ. A nightly job resets the demo databases and seeds Ada's story, and a second one sends load. The k3d check, the VM install, Let's Encrypt and the Base Sepolia settlement have not been run, and `docs/hosting.md` lists what else.
+
+## Stack
 
 Go monorepo, PostgreSQL, gRPC, Kafka with a transactional outbox, Temporal workflows, `moov-io/iso8583`, `go-ethereum` with Anvil, SoftHSM2 for keys, and OpenTelemetry with Grafana.
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, sub-accounts and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, sub-accounts and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `make test-chaos` runs the crash tests on a fresh stack: it kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second) and checks that the money still moves once. `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
 
 ## Roadmap
 
@@ -204,7 +215,7 @@ CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit an
 | M4 | Treasury |
 | M5 | Settlement and reconciliation (Pour, part 2) |
 | M6 | USD account mode |
-| M7 | Demo and deploy |
+| M7 | Demo and deploy (built; the k3d check, the VM install and testnet runs are still to do) |
 
 ## Out of scope for v1
 

@@ -1,5 +1,5 @@
 # ADR 0011: fail when a component directory has no depguard rule.
-.PHONY: check-boundaries check-contracts
+.PHONY: check-boundaries check-contracts check-scripts
 check-boundaries:
 	@bash scripts/check-boundaries.sh
 
@@ -12,4 +12,11 @@ check-contracts:
 	done; \
 	exit $$status
 
-lint: check-boundaries check-contracts
+# Every tracked shell script must parse, with the shell its shebang names (sh -n alone would reject a bash script).
+check-scripts:
+	@status=0; for f in $$(git ls-files '*.sh'); do \
+		case "$$(head -n 1 "$$f")" in *bash*) sh=bash ;; *) sh=sh ;; esac; \
+		$$sh -n "$$f" || { echo "check-scripts: $$f does not parse as $$sh"; status=1; }; \
+	done; exit $$status
+
+lint: check-boundaries check-contracts check-scripts

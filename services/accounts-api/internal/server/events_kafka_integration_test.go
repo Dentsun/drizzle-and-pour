@@ -55,7 +55,7 @@ func TestEvents_ReachKafkaThroughDebezium(t *testing.T) {
 	}
 	t.Cleanup(appPool.Close)
 	fake, client := accountstest.StartFakeLedger(t)
-	srv, err := server.New(appPool, client, &fakeTreasury{}, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)))
+	srv, err := server.New(appPool, client, &fakeTreasury{}, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)), server.Edge{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,13 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"math"
-	"net"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
-	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/db"
 )
 
@@ -22,61 +20,11 @@ const (
 	// tokenBurst and tokenInterval are the payment-token limit per client and merchant: a burst of 10, then 20 a minute.
 	tokenBurst    = 10
 	tokenInterval = 3 * time.Second
-	// maxBuckets bounds the limiter's memory. At the cap, buckets that have refilled are dropped, at most once per
-	// tokenInterval so a stream of new keys cannot turn every call into a full scan under the lock; if none has refilled,
-	// a new key waits, since merchant IDs only need to be well formed and one client could otherwise make keys at will.
-	maxBuckets = 100_000
 )
 
-// limiter is a token bucket per key, kept as the time the bucket would next be full (GCRA).
-type limiter struct {
-	clock  clock.Clock
-	mu     sync.Mutex
-	full   map[string]time.Time
-	pruned time.Time
-}
-
-func newLimiter(clk clock.Clock) *limiter {
-	return &limiter{clock: clk, full: map[string]time.Time{}}
-}
-
-// allow takes one call from key's bucket, or says how long until one is free.
-func (l *limiter) allow(key string) (time.Duration, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.clock.Now()
-	at := l.full[key]
-	if at.Before(now) {
-		at = now
-	}
-	if wait := at.Sub(now) - (tokenBurst-1)*tokenInterval; wait > 0 {
-		return wait, false
-	}
-	if _, known := l.full[key]; !known && len(l.full) >= maxBuckets {
-		if now.Sub(l.pruned) >= tokenInterval {
-			l.pruned = now
-			for k, t := range l.full {
-				if !t.After(now) {
-					delete(l.full, k)
-				}
-			}
-		}
-		if len(l.full) >= maxBuckets {
-			return tokenInterval, false
-		}
-	}
-	l.full[key] = at.Add(tokenInterval)
-	return 0, true
-}
-
 // clientIP is the connection's address. A forwarded-for header is not read: the caller writes it.
-// shortcut: behind a proxy every caller shares the proxy's address; read the proxy's header once one is deployed.
-func clientIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
+// shortcut: behind a proxy every caller shares the proxy's address; pass the proxy's prefixes to ratelimit.ClientIP once one is deployed.
+func clientIP(r *http.Request) string { return ratelimit.ClientIP(r, nil) }
 
 func rateLimited(wait time.Duration) (reply, string) {
 	return errorReply(http.StatusTooManyRequests, "rate_limited", "too many payment token requests"), strconv.Itoa(int(math.Ceil(wait.Seconds())))
@@ -137,7 +85,7 @@ func (h *Handler) admitToken(w http.ResponseWriter, r *http.Request, merchant st
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 	}
-	if wait, ok := h.tokens.allow(clientIP(r) + "|" + merchant); !ok {
+	if wait, ok := h.tokens.Allow(clientIP(r) + "|" + merchant); !ok {
 		refusal, retry := rateLimited(wait)
 		w.Header().Set("Retry-After", retry)
 		write(w, refusal, false)

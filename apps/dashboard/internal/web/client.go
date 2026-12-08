@@ -122,6 +122,12 @@ type client struct {
 // call sends one JSON request and decodes a 2xx reply into out. An error never repeats the request body, which holds a
 // password on sign-up and log-in.
 func (c *client) call(ctx context.Context, method, path, bearer, idemKey string, in, out any) error {
+	return c.callFor(ctx, "", method, path, bearer, idemKey, in, out)
+}
+
+// callFor is call on behalf of a browser: forwardedFor (ratelimit.ForwardedFor of its request) names it to accounts-api,
+// which limits sign-up and log-in per client address (ADR 0104).
+func (c *client) callFor(ctx context.Context, forwardedFor, method, path, bearer, idemKey string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -140,6 +146,9 @@ func (c *client) call(ctx context.Context, method, path, bearer, idemKey string,
 	}
 	if idemKey != "" {
 		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	if forwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", forwardedFor)
 	}
 	resp, err := c.http.Do(req) //nolint:gosec // G704: see above
 	if err != nil {
@@ -164,13 +173,13 @@ func (c *client) call(ctx context.Context, method, path, bearer, idemKey string,
 	return nil
 }
 
-func (c *client) signUp(ctx context.Context, in signUpRequest, idemKey string) error {
-	return c.call(ctx, http.MethodPost, "/v1/customers", "", idemKey, in, nil)
+func (c *client) signUp(ctx context.Context, forwardedFor string, in signUpRequest, idemKey string) error {
+	return c.callFor(ctx, forwardedFor, http.MethodPost, "/v1/customers", "", idemKey, in, nil)
 }
 
-func (c *client) logIn(ctx context.Context, cr credentials) (session, error) {
+func (c *client) logIn(ctx context.Context, forwardedFor string, cr credentials) (session, error) {
 	var s session
-	err := c.call(ctx, http.MethodPost, "/v1/sessions", "", "", cr, &s)
+	err := c.callFor(ctx, forwardedFor, http.MethodPost, "/v1/sessions", "", "", cr, &s)
 	return s, err
 }
 

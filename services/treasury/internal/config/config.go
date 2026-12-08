@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 )
@@ -135,12 +136,8 @@ func Load() (Config, error) {
 		}
 		cfg.CapitalSources = append(cfg.CapitalSources, common.HexToAddress(a))
 	}
-	cfg.CrashPoint, cfg.CrashMarker = os.Getenv("DRIZZLE_TREASURY_CRASH_POINT"), os.Getenv("DRIZZLE_TREASURY_CRASH_MARKER")
-	switch {
-	case cfg.CrashPoint != "" && cfg.CrashPoint != CrashAfterSubmit:
-		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT must be empty or %s", CrashAfterSubmit)
-	case cfg.CrashPoint != "" && cfg.CrashMarker == "":
-		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT needs DRIZZLE_TREASURY_CRASH_MARKER, the file that stops it firing twice")
+	if cfg.CrashPoint, cfg.CrashMarker, err = crashpoint.Load("DRIZZLE_TREASURY", CrashAfterSubmit); err != nil {
+		return Config{}, err
 	}
 	cfg.RampBankSimURL = env("DRIZZLE_TREASURY_RAMP_BANK_SIM_URL", "http://127.0.0.1:9161")
 	if p := os.Getenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS"); p != "" {

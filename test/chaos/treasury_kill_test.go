@@ -7,11 +7,9 @@ package chaos
 
 import (
 	"context"
-	"errors"
 	"math/big"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +21,7 @@ import (
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/anviltest"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/usdc"
 	"github.com/Dentsun/drizzle-and-pour/test/e2e/harness"
 )
@@ -31,7 +30,6 @@ const (
 	coffeeShop  = "SIMCOFFEE000001"
 	purchase    = 2345
 	floatCents  = 200_000
-	crashExit   = 3 // treasury's after_submit exit code
 	settleAfter = 6 * time.Minute
 )
 
@@ -40,31 +38,9 @@ const (
 // treasury, of net*10_000 base units, whose hash is the one treasury and pour name (INV-7). The trial balance is zero
 // and recon finds nothing.
 func TestChaos_TreasuryKilledAfterSubmit_OneTransfer(t *testing.T) {
-	if os.Getenv(harness.ExternalEnv) == "1" {
-		t.Skip("host mode only: the harness must own treasury's process to kill and restart it")
-	}
-	marker := filepath.Join(t.TempDir(), "treasury-crashed")
-	// Every host process inherits these; only treasury reads them.
-	t.Setenv("DRIZZLE_TREASURY_CRASH_POINT", "after_submit")
-	t.Setenv("DRIZZLE_TREASURY_CRASH_MARKER", marker)
-
+	s, marker := startCrashing(t, "DRIZZLE_TREASURY", "after_submit")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	s, err := harness.Start(ctx)
-	cancel()
-	switch {
-	case errors.Is(err, harness.ErrInfraDown) && os.Getenv("CI") == "":
-		t.Skip(err)
-	case err != nil:
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Stop)
-	t.Cleanup(func() {
-		if t.Failed() {
-			s.Dump(os.Stderr)
-		}
-	})
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-	err = s.FundTreasury(ctx, floatCents)
+	err := s.FundTreasury(ctx, floatCents)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +74,8 @@ func TestChaos_TreasuryKilledAfterSubmit_OneTransfer(t *testing.T) {
 	date := cut.BusinessDate
 
 	code, err := s.WaitExited("treasury", 4*time.Minute)
-	if err != nil || code != crashExit {
-		t.Fatalf("treasury: exit %d, %v; want the crash point's exit %d", code, err, crashExit)
+	if err != nil || code != crashpoint.ExitCode {
+		t.Fatalf("treasury: exit %d, %v; want the crash point's exit %d", code, err, crashpoint.ExitCode)
 	}
 	if fired, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(fired)) != "settlement:"+date { //nolint:gosec // the test's own temporary file
 		t.Fatalf("crash marker %q (%v), want settlement:%s", fired, err, date)

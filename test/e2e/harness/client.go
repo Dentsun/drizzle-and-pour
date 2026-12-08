@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -106,19 +107,28 @@ func callWithin(t testing.TB, timeout time.Duration, method, url, bearer string,
 // callRaw is call with an explicit Idempotency-Key on a POST (a new one when key is empty); it also returns the raw reply body.
 func callRaw(t testing.TB, timeout time.Duration, method, url, bearer, key string, body any, want int, into any) []byte {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	got, err := send(ctx, method, url, bearer, key, body, want, into)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// send is callRaw's request, returning its failure instead of failing a test, for use off the test's goroutine.
+func send(ctx context.Context, method, url, bearer, key string, body any, want int, into any) ([]byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if method == http.MethodPost {
@@ -132,19 +142,19 @@ func callRaw(t testing.TB, timeout time.Duration, method, url, bearer, key strin
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s: %v", method, url, err)
+		return nil, fmt.Errorf("%s %s: %w", method, url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	got, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != want {
-		t.Fatalf("%s %s: status %d, want %d: %s", method, url, resp.StatusCode, want, got)
+		return got, fmt.Errorf("%s %s: status %d, want %d: %s", method, url, resp.StatusCode, want, got)
 	}
 	if into != nil {
 		if err := json.Unmarshal(got, into); err != nil {
-			t.Fatalf("%s %s: %v: %s", method, url, err, got)
+			return got, fmt.Errorf("%s %s: %w: %s", method, url, err, got)
 		}
 	}
-	return got
+	return got, nil
 }
 
 // NewCustomer signs a customer up and logs in.
@@ -239,6 +249,15 @@ func (s *Stack) Authorize(t testing.TB, card Card, amountMinor int64, merchantID
 	body := map[string]any{"pan": card.Number, "expiry": card.Expiry, "amount_minor": amountMinor, "merchant_id": merchantID}
 	call(t, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, http.StatusOK, &o)
 	return o
+}
+
+// AuthorizeKeyed is Authorize under the caller's Idempotency-Key, so sending it again replays the first reply. It returns
+// an error instead of failing the test, so a burst can call it from many goroutines.
+func (s *Stack) AuthorizeKeyed(ctx context.Context, key string, card Card, amountMinor int64, merchantID string) (Outcome, error) {
+	var o Outcome
+	body := map[string]any{"pan": card.Number, "expiry": card.Expiry, "amount_minor": amountMinor, "merchant_id": merchantID}
+	_, err := send(ctx, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", key, body, http.StatusOK, &o)
+	return o, err
 }
 
 // Reverse sends one 0400 through network-sim.

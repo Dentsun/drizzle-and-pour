@@ -32,6 +32,7 @@ import (
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 )
 
 // ErrInfraDown means Postgres, Kafka, Kafka Connect, Temporal, Anvil or the signer is not reachable: the Compose stack is not up.
@@ -115,6 +116,10 @@ type proc struct {
 // ExternalEnv, set to 1, makes Start use the services that are already running instead of starting its own.
 const ExternalEnv = "DRIZZLE_E2E_EXTERNAL"
 
+// suiteIPBurst is accounts-api's per-address sign-up and log-in burst for a test run (DRIZZLE_ACCOUNTS_IP_BURST); make
+// test-e2e passes the same value to the Compose stack it attaches to.
+const suiteIPBurst = "10000"
+
 // Start builds and starts ledger, policy, accounts-api, card-auth, network-sim, bank-sim, pour, treasury and recon, in
 // that order, and waits for each to listen. Call Stop when done. It returns ErrInfraDown when the Compose stack (Postgres, Kafka, Connect, Temporal, Anvil
 // or the signer) is missing.
@@ -157,6 +162,8 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"accounts-api", "./services/accounts-api/cmd/accounts-api", accountsAddr, []string{
 			"DRIZZLE_ACCOUNTS_ADDR=" + accountsAddr, "DRIZZLE_ACCOUNTS_JWT_KEY=" + jwtKey, "DRIZZLE_PAN_HMAC_KEY=" + panKey, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr,
 			"DRIZZLE_ACCOUNTS_BANK_WEBHOOK_SECRET=" + webhookSecret, "DRIZZLE_TREASURY_TARGET=" + treasuryAddr,
+			// Every customer signs up and logs in from this one address; the suites make more than the per-address burst.
+			"DRIZZLE_ACCOUNTS_IP_BURST=" + suiteIPBurst,
 			"DRIZZLE_KAFKA_BROKERS=" + net.JoinHostPort("localhost", envOr("DRIZZLE_KAFKA_PORT", "19092")),
 		}},
 		{"card-auth", "./services/card-auth/cmd/card-auth", cardAuthAddr, []string{
@@ -220,6 +227,10 @@ func Start(ctx context.Context) (*Stack, error) {
 		s.Stop()
 		return nil, err
 	}
+	if err := s.interchangeOff(ctx); err != nil {
+		s.Stop()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -246,6 +257,10 @@ func attach(ctx context.Context) (*Stack, error) {
 		s.Stop()
 		return nil, err
 	}
+	if err := s.interchangeOff(ctx); err != nil {
+		s.Stop()
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -259,17 +274,25 @@ func shopKeyFrom(list string) (string, error) {
 	return "", fmt.Errorf("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS has no %s entry (make test-e2e sets it)", shopMerchantID)
 }
 
+// dialClients connects to the services' gRPC. Calls to pour and recon carry DRIZZLE_OPS_USER and DRIZZLE_OPS_PASSWORD
+// when they are set, so a stack that requires ops auth is reachable too.
 func (s *Stack) dialClients() error {
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return err
+	}
+	none := grpc.EmptyDialOption{}
 	for _, c := range []struct {
 		target string
+		auth   grpc.DialOption
 		set    func(*grpc.ClientConn)
 	}{
-		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
-		{pourAddr, func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
-		{treasuryAddr, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
-		{reconAddr, func(c *grpc.ClientConn) { s.Recon = reconv1.NewReconServiceClient(c) }},
+		{ledgerAddr, none, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
+		{pourAddr, opsAuth.DialOption(), func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
+		{treasuryAddr, none, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
+		{reconAddr, opsAuth.DialOption(), func(c *grpc.ClientConn) { s.Recon = reconv1.NewReconServiceClient(c) }},
 	} {
-		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()), c.auth)
 		if err != nil {
 			return err
 		}

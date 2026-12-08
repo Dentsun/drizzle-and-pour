@@ -145,27 +145,114 @@ func TestScenario_HoldExpiry(t *testing.T) {
 	wantNoHolds(t, cust)
 }
 
-// Refund: a $5.40 refund of a cleared purchase credits the customer $5.40 and takes $5.40 off the day's net.
+// withInterchange sets network-sim's interchange mode for the test and puts back "off", the mode every run starts in.
+func withInterchange(t *testing.T, mode string) {
+	t.Helper()
+	stack.SetInterchange(t, mode)
+	t.Cleanup(func() { stack.SetInterchange(t, "off") })
+}
+
+// wantDayNet checks that pour, the network's advice and the close reply agree on a closed day's net.
+func wantDayNet(t *testing.T, d harness.Day, want int64) {
+	t.Helper()
+	if got, advice := d.Batch.GetNetMinor(), stack.SettlementAdviceNet(t, d.BusinessDate); got != want || advice != want || d.NetMinor != want {
+		t.Errorf("%s net: pour %d, advice %d, close reply %d, want %d in all three", d.BusinessDate, got, advice, d.NetMinor, want)
+	}
+}
+
+// Refund: a $5.40 purchase earns 12 cents of interchange under the rule table (small ticket, 1.55% + 4 cents). A $5.40
+// refund of it credits the customer $5.40, takes the 12 cents back, and takes $5.28 off the day's net.
 func TestScenario_Refund(t *testing.T) {
+	withInterchange(t, "rules")
 	cust, c := funded(t, 10000)
 	tap := tapped(t, c, 540)
 	stack.Capture(t, tap.LifecycleID, 540, true)
 	bought := closedDay(t)
 	wantBalance(t, cust, 9460, 0)
-	if bought.Batch.GetNetMinor() != 540 || bought.NetMinor != 540 {
-		t.Errorf("the purchase day's net is pour %d, network-sim %d, want 540", bought.Batch.GetNetMinor(), bought.NetMinor)
-	}
+	wantDayNet(t, bought, 528)
 
 	stack.Refund(t, tap.LifecycleID, 540)
 	refunded := closedDay(t)
 	refund := stack.RecordFor(t, refunded.BusinessDate, tap.LifecycleID)
-	if refund.GetKind() != "refund" || refund.GetStatus() != "posted" || refund.GetAmountMinor() != 540 || refund.GetLedgerTransactionId() == "" {
-		t.Errorf("refund record %+v, want a posted refund of 540", refund)
+	if refund.GetKind() != "refund" || refund.GetStatus() != "posted" || refund.GetAmountMinor() != 540 || refund.GetInterchangeMinor() != 12 || refund.GetLedgerTransactionId() == "" {
+		t.Errorf("refund record %+v, want a posted refund of 540 taking back 12", refund)
 	}
 	wantBalance(t, cust, 10000, 0)
-	if refunded.Batch.GetNetMinor() != -540 || refunded.NetMinor != -540 {
-		t.Errorf("the refund day's net is pour %d, network-sim %d, want -540: 540 lower than a day without it", refunded.Batch.GetNetMinor(), refunded.NetMinor)
+	wantDayNet(t, refunded, -528)
+	if tb := stack.TrialBalance(t); !tb.Balanced {
+		t.Errorf("trial balance %+v after the refund, want balanced (INV-2)", tb)
 	}
+}
+
+// Take-back on the file: a $20.00 purchase at the coffee shop earns 34 cents (category, 1.19% + 10 cents) and a $5.40 one
+// earns 12 (small ticket). The next day's partial refund of the first takes back its half-up share, 9 of 34, and the full
+// refund of the second takes back all 12; the file's refund lines carry those, and its trailer holds the purchases'
+// interchange less them. Interchange goes off before the refunds, and they still take back the stored values. The last
+// $15.00 of the first takes back the remaining 25, so the take-backs sum to the 34 it earned.
+func TestScenario_InterchangeRules_TakeBackOnTheFile(t *testing.T) {
+	withInterchange(t, "rules")
+	cust, c := funded(t, 10000)
+	big, small := tapped(t, c, 2000), tapped(t, c, 540)
+	stack.Capture(t, big.LifecycleID, 2000, true)
+	stack.Capture(t, small.LifecycleID, 540, true)
+
+	bought := closedDay(t)
+	wantRecord(t, bought, big.LifecycleID, "purchase", 2000, "matched")
+	wantRecord(t, bought, small.LifecycleID, "purchase", 540, "matched")
+	wantEarned := map[string]int64{big.LifecycleID: 34, small.LifecycleID: 12}
+	for _, r := range stack.Records(t, bought.BusinessDate) {
+		if r.GetInterchangeMinor() != wantEarned[r.GetLifecycleId()] {
+			t.Errorf("purchase %s earned %d, want %d", r.GetLifecycleId(), r.GetInterchangeMinor(), wantEarned[r.GetLifecycleId()])
+		}
+	}
+	wantDayNet(t, bought, 2540-46)
+	wantBalance(t, cust, 7460, 0)
+
+	stack.SetInterchange(t, "off")
+	stack.Refund(t, big.LifecycleID, 500)
+	stack.Refund(t, small.LifecycleID, 540)
+	partial := closedDay(t)
+	file := stack.ClearingFile(t, partial.BusinessDate)
+	wantTakeBack := map[string]int64{big.LifecycleID: 9, small.LifecycleID: 12}
+	if len(file.Records) != 2 {
+		t.Fatalf("file of %s has %d records, want 2 refunds", partial.BusinessDate, len(file.Records))
+	}
+	for _, r := range file.Records {
+		if r.Kind != "refund" || r.InterchangeMinor != wantTakeBack[r.LifecycleID] {
+			t.Errorf("file line %+v, want a refund taking back %d", r, wantTakeBack[r.LifecycleID])
+		}
+		if rec := wantRefundRecord(t, partial, r.LifecycleID); rec.GetInterchangeMinor() != r.InterchangeMinor {
+			t.Errorf("pour recorded a take-back of %d for %s, the file says %d", rec.GetInterchangeMinor(), r.LifecycleID, r.InterchangeMinor)
+		}
+	}
+	wantTrailer := harness.FileTrailer{RecordCount: 2, PurchasesMinor: 0, RefundsMinor: 1040, InterchangeMinor: -21, NetMinor: -1040 + 21}
+	if file.Trailer != wantTrailer {
+		t.Errorf("trailer %+v, want %+v", file.Trailer, wantTrailer)
+	}
+	wantDayNet(t, partial, -1019)
+	wantBalance(t, cust, 8500, 0)
+
+	stack.Refund(t, big.LifecycleID, 1500)
+	rest := closedDay(t)
+	file = stack.ClearingFile(t, rest.BusinessDate)
+	if len(file.Records) != 1 || file.Records[0].Kind != "refund" || file.Records[0].InterchangeMinor != 25 || file.Trailer.InterchangeMinor != -25 {
+		t.Errorf("file of %s: %+v, want one refund taking back 25 and a trailer interchange of -25", rest.BusinessDate, file)
+	}
+	wantDayNet(t, rest, -1500+25)
+	wantBalance(t, cust, 10000, 0)
+	if tb := stack.TrialBalance(t); !tb.Balanced {
+		t.Errorf("trial balance %+v after the refunds, want balanced (INV-2)", tb)
+	}
+}
+
+// wantRefundRecord checks the posted refund record of a lifecycle on a closed day and returns it.
+func wantRefundRecord(t *testing.T, d harness.Day, lifecycleID string) *pourv1.ClearingRecord {
+	t.Helper()
+	r := stack.RecordFor(t, d.BusinessDate, lifecycleID)
+	if r.GetKind() != "refund" || r.GetStatus() != "posted" || r.GetLedgerTransactionId() == "" {
+		t.Errorf("record %+v, want a posted refund with its ledger transaction", r)
+	}
+	return r
 }
 
 // Bad control total: a file whose trailer total is wrong is rejected before anything posts; once the network serves the
@@ -194,21 +281,19 @@ func TestScenario_BadControlTotal(t *testing.T) {
 	wantBalance(t, cust, 9550, 0)
 }
 
-// Interchange on: the flat rate takes $0.13 of a $5.40 purchase, and pour's net equals the network's advice.
+// Interchange on: the rule table takes $0.12 of a $5.40 tap (small ticket: 1.55% is 8.37 cents, 8 rounded, plus 4), and
+// pour's net equals the network's advice.
 func TestScenario_InterchangeOn(t *testing.T) {
-	stack.SetInterchange(t, "flat")
-	t.Cleanup(func() { stack.SetInterchange(t, "off") })
+	withInterchange(t, "rules")
 	cust, c := funded(t, 10000)
 	tap := tapped(t, c, 540)
 	stack.Capture(t, tap.LifecycleID, 540, true)
 
 	d := closedDay(t)
-	if r := wantRecord(t, d, tap.LifecycleID, "purchase", 540, "matched"); r.GetInterchangeMinor() != 13 {
-		t.Errorf("interchange %d, want 13", r.GetInterchangeMinor())
+	if r := wantRecord(t, d, tap.LifecycleID, "purchase", 540, "matched"); r.GetInterchangeMinor() != 12 {
+		t.Errorf("interchange %d, want 12", r.GetInterchangeMinor())
 	}
-	if got, advice := d.Batch.GetNetMinor(), stack.SettlementAdviceNet(t, d.BusinessDate); got != 527 || got != advice || got != d.NetMinor {
-		t.Errorf("net: pour %d, advice %d, close reply %d, want 527 in all three", got, advice, d.NetMinor)
-	}
+	wantDayNet(t, d, 528)
 	wantBalance(t, cust, 9460, 0)
 }
 

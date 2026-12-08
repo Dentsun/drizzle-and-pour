@@ -1,0 +1,131 @@
+# The public surface (docs/hosting.md lists every route; test/k8s fails on any route the table lacks). One route per
+# IngressRoute, all on websecure with Let's Encrypt (`le`). Control paths sit behind control-auth: network-sim's
+# control API (everything but /v1/acquirer/) and the Temporal UI. Nothing routes to the ops gRPC of pour and recon, nor
+# to any other internal service. Every priority is explicit: a longer prefix on a host outranks its catch-all, so
+# neither swallows the other.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: control-auth
+  namespace: drizzle
+spec:
+  basicAuth:
+    # One key, users: htpasswd lines (ops:<apr1 hash>) from make hosted-secrets. Traefik keeps only the hash.
+    secret: drizzle-edge-auth
+    # The password stops at the edge: the backends never see it.
+    removeHeader: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dashboard
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      # The ops pages under /ops keep the dashboard's own basic auth (DRIZZLE_DASHBOARD_OPS_AUTH).
+      match: Host(`drizzle.localhost`)
+      priority: 10
+      services:
+        - name: dashboard
+          port: 8092
+  tls:
+    certResolver: le
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: accounts-api
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`accounts.drizzle.localhost`)
+      priority: 10
+      services:
+        - name: accounts-api
+          port: 8090
+  tls:
+    certResolver: le
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: network-sim-acquirer
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      # The acquirer API is public: merchants authenticate with their own API key.
+      match: Host(`network.drizzle.localhost`) && PathPrefix(`/v1/acquirer/`)
+      priority: 100
+      services:
+        - name: network-sim
+          port: 8091
+  tls:
+    certResolver: le
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: network-sim-control
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`network.drizzle.localhost`)
+      priority: 10
+      middlewares:
+        - name: control-auth
+      services:
+        - name: network-sim
+          port: 8091
+  tls:
+    certResolver: le
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: temporal-ui
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`temporal.drizzle.localhost`)
+      priority: 10
+      middlewares:
+        - name: control-auth
+      services:
+        - name: temporal-ui
+          port: 8080
+  tls:
+    certResolver: le
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: grafana
+  namespace: drizzle
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      # Anonymous Viewer only (grafana.yaml): no log-in, no admin, dashboards from files.
+      match: Host(`grafana.drizzle.localhost`)
+      priority: 10
+      services:
+        - name: grafana
+          port: 3000
+  tls:
+    certResolver: le

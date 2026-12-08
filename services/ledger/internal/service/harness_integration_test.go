@@ -40,12 +40,18 @@ func newEnv(t *testing.T) *env {
 // serve runs the service on pool behind a real listener and returns a client that calls it.
 func serve(t *testing.T, pool *pgxpool.Pool) ledgerv1.LedgerServiceClient {
 	t.Helper()
+	return serveLedger(t, service.New(pool))
+}
+
+// serveLedger is serve for a Ledger the test has set up, a hook on it for instance.
+func serveLedger(t *testing.T, l *service.Ledger) ledgerv1.LedgerServiceClient {
+	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := grpcx.NewServer()
-	ledgerv1.RegisterLedgerServiceServer(srv.Server, service.New(pool))
+	ledgerv1.RegisterLedgerServiceServer(srv.Server, l)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx, lis); close(done) }()

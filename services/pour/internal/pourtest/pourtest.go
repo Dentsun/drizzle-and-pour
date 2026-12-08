@@ -184,10 +184,11 @@ func File(t *testing.T, headerDate string, records []Record, spoil func(*Trailer
 		}{"record", r})
 		if r.Kind == "refund" {
 			tr.RefundsMinor += r.AmountMinor
+			tr.InterchangeMinor -= r.InterchangeMinor // a refund's interchange is its take-back (ADR 0099)
 		} else {
 			tr.PurchasesMinor += r.AmountMinor
+			tr.InterchangeMinor += r.InterchangeMinor
 		}
-		tr.InterchangeMinor += r.InterchangeMinor
 	}
 	tr.NetMinor = tr.PurchasesMinor - tr.RefundsMinor - tr.InterchangeMinor
 	sum := sha256.Sum256(buf.Bytes())

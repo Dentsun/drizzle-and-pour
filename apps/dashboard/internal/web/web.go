@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
+	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 )
 
 const (
@@ -36,6 +37,8 @@ const (
 	// callBudget bounds one page's calls to accounts-api; a poll that outlives the next poll is of no use.
 	callBudget    = 5 * time.Second
 	serverTrouble = "Something went wrong on our side. Try again in a moment."
+	// tooManyAttempts answers accounts-api's 429 on sign-up and log-in.
+	tooManyAttempts = "Too many attempts. Wait a minute and try again."
 )
 
 //go:embed static
@@ -237,7 +240,7 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 	if idem == "" {
 		idem = uuid.NewString()
 	}
-	if err := s.api.signUp(r.Context(), signUpRequest{credentials: cr, DisplayName: name}, idem); err != nil {
+	if err := s.api.signUp(r.Context(), ratelimit.ForwardedFor(r), signUpRequest{credentials: cr, DisplayName: name}, idem); err != nil {
 		slog.Warn("dashboard: sign-up failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		msg := "The account was not created. Use an email address and a password of at least 8 characters."
 		switch {
@@ -245,6 +248,8 @@ func (s *server) signup(w http.ResponseWriter, r *http.Request) {
 			msg = "That email is already registered. Log in instead."
 		case isStatus(err, http.StatusUnprocessableEntity) && reasonOf(err) == "invalid_display_name":
 			msg = "Use a name of 1 to 100 characters, or leave it empty."
+		case isStatus(err, http.StatusTooManyRequests):
+			msg = tooManyAttempts
 		case !isStatus(err, http.StatusBadRequest):
 			msg = serverTrouble
 		}
@@ -264,13 +269,15 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 
 // startSession logs in with cr, sets the cookie and goes to the account page; otherwise it calls fail with a message.
 func (s *server) startSession(w http.ResponseWriter, r *http.Request, cr credentials, fail func(msg string)) {
-	sess, err := s.api.logIn(r.Context(), cr)
+	sess, err := s.api.logIn(r.Context(), ratelimit.ForwardedFor(r), cr)
 	switch {
 	case err == nil && sess.AccessToken != "":
 		setSession(w, r, sess.AccessToken, sess.ExpiresIn)
 		http.Redirect(w, r, accountPath, http.StatusSeeOther)
 	case isStatus(err, http.StatusUnauthorized), isStatus(err, http.StatusBadRequest):
 		fail("The email or password is wrong.")
+	case isStatus(err, http.StatusTooManyRequests):
+		fail(tooManyAttempts)
 	default:
 		slog.Warn("dashboard: log-in failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		fail(serverTrouble)

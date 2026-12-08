@@ -26,6 +26,7 @@ import (
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -93,7 +94,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = treasuryConn.Close() }()
-	reconConn, err := dial(cfg.ReconTarget)
+	reconConn, err := dial(cfg.ReconTarget, cfg.OpsAuth.DialOption())
 	if err != nil {
 		return err
 	}
@@ -105,12 +106,17 @@ func run(ctx context.Context) error {
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterWorkflow(dayclose.ScheduledClose)
-	w.RegisterActivity(&dayclose.Activities{
+	acts := &dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
 		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Policy: policyv1.NewPolicyServiceClient(policyConn),
 		Treasury: treasuryv1.NewTreasuryServiceClient(treasuryConn), Recon: reconv1.NewReconServiceClient(reconConn),
 		NetworkConfirmTimeout: cfg.NetworkConfirmTimeout,
-	})
+	}
+	if cfg.CrashPoint == config.CrashMidClearingFile {
+		slog.Warn("pour: crash point set, the first clearing file posted exits the process midway", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker, "crash_after", cfg.CrashAfter)
+		acts.Crash, acts.CrashAfter = crashpoint.Once(cfg.CrashPoint, cfg.CrashMarker, os.Exit), cfg.CrashAfter
+	}
+	w.RegisterActivity(acts)
 	if err := w.Start(); err != nil {
 		return fmt.Errorf("temporal worker: %w", err)
 	}
@@ -123,14 +129,14 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	srv := grpcx.NewServer()
+	srv := grpcx.NewServer(cfg.OpsAuth.ServerOptions()...)
 	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk, treasuryv1.NewTreasuryServiceClient(treasuryConn)))
 	slog.Info("pour listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "temporal", cfg.TemporalTarget)
 	return srv.Serve(ctx, lis)
 }
 
-func dial(target string) (*grpc.ClientConn, error) {
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+func dial(target string, opts ...grpc.DialOption) (*grpc.ClientConn, error) {
+	conn, err := grpc.NewClient(target, append([]grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler())}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", target, err)
 	}

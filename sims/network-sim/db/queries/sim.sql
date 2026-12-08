@@ -9,9 +9,9 @@ select * from merchants where merchant_id = @merchant_id;
 
 -- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
-                            transmitted_at, business_date, status, created_at, updated_at)
+                            transmitted_at, business_date, presence, status, created_at, updated_at)
 values (@lifecycle_id, @pan, @expiry, @merchant_id, @amount_minor, @currency, @auth_type, @acquirer_id, @stan,
-        @transmitted_at, @business_date, 'sent', @now, @now);
+        @transmitted_at, @business_date, @presence, 'sent', @now, @now);
 
 -- name: GetAuthorization :one
 select * from authorizations where lifecycle_id = @lifecycle_id;
@@ -108,13 +108,35 @@ values (@business_date, @seq, @source, @lifecycle_id, @kind, @pan, @amount_minor
 returning id;
 
 -- name: ListRecordsForDate :many
-select * from clearing_records where business_date = @business_date order by seq;
+-- Each record with its authorization's entry mode. A force post has no authorization and is priced as card present.
+select r.*, coalesce(a.presence, '071')::text as presence
+from clearing_records r left join authorizations a on a.lifecycle_id = r.lifecycle_id
+where r.business_date = @business_date order by r.seq;
 
 -- name: LifecycleTotals :one
 select coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
        coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
        coalesce(bool_or(final) filter (where kind = 'purchase'), false)::boolean as finalized
 from clearing_records where lifecycle_id = @lifecycle_id;
+
+-- name: PriorLifecycleInterchange :many
+-- For each lifecycle with a refund on the date, its totals over the earlier dates' records. Filtered by date, not by a
+-- stored interchange: a row cut before interchange was stored counts its amount and 0 interchange.
+select lifecycle_id,
+       coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'purchase'), 0)::bigint as earned_minor,
+       coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'refund'), 0)::bigint as taken_back_minor
+from clearing_records p
+where p.business_date < @business_date
+  and p.lifecycle_id in (select d.lifecycle_id from clearing_records d where d.business_date = @business_date and d.kind = 'refund')
+group by p.lifecycle_id;
+
+-- name: SetRecordInterchange :execrows
+-- Stores each cut record's interchange once: a record already priced is never priced again.
+update clearing_records r set interchange_minor = u.fee
+from (select unnest(@ids::bigint[]) as id, unnest(@fees::bigint[]) as fee) u
+where r.id = u.id and r.interchange_minor is null;
 
 -- name: AnsweredReversals :many
 select new_total_minor from reversals where lifecycle_id = @lifecycle_id and status = 'answered' and response_code = '00';
