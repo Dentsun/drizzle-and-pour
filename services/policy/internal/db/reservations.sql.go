@@ -48,6 +48,7 @@ type LockOpenReservationRow struct {
 	UsageDate time.Time
 }
 
+// An open reservation always has a spender (only a tombstone has none); the cast keeps the generated type non-null.
 func (q *Queries) LockOpenReservation(ctx context.Context, arg LockOpenReservationParams) (LockOpenReservationRow, error) {
 	row := q.db.QueryRow(ctx, lockOpenReservation, arg.LifecycleID, arg.Stan)
 	var i LockOpenReservationRow
