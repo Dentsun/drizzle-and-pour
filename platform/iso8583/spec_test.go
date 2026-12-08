@@ -247,7 +247,7 @@ func TestBusinessDate_AbsentIsNotAnError(t *testing.T) {
 	}
 }
 
-func TestBusinessDate_YearIsTheCandidateNearestTheClock(t *testing.T) {
+func TestBusinessDate_ReadsTheYearOfTheReference(t *testing.T) {
 	at := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 12, 0, 0, 0, time.UTC) }
 	day := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
 	for _, tc := range []struct {
@@ -255,6 +255,7 @@ func TestBusinessDate_YearIsTheCandidateNearestTheClock(t *testing.T) {
 		now        time.Time
 		want       time.Time
 	}{
+		{"a January reference, DE15 of 12-31, is the previous year", "1231", at(2027, 1, 3), day(2026, 12, 31)},
 		{"same year", "1205", at(2026, 12, 6), day(2026, 12, 5)},
 		{"new year, date still in the old year", "1231", at(2027, 1, 1), day(2026, 12, 31)},
 		{"new year, date already in the new year", "0101", at(2026, 12, 31), day(2027, 1, 1)},
@@ -275,6 +276,27 @@ func TestBusinessDate_YearIsTheCandidateNearestTheClock(t *testing.T) {
 		_ = msg.Field(15, bad)
 		if _, _, err := iso8583.BusinessDate(msg, at(2026, 12, 6)); err == nil {
 			t.Errorf("DE15 %s was accepted", bad)
+		}
+	}
+}
+
+func TestBusinessDate_HoldsFarFromTheClock(t *testing.T) {
+	for _, tc := range []struct {
+		name, de15 string
+		reference  time.Time
+		want       time.Time
+	}{
+		{"two years ahead, date before the new year", "1231", time.Date(2029, 1, 3, 0, 0, 0, 0, time.UTC), time.Date(2028, 12, 31, 0, 0, 0, 0, time.UTC)},
+		{"two years ahead, date after the new year", "0101", time.Date(2028, 12, 30, 0, 0, 0, 0, time.UTC), time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"two years back, mid year", "0615", time.Date(2024, 6, 20, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)},
+	} {
+		msg := buildRequest(t)
+		if err := msg.Field(15, tc.de15); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := iso8583.BusinessDate(msg, tc.reference)
+		if err != nil || !ok || !got.Equal(tc.want) {
+			t.Errorf("%s: BusinessDate(%s, reference %v) = %v, %v, %v, want %v", tc.name, tc.de15, tc.reference, got, ok, err, tc.want)
 		}
 	}
 }
