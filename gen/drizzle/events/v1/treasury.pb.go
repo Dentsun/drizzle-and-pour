@@ -211,7 +211,8 @@ func (x *DepositConfirmed) GetBlockNumber() uint64 {
 }
 
 // SweepConfirmed (sweep.confirmed): a deposit's funds reached treasury. intent_key is "sweep:<tx_hash>:<log_index>"
-// of the deposit; tx_hash is the sweep's own transaction.
+// of the deposit; tx_hash is the sweep's own transaction. A sweep also publishes transfer.confirmed{kind sweep}, by
+// design: that is the sending side. Sweeps are counted from this event only.
 type SweepConfirmed struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	AccountId       string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
@@ -304,8 +305,9 @@ func (x *SweepConfirmed) GetBlockNumber() uint64 {
 	return 0
 }
 
-// TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep
-// or cancel.
+// TransferConfirmed (transfer.confirmed): a transfer treasury sent reached 10 confirmations. kind is settlement, sweep,
+// cancel or ramp. For a sweep it is the sending side and comes with sweep.confirmed, which is what counts the sweep. A
+// ramp is the mock provider's transfer to treasury and comes with ramp.completed, which is what counts the ramp.
 type TransferConfirmed struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	IntentKey     string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
@@ -406,10 +408,21 @@ func (x *TransferConfirmed) GetBlockNumber() uint64 {
 	return 0
 }
 
-// TransferFailed (transfer.failed): a transfer will not happen. reason is reverted (mined and reverted) or refused (the
-// signer refused it). cancel_intent_key names the zero-value self-transfer that used its nonce ("cancel:<intent_key>");
-// empty when nothing was signed and no nonce is left to cancel. kind is the transfer's (settlement, sweep or cancel).
-// business_date (YYYY-MM-DD) is the settlement's date for a settlement, and the UTC date of the failure for the rest;
+// TransferFailed (transfer.failed): a transfer ended without a confirmation. reason is one of:
+//   - reverted: mined and reverted. The intent ends failed; its nonce is used, so nothing is cancelled.
+//   - refused: the signer refused attempt 1. The intent ends cancelled, and cancel_intent_key names the zero-value
+//     self-transfer that uses its nonce ("cancel:<intent_key>").
+//   - unverified: treasury cannot check the result. A mined token Transfer log does not match the intended recipient
+//     and amount, or another transaction used the nonce, or nothing confirmed within the confirm timeout, or the last
+//     allowed attempt is stuck, or the signer refused a later attempt. The intent ends unverified and nothing is
+//     cancelled, because an attempt may still be mined. A refused cancel ends its "cancel:" row unverified, with kind
+//     cancel, while the original intent stays cancelled. CancelUnverified is the operator's way out.
+//   - cancelled_by_operator: an operator's CancelUnverified sent the zero-value cancel on the intent's nonce and it is
+//     final, so the intent ends cancelled; cancel_intent_key names the cancel.
+//
+// cancel_intent_key is empty unless reason is refused or cancelled_by_operator. kind is the transfer's (settlement, sweep, cancel or ramp).
+// business_date (YYYY-MM-DD) is the settlement's date for a settlement, the order's date for a ramp
+// ("ramp:liq:<date>"), and the UTC date of the failure for the rest;
 // recon files its exception under it.
 type TransferFailed struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -487,6 +500,70 @@ func (x *TransferFailed) GetBusinessDate() string {
 	return ""
 }
 
+// RampCompleted (ramp.completed): a Ramp order's USDC reached treasury with 10 confirmations and the Ramp workflow
+// posted ramp_in once. Topic drizzle.transfer.v1, keyed by intent_key. intent_key is the order's key
+// ("ramp:liq:<date>"); amount_minor is the amount ramped in USD cents; tx_hash is the provider's transfer. The scanner
+// posts nothing for that transfer, so this event is the one record of the ramp_in posting.
+type RampCompleted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	IntentKey     string                 `protobuf:"bytes,1,opt,name=intent_key,json=intentKey,proto3" json:"intent_key,omitempty"`
+	AmountMinor   int64                  `protobuf:"varint,2,opt,name=amount_minor,json=amountMinor,proto3" json:"amount_minor,omitempty"`
+	TxHash        string                 `protobuf:"bytes,3,opt,name=tx_hash,json=txHash,proto3" json:"tx_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RampCompleted) Reset() {
+	*x = RampCompleted{}
+	mi := &file_drizzle_events_v1_treasury_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RampCompleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RampCompleted) ProtoMessage() {}
+
+func (x *RampCompleted) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_events_v1_treasury_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RampCompleted.ProtoReflect.Descriptor instead.
+func (*RampCompleted) Descriptor() ([]byte, []int) {
+	return file_drizzle_events_v1_treasury_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RampCompleted) GetIntentKey() string {
+	if x != nil {
+		return x.IntentKey
+	}
+	return ""
+}
+
+func (x *RampCompleted) GetAmountMinor() int64 {
+	if x != nil {
+		return x.AmountMinor
+	}
+	return 0
+}
+
+func (x *RampCompleted) GetTxHash() string {
+	if x != nil {
+		return x.TxHash
+	}
+	return ""
+}
+
 var File_drizzle_events_v1_treasury_proto protoreflect.FileDescriptor
 
 const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
@@ -540,7 +617,12 @@ const file_drizzle_events_v1_treasury_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12*\n" +
 	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey\x12\x12\n" +
 	"\x04kind\x18\x04 \x01(\tR\x04kind\x12#\n" +
-	"\rbusiness_date\x18\x05 \x01(\tR\fbusinessDateBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
+	"\rbusiness_date\x18\x05 \x01(\tR\fbusinessDate\"j\n" +
+	"\rRampCompleted\x12\x1d\n" +
+	"\n" +
+	"intent_key\x18\x01 \x01(\tR\tintentKey\x12!\n" +
+	"\famount_minor\x18\x02 \x01(\x03R\vamountMinor\x12\x17\n" +
+	"\atx_hash\x18\x03 \x01(\tR\x06txHashBDZBgithub.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1b\x06proto3"
 
 var (
 	file_drizzle_events_v1_treasury_proto_rawDescOnce sync.Once
@@ -554,13 +636,14 @@ func file_drizzle_events_v1_treasury_proto_rawDescGZIP() []byte {
 	return file_drizzle_events_v1_treasury_proto_rawDescData
 }
 
-var file_drizzle_events_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_drizzle_events_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_drizzle_events_v1_treasury_proto_goTypes = []any{
 	(*DepositDetected)(nil),   // 0: drizzle.events.v1.DepositDetected
 	(*DepositConfirmed)(nil),  // 1: drizzle.events.v1.DepositConfirmed
 	(*SweepConfirmed)(nil),    // 2: drizzle.events.v1.SweepConfirmed
 	(*TransferConfirmed)(nil), // 3: drizzle.events.v1.TransferConfirmed
 	(*TransferFailed)(nil),    // 4: drizzle.events.v1.TransferFailed
+	(*RampCompleted)(nil),     // 5: drizzle.events.v1.RampCompleted
 }
 var file_drizzle_events_v1_treasury_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for method output_type
@@ -581,7 +664,7 @@ func file_drizzle_events_v1_treasury_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_events_v1_treasury_proto_rawDesc), len(file_drizzle_events_v1_treasury_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Account struct {
@@ -31,6 +32,16 @@ type ApiClient struct {
 	CreatedAt  time.Time
 }
 
+type BankTransfer struct {
+	BankTransferID string
+	Kind           string
+	AccountID      uuid.UUID
+	AmountMinor    int64
+	ReturnOf       *string
+	Status         string
+	CreatedAt      time.Time
+}
+
 type Card struct {
 	ID               uuid.UUID
 	AccountID        uuid.UUID
@@ -51,6 +62,7 @@ type Customer struct {
 	Email        string
 	PasswordHash string
 	CreatedAt    time.Time
+	DisplayName  *string
 }
 
 type IdempotencyKey struct {
@@ -60,6 +72,12 @@ type IdempotencyKey struct {
 	Reply       []byte
 	CreatedAt   time.Time
 	Scope       string
+}
+
+type Inbox struct {
+	Consumer    string
+	EventID     uuid.UUID
+	ProcessedAt time.Time
 }
 
 type Outbox struct {
@@ -91,4 +109,18 @@ type Subaccount struct {
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
 	CreatedByClientID       *uuid.UUID
+}
+
+type SubaccountActivity struct {
+	SubaccountID uuid.UUID
+	Day          pgtype.Date
+	Transactions int32
+	LastUsedAt   time.Time
+}
+
+type TransactionLabel struct {
+	LifecycleID  string
+	MerchantName string
+	SubaccountID *uuid.UUID
+	CreatedAt    time.Time
 }

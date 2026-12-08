@@ -53,7 +53,7 @@ The one on-chain payment from the treasury to the card network that pays a busin
 _Avoid_: Payout, settlement payment
 
 **Nonce cancel**:
-A transaction that does nothing but use up a transaction number the treasury reserved and could not use, so later transactions are not stuck behind it.
+A zero-value transaction from the treasury to itself, sent on a transaction number that a transfer could not use. It is sent when the signer refuses a transfer, and when an operator cancels an unverified transfer. Later transactions are not stuck behind the number.
 _Avoid_: Nonce skip, replacement
 
 **Reconciliation run**:
@@ -63,3 +63,55 @@ _Avoid_: Recon job, audit
 **Sub-account**:
 A separate balance under a customer's account, with its own card and spending limits, funded from the main account. Whatever uses it, such as an AI agent, belongs to the integrator (for example Allowance), not to Drizzle.
 _Avoid_: Agent (on Drizzle's side), sub-wallet
+
+**Unverified transfer**:
+A treasury transfer whose outcome the chain cannot confirm: a receipt that does not match, no confirmation within the timeout, or the re-sign limit reached. It blocks the day until an operator resolves it.
+_Avoid_: Stuck transfer, pending transfer
+
+**Retry intent**:
+A new transfer intent for a business day's settlement, made after the last attempt failed or was cancelled. Its key carries a retry number, for example `settlement:<date>:2`.
+_Avoid_: Resend, second attempt
+
+**Operator recovery**:
+The operator's way out of an unverified transfer: check each stored hash on the chain, then confirm the transfer or cancel its nonce. It is never a database edit.
+_Avoid_: Manual fix, override
+
+**USD account mode**:
+An account where the customer sees and funds dollars only. Deposits arrive by bank transfer, and Drizzle converts the money to USDC behind the scenes. No address, transaction hash or USDC wording is shown.
+_Avoid_: Fiat mode, bank mode
+
+**usdc_visible**:
+The account mode in which the customer also sees the USDC deposit address.
+_Avoid_: Crypto mode, wallet mode
+
+**Account mode**:
+The customer's setting, `usd` or `usdc_visible`, that decides what the customer sees of the money. Only the customer can change it.
+_Avoid_: Plan, tier
+
+**Bank leg**:
+The part of a reconciliation run that compares the ledger's bank cash with the bank's statement, exact in cents.
+_Avoid_: Bank check, bank recon
+
+**Ramp (mock provider)**:
+The step that turns bank dollars into USDC when treasury is short for a settlement. The local mock provider stands in for a real one: it sends USDC from its own account on the local chain.
+_Avoid_: Conversion, on-ramp
+
+**Browser tokenizer**:
+The step where a payer's browser sends card details straight to network-sim and gets back a one-time token, so the merchant never receives the card number.
+_Avoid_: Card vault, card form
+
+**Merchant origin allow-list**:
+The web origins allowed to request payment tokens for one merchant, set from configuration. A request from any other origin is refused.
+_Avoid_: CORS list, whitelist
+
+**k3d**:
+A tool that runs a k3s cluster inside Docker on the development machine, so the Kubernetes manifests can be checked locally.
+_Avoid_: k3s (the hosted distribution), local Kubernetes
+
+**Overdrawn flag**:
+The boolean on the account read that is true when available balance is below zero, which an ACH return can cause.
+_Avoid_: Negative balance, overdraft
+
+**Interchange rules mode**:
+The network-sim mode that prices interchange by agent card, ticket size, merchant category and card presence. It is the default once built in sprint 5.
+_Avoid_: Interchange table, fee schedule

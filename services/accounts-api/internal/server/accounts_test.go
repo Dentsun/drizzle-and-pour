@@ -66,8 +66,19 @@ func TestPublicType_TranslatesSubaccountPostings(t *testing.T) {
 		"agent_return":   "subaccount_return",
 		"clearing":       "clearing",
 	} {
-		if got := publicType(stored); got != want {
-			t.Errorf("publicType(%q) = %q, want %q", stored, got, want)
+		for _, usd := range []bool{true, false} {
+			if got := publicType(stored, usd); got != want {
+				t.Errorf("publicType(%q, usd=%v) = %q, want %q", stored, usd, got, want)
+			}
 		}
+	}
+}
+
+func TestPublicType_USDModeNamesNoCryptoPosting(t *testing.T) {
+	if got := publicType("deposit_usdc", true); got != "deposit" {
+		t.Errorf("usd mode: %q, want deposit", got)
+	}
+	if got := publicType("deposit_usdc", false); got != "deposit_usdc" {
+		t.Errorf("usdc_visible: %q, want deposit_usdc", got)
 	}
 }

@@ -154,14 +154,16 @@ func (a *app) subaccountCreate(ctx context.Context, args []string) error {
 }
 
 func (a *app) fund(ctx context.Context, args []string) error {
-	var account, amount, key, reason, by string
-	if _, err := flags("fund", args, []string{"account", "amount", "key"}, func(fs *flag.FlagSet) {
+	var account, amount, key, reason, by, via string
+	fs, err := flags("fund", args, []string{"account", "amount", "key"}, func(fs *flag.FlagSet) {
 		fs.StringVar(&account, "account", "", "")
 		fs.StringVar(&amount, "amount", "", "")
 		fs.StringVar(&key, "key", "", "")
 		fs.StringVar(&reason, "reason", "operator funding", "")
 		fs.StringVar(&by, "authorized-by", a.Operator, "")
-	}); err != nil {
+		fs.StringVar(&via, "via", "ledger", "")
+	})
+	if err != nil {
 		return err
 	}
 	cents, err := ParseAmount(amount)
@@ -177,7 +179,21 @@ func (a *app) fund(ctx context.Context, args []string) error {
 	if strings.IndexFunc(key, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
 		return usageError{"fund: --key must be printable ASCII without spaces"}
 	}
-	return a.credit(ctx, key, account, cents, reason, by)
+	switch via {
+	case "ledger":
+		return a.credit(ctx, key, account, cents, reason, by)
+	case "ach":
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "reason" || f.Name == "authorized-by" {
+				err = usageError{"fund: --" + f.Name + " belongs to the ledger posting and does not apply to --via ach"}
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return a.fundACH(ctx, key, account, cents)
+	}
+	return usageError{"fund: --via must be ledger or ach"}
 }
 
 // credit posts one funding adjustment and prints its transaction.
@@ -205,21 +221,28 @@ type outcome struct {
 
 // authorize sends one 0100 through network-sim on a fresh key, so every tap is a new purchase.
 func (a *app) authorize(ctx context.Context, c card, amountMinor int64, merchant string) (outcome, error) {
+	return a.authorizeKeyed(ctx, c, amountMinor, merchant, uuid.NewString())
+}
+
+// authorizeKeyed sends one 0100 under key: network-sim stores the reply, so the same key and body answers with the same
+// code, approval and lifecycle and places no second hold.
+func (a *app) authorizeKeyed(ctx context.Context, c card, amountMinor int64, merchant, key string) (outcome, error) {
 	var o outcome
 	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": amountMinor, "merchant_id": merchant}
-	err := a.call(ctx, "POST", a.simURL+"/v1/authorizations", "", uuid.NewString(), body, &o)
+	err := a.call(ctx, "POST", a.simURL+"/v1/authorizations", "", key, body, &o)
 	return o, err
 }
 
 // tap takes no --mcc: the merchant decides the category, and network-sim seeds one merchant per category.
 func (a *app) tap(ctx context.Context, args []string) error {
 	var c card
-	var amount, merchant string
+	var amount, merchant, key string
 	if _, err := flags("tap", args, []string{"card", "expiry", "amount"}, func(fs *flag.FlagSet) {
 		fs.StringVar(&c.Number, "card", "", "")
 		fs.StringVar(&c.Expiry, "expiry", "", "")
 		fs.StringVar(&amount, "amount", "", "")
 		fs.StringVar(&merchant, "merchant", defaultMerchant, "")
+		fs.StringVar(&key, "key", "", "")
 	}); err != nil {
 		return err
 	}
@@ -227,7 +250,10 @@ func (a *app) tap(ctx context.Context, args []string) error {
 	if err != nil {
 		return usageError{"tap: " + err.Error()}
 	}
-	o, err := a.authorize(ctx, c, cents, merchant)
+	if key == "" {
+		key = uuid.NewString()
+	}
+	o, err := a.authorizeKeyed(ctx, c, cents, merchant, key)
 	if err != nil {
 		return err
 	}
@@ -256,6 +282,7 @@ func (a *app) printStatus(ctx context.Context, bearer, account string) error {
 		Posted    int64 `json:"posted_minor"`
 		Held      int64 `json:"held_minor"`
 		Available int64 `json:"available_minor"`
+		Overdrawn bool  `json:"overdrawn"`
 	}
 	if err := a.call(ctx, "GET", base, bearer, "", nil, &bal); err != nil {
 		return err
@@ -270,6 +297,9 @@ func (a *app) printStatus(ctx context.Context, bearer, account string) error {
 		return err
 	}
 	a.printf("posted %d\nheld %d\navailable %d\nholds %d\n", bal.Posted, bal.Held, bal.Available, len(act.Holds))
+	if bal.Overdrawn {
+		a.printf("overdrawn true\n")
+	}
 	for _, h := range act.Holds {
 		a.printf("hold %s %d\n", h.LifecycleID, h.HeldMinor)
 	}

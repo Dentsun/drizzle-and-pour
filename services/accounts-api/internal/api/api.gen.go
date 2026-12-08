@@ -161,6 +161,27 @@ func (e CardPatchStatus) Valid() bool {
 	}
 }
 
+// Defines values for CardSummaryStatus.
+const (
+	CardSummaryStatusActive CardSummaryStatus = "active"
+	CardSummaryStatusClosed CardSummaryStatus = "closed"
+	CardSummaryStatusFrozen CardSummaryStatus = "frozen"
+)
+
+// Valid indicates whether the value is a known member of the CardSummaryStatus enum.
+func (e CardSummaryStatus) Valid() bool {
+	switch e {
+	case CardSummaryStatusActive:
+		return true
+	case CardSummaryStatusClosed:
+		return true
+	case CardSummaryStatusFrozen:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for OauthTokenRequestGrantType.
 const (
 	ClientCredentials OauthTokenRequestGrantType = "client_credentials"
@@ -241,6 +262,7 @@ func (e SubaccountPatchStatus) Valid() bool {
 
 // Account defines model for Account.
 type Account struct {
+	// AvailableMinor Can be negative after an ACH return, as clearing can also leave it.
 	AvailableMinor int64                `json:"available_minor"`
 	Currency       string               `json:"currency"`
 	CustomerId     openapi_types.UUID   `json:"customer_id"`
@@ -248,8 +270,11 @@ type Account struct {
 	HeldMinor      int64                `json:"held_minor"`
 	Id             openapi_types.UUID   `json:"id"`
 	Mode           AccountMode          `json:"mode"`
-	PostedMinor    int64                `json:"posted_minor"`
-	Status         AccountStatus        `json:"status"`
+
+	// Overdrawn True when available_minor is below zero. Computed at read time, never stored.
+	Overdrawn   bool          `json:"overdrawn"`
+	PostedMinor int64         `json:"posted_minor"`
+	Status      AccountStatus `json:"status"`
 }
 
 // AccountFundingSource defines model for Account.FundingSource.
@@ -260,6 +285,12 @@ type AccountMode string
 
 // AccountStatus defines model for Account.Status.
 type AccountStatus string
+
+// AccountPatch defines model for AccountPatch.
+type AccountPatch struct {
+	// Mode usd or usdc_visible. Any other value is 422 invalid_mode.
+	Mode string `json:"mode"`
+}
 
 // ActivityPage defines model for ActivityPage.
 type ActivityPage struct {
@@ -357,6 +388,15 @@ type CardPatch struct {
 // CardPatchStatus defines model for CardPatch.Status.
 type CardPatchStatus string
 
+// CardSummary defines model for CardSummary.
+type CardSummary struct {
+	Last4  string            `json:"last4"`
+	Status CardSummaryStatus `json:"status"`
+}
+
+// CardSummaryStatus defines model for CardSummary.Status.
+type CardSummaryStatus string
+
 // Credentials defines model for Credentials.
 type Credentials struct {
 	Email string `json:"email"`
@@ -369,7 +409,15 @@ type Credentials struct {
 type Customer struct {
 	AccountId  openapi_types.UUID `json:"account_id"`
 	CustomerId openapi_types.UUID `json:"customer_id"`
-	Email      string             `json:"email"`
+
+	// DisplayName The trimmed name given at sign-up. Absent when none was given.
+	DisplayName *string `json:"display_name,omitempty"`
+	Email       string  `json:"email"`
+}
+
+// DepositAddress defines model for DepositAddress.
+type DepositAddress struct {
+	Address string `json:"address"`
 }
 
 // Error defines model for Error.
@@ -385,6 +433,9 @@ type Hold struct {
 	HeldMinor   int64              `json:"held_minor"`
 	Id          openapi_types.UUID `json:"id"`
 	LifecycleId string             `json:"lifecycle_id"`
+
+	// MerchantName Who is being paid, from the card event. Absent when unknown.
+	MerchantName *string `json:"merchant_name,omitempty"`
 }
 
 // Me defines model for Me.
@@ -394,6 +445,9 @@ type Me struct {
 	// ClientId Present when the token is an API client's.
 	ClientId   *openapi_types.UUID `json:"client_id,omitempty"`
 	CustomerId openapi_types.UUID  `json:"customer_id"`
+
+	// DisplayName Present only when the token is the customer's own and a name was given at sign-up.
+	DisplayName *string `json:"display_name,omitempty"`
 
 	// Email The customer's email. Present only when the token is the customer's own, never an API client's.
 	Email *string `json:"email,omitempty"`
@@ -435,23 +489,42 @@ type Session struct {
 	TokenType string `json:"token_type"`
 }
 
+// SignUp defines model for SignUp.
+type SignUp struct {
+	// DisplayName Optional. 1 to 100 characters after trimming, with no control characters. It cannot be changed afterwards.
+	DisplayName *string `json:"display_name,omitempty"`
+	Email       string  `json:"email"`
+
+	// Password 8 to 128 bytes.
+	Password string `json:"password"`
+}
+
 // Subaccount defines model for Subaccount.
 type Subaccount struct {
 	AccountId        openapi_types.UUID `json:"account_id"`
 	Allocation       Allocation         `json:"allocation"`
 	AllowedMerchants []string           `json:"allowed_merchants"`
 
-	// Balance The sub-account's balance. Present on GET only.
-	Balance          *Balance           `json:"balance,omitempty"`
-	BlockedMccs      []string           `json:"blocked_mccs"`
-	DailyLimitMinor  int64              `json:"daily_limit_minor"`
-	ExpiresAt        *time.Time         `json:"expires_at,omitempty"`
-	Id               openapi_types.UUID `json:"id"`
-	Name             string             `json:"name"`
-	PerTxnLimitMinor int64              `json:"per_txn_limit_minor"`
-	Reference        string             `json:"reference"`
-	Status           SubaccountStatus   `json:"status"`
-	Version          int64              `json:"version"`
+	// Balance The sub-account's balance. Present on GET and the list only.
+	Balance     *Balance `json:"balance,omitempty"`
+	BlockedMccs []string `json:"blocked_mccs"`
+
+	// Card The sub-account's open card, never its number. Present on GET and the list only, and only once a card is issued.
+	Card            *CardSummary       `json:"card,omitempty"`
+	DailyLimitMinor int64              `json:"daily_limit_minor"`
+	ExpiresAt       *time.Time         `json:"expires_at,omitempty"`
+	Id              openapi_types.UUID `json:"id"`
+
+	// LastUsedAt The time of the latest card authorization. Present on GET and the list only, and absent when never used.
+	LastUsedAt       *time.Time       `json:"last_used_at,omitempty"`
+	Name             string           `json:"name"`
+	PerTxnLimitMinor int64            `json:"per_txn_limit_minor"`
+	Reference        string           `json:"reference"`
+	Status           SubaccountStatus `json:"status"`
+
+	// Transactions7d Card transactions in the last seven UTC days, today included. Present on GET and the list only.
+	Transactions7d *int64 `json:"transactions_7d,omitempty"`
+	Version        int64  `json:"version"`
 }
 
 // SubaccountStatus defines model for Subaccount.Status.
@@ -538,7 +611,13 @@ type Transaction struct {
 	CreatedAt    time.Time          `json:"created_at"`
 	Id           openapi_types.UUID `json:"id"`
 
-	// Type The posting type, such as adjustment, capture or clearing. A move between the main balance and a sub-account is subaccount_allocate or subaccount_return.
+	// MerchantName Who was paid, from the card event of the transaction's lifecycle. Absent when unknown.
+	MerchantName *string `json:"merchant_name,omitempty"`
+
+	// SubaccountId The sub-account a subaccount_allocate or subaccount_return moved money to or from. Absent otherwise.
+	SubaccountId *openapi_types.UUID `json:"subaccount_id,omitempty"`
+
+	// Type The posting type, such as adjustment, capture or clearing. A move between the main balance and a sub-account is subaccount_allocate or subaccount_return. A deposit from the chain is deposit_usdc in usdc_visible mode and deposit in usd mode, which names no USDC.
 	Type string `json:"type"`
 }
 
@@ -616,6 +695,9 @@ type ListSubaccountTransactionsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// UpdateAccountJSONRequestBody defines body for UpdateAccount for application/json ContentType.
+type UpdateAccountJSONRequestBody = AccountPatch
+
 // CreateSubaccountJSONRequestBody defines body for CreateSubaccount for application/json ContentType.
 type CreateSubaccountJSONRequestBody = SubaccountRequest
 
@@ -626,7 +708,7 @@ type CreateApiClientJSONRequestBody = ApiClientRequest
 type UpdateCardJSONRequestBody = CardPatch
 
 // CreateCustomerJSONRequestBody defines body for CreateCustomer for application/json ContentType.
-type CreateCustomerJSONRequestBody = Credentials
+type CreateCustomerJSONRequestBody = SignUp
 
 // CreateOauthTokenFormdataRequestBody defines body for CreateOauthToken for application/x-www-form-urlencoded ContentType.
 type CreateOauthTokenFormdataRequestBody = OauthTokenRequest
@@ -648,9 +730,15 @@ type ServerInterface interface {
 	// GetAccount The account with its posted, held and available balance.
 	// (GET /v1/accounts/{id})
 	GetAccount(w http.ResponseWriter, r *http.Request, id AccountId)
+	// UpdateAccount Set the account mode, usd or usdc_visible.
+	// (PATCH /v1/accounts/{id})
+	UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId)
 	// IssueCard Issue a card. The full number appears only in this reply.
 	// (POST /v1/accounts/{id}/cards)
 	IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams)
+	// GetDepositAddress The account's USDC deposit address, in usdc_visible mode only.
+	// (GET /v1/accounts/{id}/deposit-address)
+	GetDepositAddress(w http.ResponseWriter, r *http.Request, id AccountId)
 	// ListSubaccounts The account's sub-accounts with their balances, newest first, with cursor paging.
 	// (GET /v1/accounts/{id}/sub-accounts)
 	ListSubaccounts(w http.ResponseWriter, r *http.Request, id AccountId, params ListSubaccountsParams)
@@ -719,9 +807,21 @@ func (_ Unimplemented) GetAccount(w http.ResponseWriter, r *http.Request, id Acc
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// UpdateAccount Set the account mode, usd or usdc_visible.
+// (PATCH /v1/accounts/{id})
+func (_ Unimplemented) UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // IssueCard Issue a card. The full number appears only in this reply.
 // (POST /v1/accounts/{id}/cards)
 func (_ Unimplemented) IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetDepositAddress The account's USDC deposit address, in usdc_visible mode only.
+// (GET /v1/accounts/{id}/deposit-address)
+func (_ Unimplemented) GetDepositAddress(w http.ResponseWriter, r *http.Request, id AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -874,6 +974,32 @@ func (siw *ServerInterfaceWrapper) GetAccount(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// UpdateAccount operation middleware
+func (siw *ServerInterfaceWrapper) UpdateAccount(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateAccount(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // IssueCard operation middleware
 func (siw *ServerInterfaceWrapper) IssueCard(w http.ResponseWriter, r *http.Request) {
 
@@ -919,6 +1045,32 @@ func (siw *ServerInterfaceWrapper) IssueCard(w http.ResponseWriter, r *http.Requ
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.IssueCard(w, r, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetDepositAddress operation middleware
+func (siw *ServerInterfaceWrapper) GetDepositAddress(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetDepositAddress(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1707,7 +1859,13 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/v1/accounts/{id}", wrapper.GetAccount)
 	})
 	r.Group(func(r chi.Router) {
+		r.Patch(options.BaseURL+"/v1/accounts/{id}", wrapper.UpdateAccount)
+	})
+	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/accounts/{id}/transactions", wrapper.ListAccountTransactions)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/accounts/{id}/deposit-address", wrapper.GetDepositAddress)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/accounts/{id}/cards", wrapper.IssueCard)

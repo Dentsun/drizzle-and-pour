@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package drizzle.events.v1;
+
+option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1;eventsv1";
+
+// Payloads accounts-api publishes about the bank. Each travels as the payload of an Envelope (envelope.proto), on
+// topic drizzle.bank.v1, keyed by bank_transfer_id. Money is int64 minor units (USD cents). No consumer is required
+// yet.
+
+// BankTransferApplied (bank_transfer.applied): accounts-api posted a bank message to the ledger. It is published once
+// per bank transfer, in the same transaction that marks the transfer applied; a repeated webhook publishes nothing.
+message BankTransferApplied {
+  // A deposit's bank transfer ID, or a return's own return ID.
+  string bank_transfer_id = 1;
+  string account_id = 2;
+  // "deposit" or "return".
+  string kind = 3;
+  // Always positive; the kind gives the direction.
+  int64 amount_minor = 4;
+  // True when the account's available balance is below zero after this posting (a return can do that).
+  bool overdrawn = 5;
+}

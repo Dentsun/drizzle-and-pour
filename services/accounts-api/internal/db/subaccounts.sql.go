@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const activateSubaccount = `-- name: ActivateSubaccount :one
@@ -147,6 +148,40 @@ func (q *Queries) GetSubaccountForCustomer(ctx context.Context, arg GetSubaccoun
 	return i, err
 }
 
+const getSubaccountReadSide = `-- name: GetSubaccountReadSide :one
+select c.last4 as card_last4, c.status as card_status, latest.last_used_at,
+       (select coalesce(sum(a.transactions), 0)::bigint from subaccount_activity a where a.subaccount_id = sa.id and a.day >= $1::date) as transactions_7d
+  from subaccounts sa
+  left join cards c on c.subaccount_id = sa.id and c.status <> 'closed'
+  left join subaccount_activity latest on latest.subaccount_id = sa.id and latest.day = (select max(a.day) from subaccount_activity a where a.subaccount_id = sa.id)
+ where sa.id = $2
+`
+
+type GetSubaccountReadSideParams struct {
+	Since pgtype.Date
+	ID    uuid.UUID
+}
+
+type GetSubaccountReadSideRow struct {
+	CardLast4      *string
+	CardStatus     *string
+	LastUsedAt     *time.Time
+	Transactions7d int64
+}
+
+// The same card summary and activity as the list, for one sub-account the caller already checked is the customer's.
+func (q *Queries) GetSubaccountReadSide(ctx context.Context, arg GetSubaccountReadSideParams) (GetSubaccountReadSideRow, error) {
+	row := q.db.QueryRow(ctx, getSubaccountReadSide, arg.Since, arg.ID)
+	var i GetSubaccountReadSideRow
+	err := row.Scan(
+		&i.CardLast4,
+		&i.CardStatus,
+		&i.LastUsedAt,
+		&i.Transactions7d,
+	)
+	return i, err
+}
+
 const insertSubaccount = `-- name: InsertSubaccount :one
 insert into subaccounts (account_id, name, reference, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants,
                     expires_at, create_fingerprint, opening_allocation_minor, created_by_client_id)
@@ -221,47 +256,71 @@ func (q *Queries) ListClosingSubaccountIDs(ctx context.Context, arg ListClosingS
 }
 
 const listSubaccountsForAccount = `-- name: ListSubaccountsForAccount :many
-select id, account_id, name, reference, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id from subaccounts
- where account_id = $1 and ($2::uuid is null or id < $2::uuid)
- order by id desc limit $3
+select sa.id, sa.account_id, sa.name, sa.reference, sa.ledger_account_id, sa.status, sa.per_txn_limit_minor, sa.daily_limit_minor, sa.blocked_mccs, sa.allowed_merchants, sa.expires_at, sa.version, sa.create_fingerprint, sa.opening_allocation_minor, sa.opening_allocation_status, sa.created_at, sa.updated_at, sa.created_by_client_id, c.last4 as card_last4, c.status as card_status, latest.last_used_at,
+       (select coalesce(sum(a.transactions), 0)::bigint from subaccount_activity a where a.subaccount_id = sa.id and a.day >= $1::date) as transactions_7d
+  from subaccounts sa
+  left join cards c on c.subaccount_id = sa.id and c.status <> 'closed'
+  left join subaccount_activity latest on latest.subaccount_id = sa.id and latest.day = (select max(a.day) from subaccount_activity a where a.subaccount_id = sa.id)
+ where sa.account_id = $2 and ($3::uuid is null or sa.id < $3::uuid)
+ order by sa.id desc limit $4
 `
 
 type ListSubaccountsForAccountParams struct {
+	Since     pgtype.Date
 	AccountID uuid.UUID
 	After     *uuid.UUID
 	Max       int32
 }
 
+type ListSubaccountsForAccountRow struct {
+	Subaccount     Subaccount
+	CardLast4      *string
+	CardStatus     *string
+	LastUsedAt     *time.Time
+	Transactions7d int64
+}
+
 // Newest first by ID (a UUIDv7, so by creation time). The caller asks for one more row than a page to know whether a
-// next page exists.
-func (q *Queries) ListSubaccountsForAccount(ctx context.Context, arg ListSubaccountsForAccountParams) ([]Subaccount, error) {
-	rows, err := q.db.Query(ctx, listSubaccountsForAccount, arg.AccountID, arg.After, arg.Max)
+// next page exists. The open card and the activity come in the same query; only last4 and status are read from the card,
+// never the number's hash. @since is the first of the seven UTC days the count covers. A day row's last_used_at lies on
+// that day, so the newest day's row holds the latest use.
+func (q *Queries) ListSubaccountsForAccount(ctx context.Context, arg ListSubaccountsForAccountParams) ([]ListSubaccountsForAccountRow, error) {
+	rows, err := q.db.Query(ctx, listSubaccountsForAccount,
+		arg.Since,
+		arg.AccountID,
+		arg.After,
+		arg.Max,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Subaccount
+	var items []ListSubaccountsForAccountRow
 	for rows.Next() {
-		var i Subaccount
+		var i ListSubaccountsForAccountRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.AccountID,
-			&i.Name,
-			&i.Reference,
-			&i.LedgerAccountID,
-			&i.Status,
-			&i.PerTxnLimitMinor,
-			&i.DailyLimitMinor,
-			&i.BlockedMccs,
-			&i.AllowedMerchants,
-			&i.ExpiresAt,
-			&i.Version,
-			&i.CreateFingerprint,
-			&i.OpeningAllocationMinor,
-			&i.OpeningAllocationStatus,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.CreatedByClientID,
+			&i.Subaccount.ID,
+			&i.Subaccount.AccountID,
+			&i.Subaccount.Name,
+			&i.Subaccount.Reference,
+			&i.Subaccount.LedgerAccountID,
+			&i.Subaccount.Status,
+			&i.Subaccount.PerTxnLimitMinor,
+			&i.Subaccount.DailyLimitMinor,
+			&i.Subaccount.BlockedMccs,
+			&i.Subaccount.AllowedMerchants,
+			&i.Subaccount.ExpiresAt,
+			&i.Subaccount.Version,
+			&i.Subaccount.CreateFingerprint,
+			&i.Subaccount.OpeningAllocationMinor,
+			&i.Subaccount.OpeningAllocationStatus,
+			&i.Subaccount.CreatedAt,
+			&i.Subaccount.UpdatedAt,
+			&i.Subaccount.CreatedByClientID,
+			&i.CardLast4,
+			&i.CardStatus,
+			&i.LastUsedAt,
+			&i.Transactions7d,
 		); err != nil {
 			return nil, err
 		}

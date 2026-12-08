@@ -1,6 +1,7 @@
 package match_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -40,7 +41,7 @@ func cleanDay() match.Day {
 		Advice:   &match.Advice{NetMinor: 430, SettlementAddress: addr},
 		Transfer: &treasuryv1.Transfer{IntentKey: "settlement:" + date, Kind: "settlement", To: "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65", AmountBase: 4_300_000, Status: "confirmed"},
 		Chain:    &treasuryv1.GetOnChainBalancesResponse{BlockNumber: 90, TreasuryBase: 50_000_000, DepositAddressesBase: 4999, DustBase: 4999},
-		Ledger:   match.Assets{TreasuryUSDCMinor: 4000, DepositUSDCMinor: 1000},
+		Ledger:   match.Balances{TreasuryUSDCMinor: 4000, DepositUSDCMinor: 1000},
 	}
 }
 
@@ -188,4 +189,92 @@ func TestCheck_Assets(t *testing.T) {
 			t.Fatalf("findings %v, want none", got)
 		}
 	})
+}
+
+func bankCash(key string, dir ledgerv1.Direction, minor int64) *ledgerv1.Transaction {
+	return &ledgerv1.Transaction{Id: key, IdempotencyKey: key, Entries: []*ledgerv1.Entry{{AccountCode: "bank_cash", Direction: dir, AmountMinor: minor}}}
+}
+
+// bankDay adds a bank that holds 50.00 after a 100.00 deposit, a 20.00 return of it and a 30.00 ramp debit, all
+// posted in the ledger's bank_cash.
+func bankDay() match.Day {
+	d := cleanDay()
+	d.Bank = &match.Statement{ClosingBalanceMinor: 5000, Entries: []match.StatementEntry{
+		{ID: "bt_1", Kind: "transfer", AmountMinor: 10000, Ref: "c"},
+		{ID: "rt_1", Kind: "return", AmountMinor: -2000, Ref: "bt_1"},
+		{ID: "db_1", Kind: "debit", AmountMinor: -3000, Ref: "ramp:liq:" + date},
+	}}
+	d.BankCash = []*ledgerv1.Transaction{
+		bankCash("ach:bt_1", ledgerv1.Direction_DIRECTION_DEBIT, 10000),
+		bankCash("achr:rt_1", ledgerv1.Direction_DIRECTION_CREDIT, 2000),
+		bankCash("ramp:liq:"+date+":out", ledgerv1.Direction_DIRECTION_CREDIT, 3000),
+	}
+	return d
+}
+
+func TestCheck_Bank(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil   func(*match.Day)
+		want    []string
+		pending []string
+	}{
+		"clean":             {func(*match.Day) {}, nil, nil},
+		"closing differs":   {func(d *match.Day) { d.Bank.ClosingBalanceMinor++ }, []string{"bank_mismatch|"}, nil},
+		"transfer unposted": {func(d *match.Day) { d.BankCash = d.BankCash[1:] }, nil, []string{"bank_transfer|bt_1|100000000"}},
+		"return unposted":   {func(d *match.Day) { d.BankCash = slices.Delete(d.BankCash, 1, 2) }, nil, []string{"bank_return|rt_1|-20000000"}},
+		"debit unposted":    {func(d *match.Day) { d.BankCash = d.BankCash[:2] }, nil, []string{"bank_debit|db_1|-30000000"}},
+		"posting without a bank entry": {func(d *match.Day) {
+			d.BankCash = append(d.BankCash, bankCash("fund:1", ledgerv1.Direction_DIRECTION_DEBIT, 100))
+		}, []string{"bank_mismatch|"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := bankDay()
+			c.spoil(&d)
+			if got := types(match.Check(d)); !slices.Equal(got, c.want) {
+				t.Fatalf("findings %v, want %v", got, c.want)
+			}
+			var pending []string
+			for _, p := range match.BankPending(d) {
+				pending = append(pending, fmt.Sprintf("%s|%s|%d", p.GetKind(), p.GetRef(), p.GetAmountBase()))
+			}
+			if !slices.Equal(pending, c.pending) {
+				t.Fatalf("pending %v, want %v", pending, c.pending)
+			}
+		})
+	}
+}
+
+func TestBacking(t *testing.T) {
+	for name, c := range map[string]struct {
+		b    match.Balances
+		dust int64
+		want string
+	}{
+		"exact to the base unit":   {match.Balances{CustomerMinor: 5000, TreasuryUSDCMinor: 4999}, 10_000, ""},
+		"one base unit short":      {match.Balances{CustomerMinor: 5000, TreasuryUSDCMinor: 4999}, 9_999, "customer liabilities 50000000 base, backing 49999999 base"},
+		"dust, bank and transit":   {match.Balances{CustomerMinor: 5000, TreasuryUSDCMinor: 3000, DepositUSDCMinor: 1000, BankCashMinor: 500, RampInTransitMinor: 499}, 10_000, ""},
+		"one cent less in transit": {match.Balances{CustomerMinor: 5000, TreasuryUSDCMinor: 3000, DepositUSDCMinor: 1000, BankCashMinor: 500, RampInTransitMinor: 498}, 10_000, "customer liabilities 50000000 base, backing 49990000 base"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, ok := match.Backing(c.b, c.dust)
+			if ok != (c.want != "") || f.Detail != c.want {
+				t.Fatalf("finding %v %v, want %q", f, ok, c.want)
+			}
+		})
+	}
+}
+
+// An overdrawn customer owes Drizzle: it adds nothing to the liabilities and never offsets the other customers.
+func TestLedgerBalances_OverdrawnCustomerDoesNotOffset(t *testing.T) {
+	b := match.LedgerBalances([]*ledgerv1.Balance{
+		{AccountCode: "customer:a", PostedMinor: 3001},
+		{AccountCode: "customer:a:agent:x", PostedMinor: 2000},
+		{AccountCode: "customer:b", PostedMinor: -100},
+		{AccountCode: "treasury_usdc", PostedMinor: 4999},
+		{AccountCode: "bank_cash", PostedMinor: 1},
+	})
+	want := match.Balances{CustomerMinor: 5001, TreasuryUSDCMinor: 4999, BankCashMinor: 1}
+	if b != want {
+		t.Fatalf("balances %+v, want %+v", b, want)
+	}
 }

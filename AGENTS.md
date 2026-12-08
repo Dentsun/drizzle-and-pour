@@ -22,7 +22,7 @@ Each holds at all times and has a test and a runtime check.
 | INV-4 | The authorization path can never take available funds below zero. Only clearing and ACH returns can. |
 | INV-5 | The same idempotency key always yields the same result and at most one effect, in every service. |
 | INV-6 | A hold ends in exactly one final state: captured, reversed or expired. Captured amounts are posted exactly once. |
-| INV-7 | There is at most one on-chain transfer per transfer intent, and one settlement transfer per business day. |
+| INV-7 | There is at most one on-chain transfer per transfer intent, and at most one confirmed settlement transfer per business day. |
 | INV-8 | Customer balances are fully backed: total customer liabilities are at or below USDC held plus bank funds plus funds in transit. |
 | INV-9 | Ledger asset balances equal the outside world (chain and bank) after each reconciliation, or an exception exists that explains the gap. |
 

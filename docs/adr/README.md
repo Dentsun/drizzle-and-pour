@@ -108,6 +108,33 @@ Read this index first, then open only the ADRs your task depends on. Every ADR h
 - 0078 Agent loop: Docker only at checks, not for a task's whole life (amends 0068)
 - 0079 The design system and the new dashboard front end (extends 0058)
 
+## Sprint 4 decisions
+
+- 0080 Unverified transfer end state (extends 0073)
+- 0081 Retry of a failed settlement, and the INV-7 wording (amends 0074)
+- 0082 Operator recovery of an unverified transfer (extends 0073 and 0076)
+- 0083 Treasury-to-signer mutual TLS (closes the backlog item in 0073)
+- 0084 Hosting target
+- 0085 k3d for local manifest checks (extends 0004)
+- 0086 Playwright UI tests
+- 0087 Browser card tokenizer and merchant-origin CORS
+- 0088 Interchange rules (decided now, built in sprint 5) (amends 0059)
+- 0089 bank-sim and the ACH webhook
+- 0090 Account mode (builds on 0072)
+- 0091 Ramp (amends 0074)
+- 0092 Recon bank leg and INV-8 (supersedes the bank-leg part of 0075)
+- 0093 `make demo` is a script over `drizzlectl` (builds on 0056)
+- 0094 Kustomize layout and Secrets
+- 0095 Ops view and dashboard basic auth (builds on 0076)
+- 0096 Read-side follow-ups from card events (builds on 0044 and 0077)
+- 0097 arm64 signer image under emulation (extends 0012)
+- 0098 Ops timeline from ledger holds (amends 0095)
+
+## Release CI fixes
+
+- 0106 A refused token spend releases its transaction before the reason is read
+- 0107 Parallel test binaries: bounded pool close and a token image per build
+
 ## Adding one
 
 Take the next free number, copy the shape of the nearest existing ADR (context, options considered, decision, consequences), and add a line to the matching group above in the same change.

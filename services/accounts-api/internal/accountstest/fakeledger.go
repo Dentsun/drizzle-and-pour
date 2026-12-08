@@ -5,6 +5,7 @@ import (
 	"net"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,9 +32,11 @@ type FakeLedger struct {
 	mu       sync.Mutex
 	accounts map[string]*ledgerv1.Account
 	posted   map[string]int64 // by account ID
-	txs      []*ledgerv1.Transaction
-	holds    []*ledgerv1.Hold
-	byKey    map[string]*ledgerv1.Transaction // posted transactions by idempotency key
+	// system is the debits minus credits of each system account (any code without the customer: prefix) by code.
+	system map[string]int64
+	txs    []*ledgerv1.Transaction
+	holds  []*ledgerv1.Hold
+	byKey  map[string]*ledgerv1.Transaction // posted transactions by idempotency key
 	// failAfterCreate makes the next CreateAccount create the account and then answer Unavailable.
 	failAfterCreate bool
 	// blockCreate makes CreateAccount wait for the caller's deadline before doing anything.
@@ -55,7 +58,7 @@ func StartFakeLedger(t *testing.T) (*FakeLedger, ledgerv1.LedgerServiceClient) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &FakeLedger{accounts: map[string]*ledgerv1.Account{}, posted: map[string]int64{}, byKey: map[string]*ledgerv1.Transaction{}}
+	f := &FakeLedger{accounts: map[string]*ledgerv1.Account{}, posted: map[string]int64{}, system: map[string]int64{}, byKey: map[string]*ledgerv1.Transaction{}}
 	srv := grpc.NewServer()
 	ledgerv1.RegisterLedgerServiceServer(srv, f)
 	go func() { _ = srv.Serve(lis) }()
@@ -203,16 +206,33 @@ func (f *FakeLedger) PostedBalance(t *testing.T, code string) int64 {
 }
 
 // PostCount is how many transactions of this type the ledger holds.
-func (f *FakeLedger) PostCount(typ string) int {
+func (f *FakeLedger) PostCount(typ string) int { return len(f.Posted(typ)) }
+
+// Posted is the transactions of this type, oldest first.
+func (f *FakeLedger) Posted(typ string) []*ledgerv1.Transaction {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	n := 0
+	var out []*ledgerv1.Transaction
 	for _, tx := range f.txs {
 		if tx.Type == typ {
-			n++
+			out = append(out, tx)
 		}
 	}
-	return n
+	return out
+}
+
+// PostedByKey is the transaction posted under this idempotency key, or nil.
+func (f *FakeLedger) PostedByKey(key string) *ledgerv1.Transaction {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.byKey[key]
+}
+
+// SystemBalance is a system account's debits minus its credits, such as bank_cash's cash at the bank.
+func (f *FakeLedger) SystemBalance(code string) int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.system[code]
 }
 
 func newID() string { return uuid.Must(uuid.NewV7()).String() }
@@ -363,7 +383,9 @@ func pageIDs(ids []string, token string, newestFirst bool, limit int) (page []st
 
 // PostTransaction applies a posting once per idempotency key and refuses a debit of a customer account beyond its
 // available funds with FailedPrecondition and a LedgerError of INSUFFICIENT_FUNDS, as the ledger does for the sub-account
-// postings, and a key over 256 bytes with InvalidArgument. It checks nothing else about the entries.
+// postings, and a key over 256 bytes with InvalidArgument. Like the ledger, clearing and ach_return may overdraw. A
+// code without the customer: prefix is a system account, which always exists and is never funds-checked. It checks
+// nothing else about the entries.
 func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransactionRequest) (*ledgerv1.PostTransactionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -377,30 +399,39 @@ func (f *FakeLedger) PostTransaction(_ context.Context, req *ledgerv1.PostTransa
 	if tx, ok := f.byKey[req.GetIdempotencyKey()]; ok {
 		return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil
 	}
+	mayOverdraw := req.GetType() == "clearing" || req.GetType() == "ach_return"
 	for _, e := range req.GetEntries() {
+		if isSystem(e.GetAccountCode()) {
+			continue
+		}
 		acct, ok := f.accounts[e.GetAccountCode()]
 		if !ok {
 			return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
 		}
-		if e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT && f.available(acct.Id) < e.GetAmountMinor() {
+		if !mayOverdraw && e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT && f.available(acct.Id) < e.GetAmountMinor() {
 			return nil, refusal(codes.FailedPrecondition, commonv1.Reason_REASON_INSUFFICIENT_FUNDS, "insufficient funds")
 		}
 	}
 	for _, e := range req.GetEntries() {
-		id := f.accounts[e.GetAccountCode()].Id
+		minor := e.GetAmountMinor()
 		if e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT {
-			f.posted[id] -= e.GetAmountMinor()
-		} else {
-			f.posted[id] += e.GetAmountMinor()
+			minor = -minor
 		}
+		if isSystem(e.GetAccountCode()) {
+			f.system[e.GetAccountCode()] -= minor
+			continue
+		}
+		f.posted[f.accounts[e.GetAccountCode()].Id] += minor
 	}
 	tx := &ledgerv1.Transaction{
-		Id: newID(), Type: req.GetType(), BusinessDate: req.GetBusinessDate(), Entries: req.GetEntries(), CreatedAt: timestamppb.Now(),
+		Id: newID(), Type: req.GetType(), BusinessDate: req.GetBusinessDate(), Entries: req.GetEntries(), Reference: req.GetReference(), CreatedAt: timestamppb.Now(),
 	}
 	f.txs = append(f.txs, tx)
 	f.byKey[req.GetIdempotencyKey()] = tx
 	return &ledgerv1.PostTransactionResponse{Transaction: tx}, nil
 }
+
+func isSystem(code string) bool { return !strings.HasPrefix(code, "customer:") }
 
 // available is posted minus the account's active holds. The caller holds f.mu.
 func (f *FakeLedger) available(accountID string) int64 {

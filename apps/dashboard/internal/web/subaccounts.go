@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/a-h/templ"
+	"github.com/google/uuid"
 )
 
 const (
@@ -28,7 +29,7 @@ func parseSubaccountsState(q url.Values) subaccountsState {
 	return subaccountsState{
 		Filter: oneOf(q, "filter", "all", "active", "frozen"),
 		Q:      string(search[:min(len(search), maxSearchRunes)]),
-		Sort:   oneOf(q, "sort", "newest", "balance"),
+		Sort:   oneOf(q, "sort", "newest", "balance", "recent", "active"),
 		Show:   show,
 	}
 }
@@ -52,6 +53,7 @@ type subaccountsPage struct {
 	Cut                   bool
 	Rows                  []subaccount
 	Matched               int
+	Move                  moveForm
 }
 
 func (p subaccountsPage) setAsideNote() string {
@@ -77,7 +79,8 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 	if err != nil {
 		return nil, err
 	}
-	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut}
+	p := subaccountsPage{State: st, Currency: acct.Currency, SetAside: setAside(subs), Total: len(subs), Cut: cut,
+		Move: moveForm{Idem: uuid.NewString(), Currency: acct.Currency, Options: movable(subs)}}
 	needle := strings.ToLower(st.Q)
 	var match []subaccount
 	for _, a := range subs {
@@ -91,9 +94,7 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 			match = append(match, a)
 		}
 	}
-	if st.Sort == "balance" {
-		sortByAvailable(match)
-	}
+	sortSubaccounts(match, st.Sort)
 	p.Matched = len(match)
 	p.Rows = match[:min(len(match), st.Show)]
 	return subaccountsBody(p), nil

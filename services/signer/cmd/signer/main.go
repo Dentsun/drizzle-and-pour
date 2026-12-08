@@ -12,16 +12,24 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
 	signerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/signer/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
+	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/signer/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/signer/internal/service"
 )
 
-const telemetryFlushGrace = 10 * time.Second
+const (
+	telemetryFlushGrace = 10 * time.Second
+	// clientName is the one caller the signer serves: only treasury may ask for signatures.
+	clientName = "treasury"
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -34,6 +42,10 @@ func main() {
 
 func run(ctx context.Context) error {
 	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	tlsCfg, err := mtls.ServerConfig(cfg.TLS.Cert, cfg.TLS.Key, cfg.TLS.ClientCA, clientName)
 	if err != nil {
 		return err
 	}
@@ -68,7 +80,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	srv := grpcx.NewServer()
+	srv := grpcx.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
 	signerv1.RegisterSignerServiceServer(srv.Server, svc)
 	slog.Info("signer listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
 		"hsm_token", cfg.HSM.Token, "chain_id", cfg.Policy.Domain.ChainID, "token", cfg.Policy.Domain.Token, "recipients", len(cfg.Policy.Recipients))

@@ -13,6 +13,8 @@ templ accountBody(p accountPage) {
 				<span class="caption">On hold is pending card payments. They post or are released when the merchant completes them.</span>
 			</div>
 		</section>
+		@fundsPanel(p.Funds)
+		@depositPanel(p)
 		@shelfPanel(p)
 		@activityPanel(p)
 		<p class="testnet">Testnet only. No real cards or money.</p>
@@ -24,36 +26,42 @@ templ shelfPanel(p accountPage) {
 		@band("wallet", "Sub-accounts", p.shelfMeta()) {
 			<nav class="seg" aria-label="Sort sub-accounts">
 				@segLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
+				@segLink("sort-recent", p.State.withSort("recent"), "Recent", p.State.Sort == "recent")
+				@segLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
 				@segLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
 		}
-		if len(p.Shelf) == 0 {
-			<p class="empty">No sub-accounts yet.</p>
-		} else {
-			<div class="shelf">
-				for _, a := range p.Shelf {
-					<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
-						<div class="head">
-							<span class="name">{ a.Name }</span>
-							@statusWord(a.Status)
-						</div>
-						<div class="figure">
-							<span class="caption">Available</span>
-							if a.Balance != nil {
-								<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
-							} else {
-								<span class="muted">Balance unavailable</span>
+		<div id="shelf" class="shelf">
+			if len(p.Shelf) == 0 {
+				<p class="empty">No sub-accounts yet.</p>
+			} else {
+					for _, a := range p.Shelf {
+						<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
+							<div class="head">
+								<span class="name">{ a.Name }</span>
+								@statusWord(a.Status)
+							</div>
+							<div class="figure">
+								<span class="caption">Available</span>
+								if a.Balance != nil {
+									<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
+								} else {
+									<span class="muted">Balance unavailable</span>
+								}
+							</div>
+							if a.Card != nil {
+								<span class="t-code">{ cardMask(a.Card) }</span>
 							}
-						</div>
+							<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
+						</a>
+					}
+					<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
+						<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
+						<span class="caption">Search and filter every sub-account</span>
 					</a>
-				}
-				<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
-					<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
-					<span class="caption">Search and filter every sub-account</span>
-				</a>
-			</div>
-		}
+			}
+		</div>
 	</section>
 }
 
@@ -97,6 +105,64 @@ templ activityPanel(p accountPage) {
 			<a id="view-all-tx" class="link" href="/transactions">View all transactions</a>
 		</div>
 	</section>
+}
+
+// fundsPanel is Add funds. It sits outside the parts a poll replaces, so a typed amount or the pending notice stays. Once
+// bank-sim has the transfer the form is gone, so a late second click sends nothing; "Add another transfer" reloads the
+// page, which renders a form with a new key.
+templ fundsPanel(f fundsForm) {
+	<section id="funds" class="panel">
+		@band("wallet", "Add funds", "A simulated bank transfer. Available changes when the bank confirms it.")
+		<div class="panel-body">
+			if f.Sent != nil {
+				<p id="funds-pending" role="status"><span class="status status-warn">Pending</span> Bank transfer { f.Sent.ID } of { FormatMoney(f.Sent.Amount, "USD") }. Available changes when the bank confirms it.</p>
+				<a id="add-another" class="link" href="/account">Add another transfer</a>
+			} else {
+				<form id="add-funds-form" class="funds-form" method="post" action="/account/add-funds" hx-post="/account/add-funds" hx-target="#funds" hx-swap="outerHTML" hx-sync="this:drop">
+					<input type="hidden" name="idem" value={ f.Idem }/>
+					<label class="field" for="amount">
+						Amount in dollars
+						<input id="amount" name="amount" value={ f.Amount } inputmode="decimal" placeholder="25.00" required autocomplete="off"/>
+					</label>
+					<button id="add-funds" class="btn btn-accent" type="submit">Add funds</button>
+				</form>
+				if f.Error != "" {
+					<p class="form-error" role="alert">{ f.Error }</p>
+				}
+			}
+		</div>
+	</section>
+}
+
+// depositPanel is the account-mode switch. In usd it names no address, hash or USDC; in usdc_visible it shows the
+// deposit address and nothing else new.
+templ depositPanel(p accountPage) {
+	<section id="deposit" class="panel">
+		if p.ShowAddress {
+			@band("wallet", "USDC deposit address", "USDC sent to this address on the chain adds to your balance.") {
+				@modeSwitch("hide", "Hide deposit address")
+			}
+			<div class="panel-body">
+				if p.Address != "" {
+					<code id="deposit-address" class="address">{ p.Address }</code>
+				} else {
+					<p class="caption">The deposit address could not be loaded. Reload the page to try again.</p>
+				}
+			</div>
+		} else {
+			@band("wallet", "Deposit address", "Hidden: the account shows dollars only.") {
+				@modeSwitch("show", "Show deposit address")
+			}
+		}
+	</section>
+}
+
+// modeSwitch posts the mode it names, never a toggle, so a double click sets the same mode twice.
+templ modeSwitch(choice, label string) {
+	<form method="post" action="/account/mode">
+		<input type="hidden" name="deposit_address" value={ choice }/>
+		<button id="mode-switch" class="btn btn-quiet" type="submit">{ label }</button>
+	</form>
 }
 
 // segLink is one segment of a segmented control; the selected one is marked aria-current. id lets htmx put the focus back

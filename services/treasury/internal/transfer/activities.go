@@ -33,16 +33,25 @@ const KeyLabel = "treasury"
 
 // Activities are the Transfer workflow's steps. Each is safe to retry: it reads what is stored before it acts.
 type Activities struct {
-	Pool          *pgxpool.Pool
-	Chain         chain.Adapter
-	Signer        signerv1.SignerServiceClient
+	Pool   *pgxpool.Pool
+	Chain  chain.Adapter
+	Signer signerv1.SignerServiceClient
+	// Unlocked signs ramp transfers as the mock provider, an account the local node holds unlocked; nil when the ramp
+	// is off.
+	Unlocked      chain.UnlockedSigner
 	Clock         clock.Clock
 	ChainID       uint64
 	Confirmations int
 	StuckAfter    time.Duration
+	// ConfirmTimeout is how long after attempt 1's first send a transfer may stay unconfirmed before it ends unverified.
+	ConfirmTimeout time.Duration
+	// MaxAttempts is how many attempts a transfer may sign; a stuck last attempt ends it unverified.
+	MaxAttempts int
 	// AfterSend, when set, runs in Submit for a settlement once the node has the transaction and before it is recorded
 	// as sent. It is nil except in the chaos test, which exits the process there.
 	AfterSend func(intentKey string)
+	// OnUnverified, when set, runs once for each transfer MarkUnverified moves to unverified, after the commit.
+	OnUnverified func()
 }
 
 // Attempt is one stored signature of a transfer.
@@ -53,18 +62,20 @@ type Attempt struct {
 
 // Outcome verdicts Await returns. A pending transfer is not an outcome: Await returns ErrTypePending and is retried.
 const (
-	Confirmed = "confirmed"
-	Reverted  = "reverted"
-	Stuck     = "stuck"
+	Confirmed  = "confirmed"
+	Reverted   = "reverted"
+	Stuck      = "stuck"
+	Unverified = "unverified"
 )
 
 // Outcome is Await's final word on a transfer: confirmed or reverted at the configured confirmations (with the mined
-// hash), or stuck.
+// hash), stuck, or unverified, when treasury cannot check the transfer's result; Cause then says why.
 type Outcome struct {
 	Verdict       string
 	TxHash        string
 	BlockNumber   uint64
 	Confirmations int
+	Cause         string
 }
 
 // Sign signs attempt of the intent once and stores it. The attempt's fees are stored before the signer is asked, so a
@@ -72,7 +83,8 @@ type Outcome struct {
 // "<intent_key>:<attempt>", returns the signature it already made. A signed attempt is returned without asking the
 // signer again. Attempt 1 pays the node's suggested fees; a later one bumps the previous attempt's (nextFees). A
 // refusal is a non-retryable ErrTypeRefused; the signer's KEY_REUSED, or a signed transaction other than the one asked
-// for, is a non-retryable ErrTypeMismatch.
+// for, is a non-retryable ErrTypeMismatch. A ramp transfer is signed by the node as the provider instead
+// (signUnlocked); its attempts are stored the same way.
 func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (Attempt, error) {
 	q := db.New(a.Pool)
 	n := int32(attempt) //nolint:gosec // G115: attempts stay tiny
@@ -90,22 +102,17 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 	if err != nil {
 		return Attempt{}, err
 	}
-	resp, err := a.Signer.SignTransaction(ctx, &signerv1.SignTransactionRequest{
-		IdempotencyKey: fmt.Sprintf("%s:%d", intentKey, attempt), KeyLabel: KeyLabel, ChainId: a.ChainID,
-		Nonce: uint64(t.Nonce), To: t.CallTo, Data: t.CallData, GasLimit: uint64(t.GasLimit), //nolint:gosec // G115: checked non-negative by the schema
-		MaxFeePerGas: at.MaxFeePerGas, MaxPriorityFeePerGas: at.MaxPriorityFeePerGas,
-	})
-	if status.Code(err) == codes.PermissionDenied {
-		if signerReason(err) == signerv1.SignerReason_SIGNER_REASON_KEY_REUSED {
-			return Attempt{}, temporal.NewNonRetryableApplicationError("signer key reused for "+intentKey, ErrTypeMismatch, err)
-		}
-		return Attempt{}, temporal.NewNonRetryableApplicationError("signer refused "+intentKey, ErrTypeRefused, err)
+	var raw []byte
+	if t.Kind == "ramp" {
+		raw, err = a.signUnlocked(ctx, t, at)
+	} else {
+		raw, err = a.signWithSigner(ctx, t, at, attempt)
 	}
 	if err != nil {
 		return Attempt{}, err
 	}
 	tx := new(types.Transaction)
-	if err := tx.UnmarshalBinary(resp.GetRawTx()); err != nil {
+	if err := tx.UnmarshalBinary(raw); err != nil {
 		return Attempt{}, fmt.Errorf("transfer: signer returned an undecodable transaction: %w", err)
 	}
 	if !isAsked(tx, t, at, a.ChainID) {
@@ -115,7 +122,7 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 	now := a.Clock.Now()
 	err = pgx.BeginFunc(ctx, a.Pool, func(dbtx pgx.Tx) error {
 		q := db.New(dbtx)
-		if err := q.SetSigned(ctx, db.SetSignedParams{RawTx: resp.GetRawTx(), TxHash: &hash, IntentKey: intentKey, Attempt: n}); err != nil {
+		if err := q.SetSigned(ctx, db.SetSignedParams{RawTx: raw, TxHash: &hash, IntentKey: intentKey, Attempt: n}); err != nil {
 			return err
 		}
 		return q.SetTxHash(ctx, db.SetTxHashParams{TxHash: hash, Now: now, IntentKey: intentKey})
@@ -124,6 +131,49 @@ func (a *Activities) Sign(ctx context.Context, intentKey string, attempt int) (A
 		return Attempt{}, err
 	}
 	return Attempt{Attempt: attempt, TxHash: hash}, nil
+}
+
+// signWithSigner asks the signer for the treasury key's signature of attempt. A refusal is a non-retryable
+// ErrTypeRefused, the signer's KEY_REUSED a non-retryable ErrTypeMismatch.
+func (a *Activities) signWithSigner(ctx context.Context, t db.Transfer, at db.TransferAttempt, attempt int) ([]byte, error) {
+	resp, err := a.Signer.SignTransaction(ctx, &signerv1.SignTransactionRequest{
+		IdempotencyKey: fmt.Sprintf("%s:%d", t.IntentKey, attempt), KeyLabel: KeyLabel, ChainId: a.ChainID,
+		Nonce: uint64(t.Nonce), To: t.CallTo, Data: t.CallData, GasLimit: uint64(t.GasLimit), //nolint:gosec // G115: checked non-negative by the schema
+		MaxFeePerGas: at.MaxFeePerGas, MaxPriorityFeePerGas: at.MaxPriorityFeePerGas,
+	})
+	if status.Code(err) == codes.PermissionDenied {
+		if signerReason(err) == signerv1.SignerReason_SIGNER_REASON_KEY_REUSED {
+			return nil, temporal.NewNonRetryableApplicationError("signer key reused for "+t.IntentKey, ErrTypeMismatch, err)
+		}
+		return nil, temporal.NewNonRetryableApplicationError("signer refused "+t.IntentKey, ErrTypeRefused, err)
+	}
+	return resp.GetRawTx(), err
+}
+
+// signUnlocked has the node sign a ramp attempt as the provider, an account it holds unlocked, and returns the
+// transaction's canonical encoding. Only Anvil's chain has such an account, so any other chain, a missing
+// UnlockedSigner, or a signature by another account than the provider is a non-retryable ErrTypeMismatch.
+func (a *Activities) signUnlocked(ctx context.Context, t db.Transfer, at db.TransferAttempt) ([]byte, error) {
+	if a.Unlocked == nil || a.ChainID != chain.LocalChainID {
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("ramp %s: unlocked signing is local only, chain %d", t.IntentKey, a.ChainID), ErrTypeMismatch, nil)
+	}
+	chainID := new(big.Int).SetUint64(a.ChainID)
+	from, to := common.HexToAddress(t.FromAddress), common.HexToAddress(t.CallTo)
+	raw, err := a.Unlocked.SignUnlocked(ctx, from, &types.DynamicFeeTx{
+		ChainID: chainID, Nonce: uint64(t.Nonce), Gas: uint64(t.GasLimit), To: &to, Value: new(big.Int), Data: t.CallData, //nolint:gosec // G115: checked non-negative by the schema
+		GasFeeCap: big.NewInt(at.MaxFeePerGas), GasTipCap: big.NewInt(at.MaxPriorityFeePerGas),
+	})
+	if err != nil {
+		return nil, err
+	}
+	tx := new(types.Transaction)
+	if err := tx.UnmarshalBinary(raw); err != nil {
+		return nil, fmt.Errorf("transfer: the node returned an undecodable transaction: %w", err)
+	}
+	if sender, err := types.Sender(types.LatestSignerForChainID(chainID), tx); err != nil || sender != from {
+		return nil, temporal.NewNonRetryableApplicationError("the node signed "+t.IntentKey+" as another account than the provider", ErrTypeMismatch, err)
+	}
+	return tx.MarshalBinary()
 }
 
 // storeAttempt stores attempt n with its fees, not yet signed, and returns the stored row (the first one, if a
@@ -139,6 +189,18 @@ func (a *Activities) storeAttempt(ctx context.Context, q *db.Queries, intentKey 
 			return db.TransferAttempt{}, err
 		}
 		maxFee, tip = nextFees(fees{MaxFee: prev.MaxFeePerGas, Tip: prev.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
+	}
+	// An operator's cancel replaces the transfer's signed attempts on the same nonce, which a node allows only for
+	// higher fees. A refusal's cancel follows an attempt that was never signed, so it pays the node's fees.
+	if original, ok := strings.CutPrefix(intentKey, cancelPrefix); ok && n == 1 {
+		signed, err := q.ListAttempts(ctx, original)
+		if err != nil {
+			return db.TransferAttempt{}, err
+		}
+		if len(signed) > 0 {
+			last := signed[len(signed)-1]
+			maxFee, tip = nextFees(fees{MaxFee: last.MaxFeePerGas, Tip: last.MaxPriorityFeePerGas}, fees{MaxFee: maxFee, Tip: tip})
+		}
 	}
 	if err := q.InsertAttempt(ctx, db.InsertAttemptParams{
 		IntentKey: intentKey, Attempt: n, MaxFeePerGas: maxFee, MaxPriorityFeePerGas: tip, Now: a.Clock.Now(),
@@ -192,8 +254,9 @@ func (a *Activities) Submit(ctx context.Context, intentKey string, attempt int) 
 // Await looks at the chain once. It looks up a receipt for every stored hash and records the mined one's
 // confirmations, so GetTransfer can read them from the database. Not final yet is a retryable ErrTypePending; with no
 // receipt the latest raw transaction is sent again (after a reorg, the same bytes). It returns Stuck when no attempt
-// is mined StuckAfter after the latest attempt was first sent, and a non-retryable ErrTypeForeign when the transfer's
-// nonce is used at the confirmed height by none of its hashes.
+// is mined StuckAfter after the latest attempt was first sent. It returns Unverified when the transfer's nonce is used
+// at the confirmed height by none of its hashes, when a final receipt's token Transfer log does not match the intent,
+// when nothing is final ConfirmTimeout after attempt 1 was first sent, and when the MaxAttempts-th attempt is stuck.
 func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, error) {
 	q := db.New(a.Pool)
 	t, err := q.GetTransfer(ctx, intentKey)
@@ -228,9 +291,16 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	}
 	latest := attempts[len(attempts)-1]
 	now := a.Clock.Now()
-	o := observation{Head: head, Nonce: uint64(t.Nonce), ConfirmedNonce: confirmedNonce, SubmittedAt: now, Now: now} //nolint:gosec // G115: checked non-negative by the schema
+	// A crash between send and record leaves submitted_at unset: the wait then counts from now, never from zero.
+	o := observation{
+		Head: head, Nonce: uint64(t.Nonce), ConfirmedNonce: confirmedNonce, SubmittedAt: now, Now: now, //nolint:gosec // G115: checked non-negative by the schema
+		FirstSubmittedAt: now, Attempts: len(attempts),
+	}
 	if latest.SubmittedAt != nil {
 		o.SubmittedAt = *latest.SubmittedAt
+	}
+	if attempts[0].SubmittedAt != nil {
+		o.FirstSubmittedAt = *attempts[0].SubmittedAt
 	}
 	if receipt != nil {
 		o.Mined, o.Succeeded, o.Block = true, receipt.Status == types.ReceiptStatusSuccessful, receipt.BlockNumber.Uint64()
@@ -243,7 +313,12 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	} else if err := q.ClearMined(ctx, db.ClearMinedParams{Now: now, IntentKey: intentKey}); err != nil {
 		return Outcome{}, err
 	}
-	switch classify(o, a.Confirmations, a.StuckAfter) {
+	v := classify(o, a.Confirmations, a.StuckAfter)
+	if waitExhausted(v, o, a.ConfirmTimeout, a.MaxAttempts) {
+		return Outcome{Verdict: Unverified, Cause: fmt.Sprintf("not confirmed %s after its first send, with %d of %d attempts signed",
+			now.Sub(o.FirstSubmittedAt), len(attempts), a.MaxAttempts)}, nil
+	}
+	switch v {
 	case verdictPending:
 		return Outcome{}, temporal.NewApplicationError(fmt.Sprintf("%s has %d of %d confirmations", intentKey, confirmations(o.Block, head), a.Confirmations), ErrTypePending)
 	case verdictResubmit:
@@ -254,13 +329,13 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 	case verdictStuck:
 		return Outcome{Verdict: Stuck}, nil
 	case verdictForeign:
-		return Outcome{}, temporal.NewNonRetryableApplicationError(fmt.Sprintf("nonce %d of %s was used by another transaction", t.Nonce, intentKey), ErrTypeForeign, nil)
+		return Outcome{Verdict: Unverified, Cause: fmt.Sprintf("nonce %d was used by another transaction", t.Nonce)}, nil
 	case verdictReverted:
 		return Outcome{Verdict: Reverted, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
 	}
-	if t.Kind == "settlement" || t.Kind == "sweep" {
+	if t.Kind == "settlement" || t.Kind == "sweep" || t.Kind == "ramp" {
 		if err := checkTransferLog(t, receipt); err != nil {
-			return Outcome{}, temporal.NewNonRetryableApplicationError(err.Error(), "bad_receipt", nil)
+			return Outcome{Verdict: Unverified, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head), Cause: err.Error()}, nil
 		}
 	}
 	return Outcome{Verdict: Confirmed, TxHash: hash, BlockNumber: o.Block, Confirmations: confirmations(o.Block, head)}, nil
@@ -268,7 +343,7 @@ func (a *Activities) Await(ctx context.Context, intentKey string) (Outcome, erro
 
 // checkTransferLog requires exactly one token Transfer log, and that it moves the intent's amount from its sender to
 // its recipient. A sweep's tokens leave the deposit address its authorization names, not the transaction's sender. It
-// must always hold; a mismatch stops the transfer without an event.
+// must always hold; a mismatch ends the transfer unverified.
 func checkTransferLog(t db.Transfer, r *types.Receipt) error {
 	sender := t.FromAddress
 	if t.Kind == "sweep" {
@@ -314,11 +389,16 @@ func (a *Activities) Confirm(ctx context.Context, intentKey string, o Outcome) e
 		if err != nil {
 			return err
 		}
-		return publish(ctx, tx, intentKey, "transfer.confirmed", now, &eventsv1.TransferConfirmed{
-			IntentKey: intentKey, Kind: t.Kind, From: t.FromAddress, To: t.ToAddress, AmountBase: t.AmountBase,
-			Nonce: uint64(t.Nonce), TxHash: o.TxHash, BlockNumber: o.BlockNumber, //nolint:gosec // G115: checked non-negative by the schema
-		})
+		return publish(ctx, tx, intentKey, "transfer.confirmed", now, confirmedEvent(t, o.TxHash, o.BlockNumber))
 	})
+}
+
+// confirmedEvent is the transfer.confirmed payload of t, mined as txHash in block.
+func confirmedEvent(t db.Transfer, txHash string, block uint64) *eventsv1.TransferConfirmed {
+	return &eventsv1.TransferConfirmed{
+		IntentKey: t.IntentKey, Kind: t.Kind, From: t.FromAddress, To: t.ToAddress, AmountBase: t.AmountBase,
+		Nonce: uint64(t.Nonce), TxHash: txHash, BlockNumber: block, //nolint:gosec // G115: checked non-negative by the schema
+	}
 }
 
 // Fail marks a reverted transfer failed and writes transfer.failed{reverted}. Its nonce was used by the reverted
@@ -337,6 +417,31 @@ func (a *Activities) Fail(ctx context.Context, intentKey string) error {
 			IntentKey: intentKey, Reason: "reverted", Kind: t.Kind, BusinessDate: businessDate(intentKey, now),
 		})
 	})
+}
+
+// MarkUnverified ends a transfer whose outcome treasury cannot check: in one transaction the row becomes
+// unverified and transfer.failed{unverified} is written. A retry after the commit changes nothing. Nothing is
+// cancelled: an attempt may still be mined on the transfer's nonce.
+func (a *Activities) MarkUnverified(ctx context.Context, intentKey string) error {
+	now := a.Clock.Now()
+	moved := false
+	err := pgx.BeginFunc(ctx, a.Pool, func(tx pgx.Tx) error {
+		t, err := db.New(tx).Finish(ctx, db.FinishParams{Status: Unverified, Now: now, IntentKey: intentKey})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		moved = true
+		return publish(ctx, tx, intentKey, "transfer.failed", now, &eventsv1.TransferFailed{
+			IntentKey: intentKey, Reason: Unverified, Kind: t.Kind, BusinessDate: businessDate(intentKey, now),
+		})
+	})
+	if err == nil && moved && a.OnUnverified != nil {
+		a.OnUnverified()
+	}
+	return err
 }
 
 // Refuse records a signer refusal: in one transaction the intent becomes cancelled, the zero-value self-transfer

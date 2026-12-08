@@ -139,7 +139,8 @@ func StartDB(t *testing.T, database string, setup func(ctx context.Context, owne
 			"DRIZZLE_PG_PASSWORD":                pgPassword,
 		}),
 		testcontainers.WithExposedPorts("8083/tcp"),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/connectors").WithPort("8083/tcp").WithStartupTimeout(180*time.Second)),
+		// Connect needs well over a minute on a CI runner; WithWaitStrategy would cap the wait at 60 s.
+		testcontainers.WithWaitStrategyAndDeadline(180*time.Second, wait.ForHTTP("/connectors").WithPort("8083/tcp").WithStartupTimeout(180*time.Second)),
 		tcnetwork.WithNetwork([]string{"connect"}, nw),
 	)
 	testcontainers.CleanupContainer(t, cc)

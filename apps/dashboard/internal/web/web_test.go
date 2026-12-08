@@ -23,6 +23,8 @@ const (
 	accountID    = "11111111-1111-1111-1111-111111111111"
 	cookieName   = "drizzle_session"
 	minus        = "−"
+	// badDisplayName is the name the fake accounts-api refuses with 422.
+	badDisplayName = "refused name"
 )
 
 // testNow is the pages' clock in every test: a Sunday evening, UTC.
@@ -41,8 +43,14 @@ type fakeAccounts struct {
 	calls       []string
 	account     string // JSON of GET /v1/accounts/{id}
 	subaccounts map[string]string
-	activity    map[string]string // GET /v1/accounts/{id}/transactions by cursor
-	email       string            // the JSON fragment /v1/me adds after account_ids
+	activity    map[string]string   // GET /v1/accounts/{id}/transactions by cursor
+	email       string              // the JSON fragment /v1/me adds after account_ids
+	address     string              // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
+	patches     []string            // bodies of PATCH /v1/accounts/{id}
+	movements   map[string]movement // sub-account allocations and returns by path and Idempotency-Key
+	refuseMoves bool                // answers every new movement 422 insufficient_funds
+	movesDown   bool                // answers every movement 503, as if the move never got a reply
+	signUps     []string            // raw bodies of POST /v1/customers
 }
 
 func newFake() *fakeAccounts {
@@ -53,6 +61,7 @@ func newFake() *fakeAccounts {
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
 		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
 		email:       `,"email":"` + testEmail + `"`,
+		movements:   map[string]movement{},
 	}
 }
 
@@ -84,10 +93,19 @@ func (f *fakeAccounts) handler() http.Handler {
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
 		key := r.Header.Get("Idempotency-Key")
-		var in struct{ Email, Password string }
-		_ = json.NewDecoder(r.Body).Decode(&in)
+		raw, _ := io.ReadAll(r.Body)
+		var in struct {
+			Email, Password string
+			DisplayName     *string `json:"display_name"`
+		}
+		_ = json.Unmarshal(raw, &in)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.signUps = append(f.signUps, string(raw))
+		if in.DisplayName != nil && *in.DisplayName == badDisplayName {
+			reply(w, 422, `{"reason":"invalid_display_name","message":"display_name must be 1 to 100 characters"}`)
+			return
+		}
 		if key == "" {
 			reply(w, 400, `{"reason":"invalid_request","message":"Idempotency-Key is required"}`)
 			return
@@ -130,6 +148,25 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.account)
 		}
 	})
+	mux.HandleFunc("PATCH /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			body, _ := io.ReadAll(r.Body)
+			f.mu.Lock()
+			f.patches = append(f.patches, string(body))
+			f.mu.Unlock()
+			reply(w, 200, f.account)
+		}
+	})
+	mux.HandleFunc("GET /v1/accounts/{id}/deposit-address", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r) {
+			return
+		}
+		if f.address == "" {
+			reply(w, 404, `{"reason":"not_found","message":"no such account"}`)
+			return
+		}
+		reply(w, 200, `{"address":"`+f.address+`"}`)
+	})
 	mux.HandleFunc("GET /v1/accounts/{id}/sub-accounts", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
 			reply(w, 200, f.subaccounts[r.URL.Query().Get("cursor")])
@@ -140,25 +177,29 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
 		}
 	})
+	f.movementRoutes(mux)
 	return mux
 }
 
 type rig struct {
 	t    *testing.T
 	fake *fakeAccounts
+	bank *fakeBank
 	web  http.Handler
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	f := newFake()
+	f, b := newFake(), newFakeBank()
 	api := httptest.NewServer(f.handler())
 	t.Cleanup(api.Close)
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
+	bank := httptest.NewServer(b.handler())
+	t.Cleanup(bank.Close)
+	h, err := web.New(web.Deps{AccountsURL: api.URL, BankSimURL: bank.URL, HTTP: api.Client(), Now: func() time.Time { return testNow }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rig{t: t, fake: f, web: h}
+	return &rig{t: t, fake: f, bank: b, web: h}
 }
 
 func (g *rig) do(method, path string, form url.Values, bearer string, hdr ...string) *httptest.ResponseRecorder {
@@ -413,7 +454,7 @@ func TestAccount_PollRefreshesTheBalanceAndActivityButNotTheShelf(t *testing.T) 
 	g := newRig(t)
 	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":0,"available_minor":5000}}]}`
 	body := g.do("GET", "/account", nil, g.fake.bearer, "HX-Request", "true").Body.String()
-	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity" hx-disinherit="*"`,
+	mustContain(t, body, `hx-trigger="every 2s" hx-swap="none" hx-select-oob="#hero,#activity,#shelf:innerHTML" hx-disinherit="*"`,
 		`<section id="hero"`, `<section id="activity"`)
 	before(t, body, `<section id="hero"`, `class="shelf`)
 	before(t, body, `class="shelf`, `<section id="activity"`)
@@ -481,7 +522,7 @@ func TestPages_ExpiredSession_PollingRequestIsToldToRedirect(t *testing.T) {
 func TestPages_AccountsAPIDown_ShowsANoticeAndKeepsPolling(t *testing.T) {
 	f := newFake()
 	api := httptest.NewServer(f.handler())
-	h, err := web.New(web.Deps{AccountsURL: api.URL, HTTP: api.Client()})
+	h, err := web.New(web.Deps{AccountsURL: api.URL, BankSimURL: "http://127.0.0.1:9161", HTTP: api.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

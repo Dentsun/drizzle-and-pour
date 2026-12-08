@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -38,9 +39,8 @@ func ledgerReason(err error) commonv1.Reason {
 	return commonv1.Reason_REASON_UNSPECIFIED
 }
 
-// moveBetween posts an agent_allocate or agent_return (the ledger keeps those names) of minor from one account code to the
-// other under key and returns
-// the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
+// moveBetween posts a two-entry transaction of type typ (such as agent_allocate, whose name the ledger keeps) of minor
+// from one account code to the other under key and returns the ledger transaction. For a key the ledger has seen it returns the first posting, whatever this call asked for.
 func (s *Server) moveBetween(ctx context.Context, typ, key, from, to string, minor int64, reference map[string]any) (*ledgerv1.Transaction, error) {
 	ref, err := structpb.NewStruct(reference)
 	if err != nil {
@@ -66,6 +66,25 @@ func subaccountBody(a db.Subaccount, balance *api.Balance) api.Subaccount {
 		Allocation: api.Allocation{RequestedMinor: a.OpeningAllocationMinor, Status: api.AllocationStatus(a.OpeningAllocationStatus)},
 		Balance:    balance,
 	}
+}
+
+// activityWindowDays is how many UTC days the seven-day count covers, today included.
+const activityWindowDays = 7
+
+// activitySince is the first UTC day the seven-day count covers. Today comes from the server clock, never the database.
+func (s *Server) activitySince() pgtype.Date {
+	today := s.clock.Now().UTC().Truncate(24 * time.Hour)
+	return pgtype.Date{Time: today.AddDate(0, 0, 1-activityWindowDays), Valid: true}
+}
+
+// withReadSide adds what only GET and the list carry: the open card's last four and status (never its number), the time of
+// the latest card use and the seven-day count.
+func withReadSide(body api.Subaccount, last4, cardStatus *string, lastUsedAt *time.Time, transactions7d int64) api.Subaccount {
+	if last4 != nil && cardStatus != nil {
+		body.Card = &api.CardSummary{Last4: *last4, Status: api.CardSummaryStatus(*cardStatus)}
+	}
+	body.LastUsedAt, body.Transactions7d = lastUsedAt, &transactions7d
+	return body
 }
 
 // subaccountSpec is a create request after validation, in the form that is fingerprinted and stored.
@@ -299,7 +318,12 @@ func (s *Server) GetSubaccount(w http.ResponseWriter, r *http.Request, id api.Su
 		fail.write(w)
 		return
 	}
-	writeValue(w, http.StatusOK, subaccountBody(subaccount, balance))
+	rs, err := db.New(s.pool).GetSubaccountReadSide(r.Context(), db.GetSubaccountReadSideParams{ID: subaccount.ID, Since: s.activitySince()})
+	if err != nil {
+		internalFailure("read sub-account activity", err).write(w)
+		return
+	}
+	writeValue(w, http.StatusOK, withReadSide(subaccountBody(subaccount, balance), rs.CardLast4, rs.CardStatus, rs.LastUsedAt, rs.Transactions7d))
 }
 
 // ownSubaccount loads the sub-account only if its account is the token's customer's. A foreign and an unknown sub-account are the same 404.

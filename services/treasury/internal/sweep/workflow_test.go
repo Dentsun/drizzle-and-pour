@@ -72,6 +72,10 @@ func (s *standIns) register(env *testsuite.TestWorkflowEnvironment) {
 		s.calls = append(s.calls, "Refuse "+k)
 		return "cancel:" + k, nil
 	}, activity.RegisterOptions{Name: "Refuse"})
+	env.RegisterActivityWithOptions(func(_ context.Context, k string) error {
+		s.calls = append(s.calls, "MarkUnverified "+k)
+		return nil
+	}, activity.RegisterOptions{Name: "MarkUnverified"})
 }
 
 func run(t *testing.T, s *standIns) error {
@@ -131,12 +135,12 @@ func TestSweepWorkflow_TransferRefused_FinishFailsWithoutPosting(t *testing.T) {
 
 func TestSweepWorkflow_TransferForeign_NoFinish(t *testing.T) {
 	s := &standIns{prepare: sweep.PrepareResult{Transfer: true}, await: func(string) (transfer.Outcome, error) {
-		return transfer.Outcome{}, temporal.NewNonRetryableApplicationError("nonce used by another transaction", transfer.ErrTypeForeign, nil)
+		return transfer.Outcome{Verdict: transfer.Unverified, Cause: "nonce used by another transaction"}, nil
 	}}
 	if err := run(t, s); err == nil {
 		t.Fatal("workflow succeeded, want the foreign nonce to fail it")
 	}
-	expectCalls(t, s, "PrepareSweep "+ref, "Sign "+key, "Submit "+key, "Await "+key)
+	expectCalls(t, s, "PrepareSweep "+ref, "Sign "+key, "Submit "+key, "Await "+key, "MarkUnverified "+key)
 }
 
 func TestSweepWorkflow_AuthorizationAlreadyUsed_SkipsTransfer(t *testing.T) {

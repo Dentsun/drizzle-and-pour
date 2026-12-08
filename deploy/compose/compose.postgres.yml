@@ -31,6 +31,8 @@ services:
       DRIZZLE_POUR_PG_PASSWORD: ${DRIZZLE_POUR_PG_PASSWORD:-pour_app}
       # Read by init/10-recon-role.sh.
       DRIZZLE_RECON_PG_PASSWORD: ${DRIZZLE_RECON_PG_PASSWORD:-recon_app}
+      # Read by init/11-bank-sim-role.sh.
+      DRIZZLE_BANK_SIM_PG_PASSWORD: ${DRIZZLE_BANK_SIM_PG_PASSWORD:-bank_sim_app}
       # Read by init/09-treasury-role.sh.
       DRIZZLE_TREASURY_PG_PASSWORD: ${DRIZZLE_TREASURY_PG_PASSWORD:-treasury_app}
       # Read by init/08-signer-role.sh.

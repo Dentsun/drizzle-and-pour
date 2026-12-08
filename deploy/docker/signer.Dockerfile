@@ -1,7 +1,9 @@
 # The signer's image. Build from the repository root:
 #   docker build -f deploy/docker/signer.Dockerfile .
 # Unlike go-service.Dockerfile it builds with cgo and the softhsm tag, so it compiles for the build machine's own
-# architecture (no cross-compiling), and it runs on Debian slim with SoftHSM2.
+# architecture (no cross-compiling), and it runs on Debian slim with SoftHSM2. Both base images and the softhsm2 package
+# are multi-arch, so `make signer-image-arm64` (buildx, --platform linux/arm64) builds the binary natively in an
+# emulated arm64 container with no per-architecture arguments.
 
 FROM golang:1.25.4-bookworm AS build
 WORKDIR /src

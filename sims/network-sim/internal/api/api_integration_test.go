@@ -36,12 +36,15 @@ type env struct {
 	clock   *clock.Fake
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWithPool(t, 4) }
+
+// newEnvWithPool is newEnv on a pool of at most conns connections, for a test that needs the pool to run out.
+func newEnvWithPool(t *testing.T, conns int32) *env {
 	t.Helper()
 	db := networksimtest.New(t)
 	issuer := networksimtest.StartIssuer(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 10, 30, 15, 0, time.UTC))
-	pool := db.AppPool(4)
+	pool := db.AppPool(conns)
 	s, err := sim.New(pool, clk, issuer.Dial(t), sim.Options{AcquirerID: "100001", ReplyTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)

@@ -32,6 +32,8 @@ const (
 	reasonAdviceMismatch     = "advice_mismatch"
 	reasonLiquidityShortfall = "liquidity_shortfall"
 	reasonTransferFailed     = "transfer_failed"
+	reasonTransferUnverified = "transfer_unverified"
+	reasonTransferCancelled  = "transfer_cancelled"
 )
 
 // Net is ComputeNet's outcome: the day's net, or Blocked when a record's card is unknown.
@@ -47,13 +49,23 @@ type Advice struct {
 	Matches           bool
 }
 
-// LiquidityInput asks whether treasury holds the day's net; Key is liq:<date>.
+// ErrTypeRampFailed is EnsureLiquidity's non-retryable error when treasury's Ramp order for the shortfall failed; the
+// close waits for an operator's resume, which re-arms the order.
+const ErrTypeRampFailed = "ramp_failed"
+
+// exceptionRampFailed is the settlement.exception type of a failed Ramp order.
+const exceptionRampFailed = "ramp_failed"
+
+// LiquidityInput asks whether treasury holds the day's net; Key is liq:<date>. Rearm is how many times an operator
+// resumed the close after a failed Ramp order; treasury re-arms the order once per new value.
 type LiquidityInput struct {
 	Key, BusinessDate string
 	NetMinor          int64
+	Rearm             int32
 }
 
-// SendInput is the day's one settlement transfer; Key is settlement:<date>.
+// SendInput is the day's settlement transfer; Key is settlement:<date>, or settlement:<date>:<n> after an operator's
+// retry.
 type SendInput struct {
 	Key, BusinessDate, To string
 	NetMinor              int64
@@ -64,10 +76,13 @@ type TransferInput struct {
 	Key, BusinessDate string
 }
 
-// TransferResult is how the settlement transfer ended: confirmed with its hash, or Failed (failed or cancelled).
+// TransferResult is how the settlement transfer ended: confirmed with its hash, Failed (reverted), Cancelled (refused,
+// or cancelled by an operator), or Unverified (treasury cannot check its result).
 type TransferResult struct {
-	TxHash string
-	Failed bool
+	TxHash     string
+	Failed     bool
+	Unverified bool
+	Cancelled  bool
 }
 
 // PostInput is the settlement's ledger posting; Key is stl:<date>.
@@ -136,16 +151,24 @@ func (a *Activities) CheckAdvice(ctx context.Context, businessDate string) (Advi
 	return advice, err
 }
 
-// EnsureLiquidity asks treasury whether it holds the net plus its buffer. While it does not, the batch is blocked
-// (liquidity_shortfall) and the call fails retryably; only the call that blocks it publishes settlement.blocked and
-// settlement.exception. The block clears when the transfer is requested.
+// EnsureLiquidity asks treasury whether it holds the net plus its buffer. While treasury's Ramp order for the shortfall
+// is in progress, the call fails retryably and blocks nothing: the ramp is working. When the order failed, the batch is
+// blocked (liquidity_shortfall) and the call fails non-retryably with ErrTypeRampFailed; only the call that blocks it
+// publishes settlement.blocked and settlement.exception{ramp_failed}. Without an order (or with a completed one while
+// still short), the batch is blocked (liquidity_shortfall) and the call fails retryably; only the call that blocks it
+// publishes settlement.blocked and settlement.exception. The block clears when the transfer is requested.
 func (a *Activities) EnsureLiquidity(ctx context.Context, in LiquidityInput) error {
-	resp, err := a.Treasury.EnsureLiquidity(ctx, &treasuryv1.EnsureLiquidityRequest{IntentKey: in.Key, NetMinor: in.NetMinor})
+	resp, err := a.Treasury.EnsureLiquidity(ctx, &treasuryv1.EnsureLiquidityRequest{IntentKey: in.Key, NetMinor: in.NetMinor, Rearm: in.Rearm})
 	if err != nil {
 		return fmt.Errorf("ensure liquidity %s: %w", in.Key, err)
 	}
-	if resp.GetReady() {
+	switch {
+	case resp.GetReady():
 		return nil
+	case resp.GetRampStatus() == "pending":
+		return fmt.Errorf("%s: treasury's ramp order %s is in progress, %d short", in.Key, resp.GetRampOrderKey(), resp.GetShortfallMinor())
+	case resp.GetRampStatus() == "failed":
+		return a.rampFailed(ctx, in, resp)
 	}
 	now := a.Clock.Now()
 	err = a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
@@ -164,9 +187,29 @@ func (a *Activities) EnsureLiquidity(ctx context.Context, in LiquidityInput) err
 	return fmt.Errorf("%s: treasury holds %d cents, %d short", in.Key, resp.GetBalanceMinor(), resp.GetShortfallMinor())
 }
 
-// SendSettlement asks treasury for the day's one transfer under settlement:<date> and marks the batch settling. A
-// repeat returns the same transfer (INV-7). FailedPrecondition (the key already names another amount or recipient) is
-// a bug, never a reason for a second intent, so it does not retry.
+// rampFailed blocks the batch for a failed Ramp order; the call that blocks it publishes ramp_failed. The batch stays
+// blocked across the operator's re-arm, so the exception is published once per block.
+func (a *Activities) rampFailed(ctx context.Context, in LiquidityInput, resp *treasuryv1.EnsureLiquidityResponse) error {
+	now := a.Clock.Now()
+	err := a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
+		blocked, err := a.block(ctx, tx, in.BusinessDate, reasonLiquidityShortfall, now)
+		if err != nil || !blocked {
+			return err
+		}
+		return publish(ctx, tx, in.BusinessDate, "settlement.exception", now, &eventsv1.SettlementException{
+			BusinessDate: in.BusinessDate, Type: exceptionRampFailed, ExpectedMinor: resp.GetShortfallMinor(), ActualMinor: 0,
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return temporal.NewNonRetryableApplicationError(fmt.Sprintf("%s: treasury's ramp order %s failed, %d short", in.Key, resp.GetRampOrderKey(),
+		resp.GetShortfallMinor()), ErrTypeRampFailed, nil)
+}
+
+// SendSettlement asks treasury for the day's transfer under in.Key and marks the batch settling. A repeat returns the
+// same transfer (INV-7). FailedPrecondition (the key already names another amount or recipient, or another intent of
+// the day can still confirm) is a bug, never a reason for a second intent, so it does not retry.
 func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	date, err := parseBusinessDate(in.BusinessDate)
 	if err != nil {
@@ -174,7 +217,7 @@ func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	}
 	resp, err := a.Treasury.SendSettlement(ctx, &treasuryv1.SendSettlementRequest{IntentKey: in.Key, ToAddress: in.To, AmountMinor: in.NetMinor})
 	if status.Code(err) == codes.FailedPrecondition {
-		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("treasury refused %s: the key names another transfer", in.Key), "settlement_conflict", nil)
+		return temporal.NewNonRetryableApplicationError(fmt.Sprintf("treasury refused %s: %s", in.Key, status.Convert(err).Message()), "settlement_conflict", nil)
 	}
 	if err != nil {
 		return fmt.Errorf("send settlement %s: %w", in.Key, err)
@@ -185,9 +228,9 @@ func (a *Activities) SendSettlement(ctx context.Context, in SendInput) error {
 	return err
 }
 
-// WaitTransfer polls treasury until the settlement transfer ends: confirmed returns its hash, failed or cancelled
-// returns Failed. Anything else, NotFound included (the intent may not be visible yet), fails retryably. The batch gets
-// the transfer's hash as soon as there is one.
+// WaitTransfer polls treasury until the settlement transfer ends: confirmed returns its hash, failed returns Failed,
+// cancelled returns Cancelled, unverified returns Unverified. Anything else, NotFound and an operator's cancelling
+// included, fails retryably. The batch gets the transfer's hash as soon as there is one.
 func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (TransferResult, error) {
 	date, err := parseBusinessDate(in.BusinessDate)
 	if err != nil {
@@ -206,8 +249,12 @@ func (a *Activities) WaitTransfer(ctx context.Context, in TransferInput) (Transf
 	switch t.GetStatus() {
 	case "confirmed":
 		return TransferResult{TxHash: t.GetTxHash()}, nil
-	case "failed", "cancelled":
+	case "failed":
 		return TransferResult{Failed: true}, nil
+	case "cancelled":
+		return TransferResult{Cancelled: true}, nil
+	case "unverified":
+		return TransferResult{Unverified: true}, nil
 	}
 	return TransferResult{}, fmt.Errorf("transfer %s is %s, not confirmed yet", in.Key, t.GetStatus())
 }
@@ -220,6 +267,32 @@ func (a *Activities) BlockTransferFailed(ctx context.Context, businessDate strin
 	now := a.Clock.Now()
 	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
 		_, err := a.block(ctx, tx, businessDate, reasonTransferFailed, now)
+		return err
+	})
+}
+
+// BlockTransferUnverified blocks the batch (transfer_unverified); only the call that blocks it publishes
+// settlement.blocked.
+func (a *Activities) BlockTransferUnverified(ctx context.Context, businessDate string) error {
+	if _, err := parseBusinessDate(businessDate); err != nil {
+		return err
+	}
+	now := a.Clock.Now()
+	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
+		_, err := a.block(ctx, tx, businessDate, reasonTransferUnverified, now)
+		return err
+	})
+}
+
+// BlockTransferCancelled blocks the batch (transfer_cancelled); only the call that blocks it publishes
+// settlement.blocked.
+func (a *Activities) BlockTransferCancelled(ctx context.Context, businessDate string) error {
+	if _, err := parseBusinessDate(businessDate); err != nil {
+		return err
+	}
+	now := a.Clock.Now()
+	return a.inTx(ctx, func(tx pgx.Tx, _ *db.Queries) error {
+		_, err := a.block(ctx, tx, businessDate, reasonTransferCancelled, now)
 		return err
 	})
 }

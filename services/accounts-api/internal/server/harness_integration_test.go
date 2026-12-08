@@ -11,9 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/accountstest"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
@@ -27,14 +31,40 @@ const testPassword = "correct horse battery"
 // testPANKey is the card number HMAC key the test server runs with.
 var testPANKey = bytes.Repeat([]byte("p"), 32)
 
-// env is one migrated database and a fake ledger behind the real handler on a real listener.
+// env is one migrated database, a fake ledger and a fake treasury behind the real handler on a real listener.
 type env struct {
-	db     *accountstest.DB
-	ledger *accountstest.FakeLedger
-	clock  *clock.Fake
-	srv    *server.Server
-	url    string
+	db       *accountstest.DB
+	ledger   *accountstest.FakeLedger
+	treasury *fakeTreasury
+	clock    *clock.Fake
+	srv      *server.Server
+	url      string
 }
+
+const fakeDepositAddress = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"
+
+// fakeTreasury answers GetDepositAddress with one fixed address and records who asked.
+type fakeTreasury struct {
+	mu      sync.Mutex
+	calls   int
+	asked   string
+	failure error
+}
+
+func (f *fakeTreasury) GetDepositAddress(_ context.Context, in *treasuryv1.GetDepositAddressRequest, _ ...grpc.CallOption) (*treasuryv1.GetDepositAddressResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.asked = in.GetAccountId()
+	if f.failure != nil {
+		return nil, f.failure
+	}
+	return &treasuryv1.GetDepositAddressResponse{AccountId: in.GetAccountId(), Address: fakeDepositAddress, LedgerAccountCode: "customer:" + in.GetAccountId()}, nil
+}
+
+func (f *fakeTreasury) callCount() int      { f.mu.Lock(); defer f.mu.Unlock(); return f.calls }
+func (f *fakeTreasury) lastAccount() string { f.mu.Lock(); defer f.mu.Unlock(); return f.asked }
+func (f *fakeTreasury) failWith(err error)  { f.mu.Lock(); defer f.mu.Unlock(); f.failure = err }
 
 func newEnv(t *testing.T) *env { return newEnvWithPool(t, 16) }
 
@@ -45,13 +75,14 @@ func newEnvWithPool(t *testing.T, conns int32) *env {
 	db := accountstest.New(t)
 	fake, client := accountstest.StartFakeLedger(t)
 	clk := clock.NewFake(time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC))
-	srv, err := server.New(db.AppPool(conns), client, bytes.Repeat([]byte("k"), 32), testPANKey, clk)
+	treasury := &fakeTreasury{}
+	srv, err := server.New(db.AppPool(conns), client, treasury, bytes.Repeat([]byte("k"), 32), testPANKey, []byte(testWebhookSecret), clk)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv.Handler(func(context.Context) error { return nil }))
 	t.Cleanup(ts.Close)
-	return &env{db: db, ledger: fake, clock: clk, srv: srv, url: ts.URL}
+	return &env{db: db, ledger: fake, treasury: treasury, clock: clk, srv: srv, url: ts.URL}
 }
 
 // do sends one request and returns the status and body. bearer and key are omitted when empty.

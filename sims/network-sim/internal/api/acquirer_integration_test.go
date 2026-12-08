@@ -30,10 +30,13 @@ import (
 const (
 	shopID     = "SHOP30000000001"
 	shopKey    = "test-merchant-key-shop-aaaaaaaaaaaaaaaa"
+	shopOrigin = "http://localhost:8082"
 	otherID    = "SIMGROCER000001"
 	otherKey   = "test-merchant-key-grocer-bbbbbbbbbbbbbb"
-	sessionID  = "cs_01JEXAMPLE"
-	contractFn = "../../api/acquirer.openapi.yaml"
+	// otherOrigin is allowed for the other merchant only.
+	otherOrigin = "https://grocer.example"
+	sessionID   = "cs_01JEXAMPLE"
+	contractFn  = "../../api/acquirer.openapi.yaml"
 )
 
 // acq is an environment with merchant keys set and a Luhn-valid test card.
@@ -45,12 +48,14 @@ type acq struct {
 	doc   *openapi3.T
 }
 
-func newAcq(t *testing.T) *acq {
+func newAcq(t *testing.T) *acq { return newAcqWithPool(t, 4) }
+
+func newAcqWithPool(t *testing.T, conns int32) *acq {
 	t.Helper()
-	e := newEnv(t)
-	for id, key := range map[string]string{shopID: shopKey, otherID: otherKey} {
-		sum := sha256.Sum256([]byte(key))
-		if _, err := e.db.Owner.Exec(context.Background(), "update merchants set api_key_hash = $1 where merchant_id = $2", sum[:], id); err != nil {
+	e := newEnvWithPool(t, conns)
+	for id, m := range map[string]struct{ key, origin string }{shopID: {shopKey, shopOrigin}, otherID: {otherKey, otherOrigin}} {
+		sum := sha256.Sum256([]byte(m.key))
+		if _, err := e.db.Owner.Exec(context.Background(), "update merchants set api_key_hash = $1, allowed_origins = $2 where merchant_id = $3", sum[:], []string{m.origin}, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,10 +85,29 @@ func (a *acq) post(t *testing.T, path, bearer, key, body string) (int, string) {
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
+	rec := a.serve(t, req)
+	return rec.Code, rec.Body.String()
+}
+
+// serve sends one request and fails the test when the reply does not match the contract.
+func (a *acq) serve(t *testing.T, req *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	a.srv.ServeHTTP(rec, req)
 	a.matchContract(t, req, rec)
-	return rec.Code, rec.Body.String()
+	return rec
+}
+
+// tokenFrom sends a payment-token call as a browser on origin would ("" for a server-to-server call).
+func (a *acq) tokenFrom(t *testing.T, origin, key, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/acquirer/payment_tokens", strings.NewReader(body))
+	req.Header.Set("Idempotency-Key", key)
+	req.Header.Set("Content-Type", "application/json")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	return a.serve(t, req)
 }
 
 func (a *acq) matchContract(t *testing.T, req *http.Request, rec *httptest.ResponseRecorder) {
@@ -166,14 +190,15 @@ func TestPaymentToken_CreatesAHashedOneTimeToken(t *testing.T) {
 
 func sha256Of(s string) []byte { sum := sha256.Sum256([]byte(s)); return sum[:] }
 
+// The browser call from the merchant's own page: every reply, the replayed one too, names the origin.
 func TestPaymentToken_Duplicate(t *testing.T) {
 	a := newAcq(t)
 	idempotencytest.Duplicate(t, func() (string, error) {
-		status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 3500))
-		if status != http.StatusCreated {
-			return "", fmt.Errorf("status %d: %s", status, body)
+		rec := a.tokenFrom(t, shopOrigin, "k1", a.tokenBody(shopID, 3500))
+		if rec.Code != http.StatusCreated || rec.Header().Get("Access-Control-Allow-Origin") != shopOrigin {
+			return "", fmt.Errorf("status %d, allow-origin %q: %s", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"), rec.Body.String())
 		}
-		return body, nil
+		return rec.Body.String(), nil
 	})
 	if n := a.count(t, "payment_tokens"); n != 1 {
 		t.Errorf("%d tokens for one key, want 1", n)
@@ -183,11 +208,11 @@ func TestPaymentToken_Duplicate(t *testing.T) {
 func TestPaymentToken_Concurrent(t *testing.T) {
 	a := newAcq(t)
 	idempotencytest.Concurrent(t, 8, func() (string, error) {
-		status, body := a.post(t, "/v1/acquirer/payment_tokens", "", "k1", a.tokenBody(shopID, 3500))
-		if status != http.StatusCreated {
-			return "", fmt.Errorf("status %d: %s", status, body)
+		rec := a.tokenFrom(t, shopOrigin, "k1", a.tokenBody(shopID, 3500))
+		if rec.Code != http.StatusCreated || rec.Header().Get("Access-Control-Allow-Origin") != shopOrigin {
+			return "", fmt.Errorf("status %d, allow-origin %q: %s", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"), rec.Body.String())
 		}
-		return body, nil
+		return rec.Body.String(), nil
 	})
 	if n := a.count(t, "payment_tokens"); n != 1 {
 		t.Errorf("%d tokens for one key under 8 concurrent calls, want 1", n)
@@ -394,12 +419,24 @@ func TestAcquirer_Authorize_Concurrent(t *testing.T) {
 
 // Two different keys race for one token: exactly one is approved and one card message goes out.
 func TestAcquirer_Authorize_TwoKeysOneToken_OneWins(t *testing.T) {
-	a := newAcq(t)
+	oneTokenRace(t, newAcq(t))
+}
+
+// The same race on two connections. A refused spend reads its reason while it holds a connection, so the racers can
+// hold every connection and wait for one another; the race must still end.
+func TestAcquirer_Authorize_TwoKeysOneToken_OneWinsOnTwoConnections(t *testing.T) {
+	oneTokenRace(t, newAcqWithPool(t, 2))
+}
+
+func oneTokenRace(t *testing.T, a *acq) {
+	t.Helper()
 	token := a.newToken(t, shopID, 3500)
+	const racers = 6
 	var won, lost atomic.Int32
-	done := make(chan struct{})
-	for i := range 6 {
+	done := make(chan struct{}, racers)
+	for i := range racers {
 		go func() {
+			defer func() { done <- struct{}{} }()
 			status, _ := a.post(t, "/v1/acquirer/authorizations", shopKey, fmt.Sprintf("race-%d", i), authBody(token, shopID, 3500))
 			switch status {
 			case http.StatusOK:
@@ -407,14 +444,21 @@ func TestAcquirer_Authorize_TwoKeysOneToken_OneWins(t *testing.T) {
 			case http.StatusUnprocessableEntity:
 				lost.Add(1)
 			}
-			done <- struct{}{}
 		}()
 	}
-	for range 6 {
-		<-done
+	returned := 0
+	timeout := time.After(30 * time.Second)
+	for returned < racers {
+		select {
+		case <-done:
+			returned++
+		case <-timeout:
+			// The stuck racers cannot be woken from here; done is buffered, so they return harmlessly if they ever do.
+			t.Fatalf("%d of %d racers still waiting after 30s: the pool deadlocked", racers-returned, racers)
+		}
 	}
-	if won.Load() != 1 || lost.Load() != 5 || a.sent("0100") != 1 {
-		t.Errorf("%d approved, %d refused, %d 0100 messages; want 1, 5 and 1", won.Load(), lost.Load(), a.sent("0100"))
+	if won.Load() != 1 || lost.Load() != racers-1 || a.sent("0100") != 1 {
+		t.Errorf("%d approved, %d refused, %d 0100 messages; want 1, %d and 1", won.Load(), lost.Load(), a.sent("0100"), racers-1)
 	}
 }
 

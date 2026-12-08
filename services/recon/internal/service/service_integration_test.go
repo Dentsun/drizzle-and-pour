@@ -38,16 +38,17 @@ type env struct {
 	pour     *recontest.FakePour
 	treasury *recontest.FakeTreasury
 	sim      *recontest.NetworkSim
+	bank     *recontest.BankSim
 	svc      *service.Service
 }
 
 // newEnv sets up a clean settled day: a purchase of 5.40 (0.10 interchange) and a refund of 1.00, both posted, a net
 // of 4.30 paid by one confirmed transfer to the advice's address, 40.00 left in treasury and a deposit of
-// 10.004999 USDC credited as 10.00 and swept, leaving 4999 base units of dust on its address.
+// 10.004999 USDC credited as 10.00 and swept, leaving 4999 base units of dust on its address. The bank holds nothing.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, db: recontest.New(t), ledger: recontest.NewFakeLedger(), pour: recontest.NewFakePour(),
-		treasury: recontest.NewFakeTreasury(), sim: recontest.StartNetworkSim(t)}
+		treasury: recontest.NewFakeTreasury(), sim: recontest.StartNetworkSim(t), bank: recontest.StartBankSim(t)}
 	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 2, NetMinor: 430, AdviceNetMinor: 430,
 		TransferIntentKey: "settlement:" + date, TxHash: "0xabc"},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1"},
@@ -69,6 +70,7 @@ func newEnv(t *testing.T) *env {
 	e.treasury.SetBalances(&treasuryv1.GetOnChainBalancesResponse{BlockNumber: 90, TreasuryBase: 50_000_000, DepositAddressesBase: 4999, DustBase: 4999})
 	e.svc = service.New(e.db.AppPool(2), service.Deps{
 		Ledger: e.ledger, Pour: e.pour, Treasury: e.treasury, HTTP: &http.Client{Timeout: 5 * time.Second}, NetworkSimURL: e.sim.URL,
+		BankSimURL: e.bank.URL,
 	}, clock.NewFake(time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)))
 	return e
 }
@@ -178,9 +180,29 @@ func TestRun_SettlementAmountDiffers_Exception(t *testing.T) {
 	e.only(match.BatchTransferMismatch, "settlement:"+date)
 }
 
+func TestRecon_SettlementCheck_UsesBatchIntentKey(t *testing.T) {
+	e := newEnv(t)
+	retry := "settlement:" + date + ":2"
+	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 2, NetMinor: 430, AdviceNetMinor: 430,
+		TransferIntentKey: retry, TxHash: "0xdef"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1"},
+		&pourv1.ClearingRecord{FileId: "f", Seq: 2, Kind: "refund", AmountMinor: 100, Status: "posted", LedgerTransactionId: "tx2"},
+	)
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: "settlement:" + date, Kind: "settlement", To: settleAddr, AmountBase: 4_300_000, Status: "failed"})
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: retry, Kind: "settlement", To: settleAddr, AmountBase: 4_300_000, Status: "confirmed"})
+	e.run("recon:1")
+	if ex := e.exceptions(); len(ex) != 0 {
+		t.Fatalf("exceptions %v, want none: the retry confirmed the day's net", ex)
+	}
+
+	e.treasury.SetTransfer(&treasuryv1.Transfer{IntentKey: retry, Kind: "settlement", To: settleAddr, AmountBase: 4_310_000, Status: "confirmed"})
+	e.run("recon:2")
+	e.only(match.BatchTransferMismatch, retry)
+}
+
 func TestRun_RecordWithoutLedgerTx_Exception(t *testing.T) {
 	e := newEnv(t)
-	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 3, NetMinor: 430},
+	e.pour.Set(&pourv1.Batch{BusinessDate: date, Status: "settled", FileId: "f", RecordCount: 3, NetMinor: 430, TransferIntentKey: "settlement:" + date},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 1, Kind: "purchase", AmountMinor: 540, InterchangeMinor: 10, Status: "posted", LedgerTransactionId: "tx1"},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 2, Kind: "refund", AmountMinor: 100, Status: "posted", LedgerTransactionId: "tx2"},
 		&pourv1.ClearingRecord{FileId: "f", Seq: 3, Kind: "purchase", AmountMinor: 200, Status: "posted", LedgerTransactionId: "tx-missing"},

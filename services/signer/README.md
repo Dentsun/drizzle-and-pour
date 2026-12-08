@@ -9,6 +9,7 @@ Holds keys in SoftHSM2 and signs for `treasury` only. Keys never leave the HSM. 
 ## Interfaces
 
 - **Serves:** gRPC on `DRIZZLE_SIGNER_ADDR` (default `127.0.0.1:9141`): `CreateKey`, `GetAddress`, `SignTransaction` (EIP-1559 fields), `SignTransferAuthorization` (EIP-3009 fields). The shapes are frozen in `proto/drizzle/signer/v1`.
+  - Mutual TLS only (ADR 0083): a caller must present a certificate from `DRIZZLE_SIGNER_TLS_CLIENT_CA`'s CA whose DNS SAN is `treasury`. No certificate, another CA or another name is refused at the handshake; a plaintext call gets no answer. The signer is the one internal link that is not plaintext.
   - A refusal is `PermissionDenied` with a `SignerError` whose reason is `TOKEN_NOT_ALLOWED`, `RECIPIENT_NOT_ALLOWED`, `OVER_CAP`, `UNKNOWN_KEY`, `MALFORMED` or `KEY_REUSED`. A missing label, purpose or idempotency key is `InvalidArgument`; an HSM failure is `Unavailable` (retry).
   - `SignTransferAuthorization` returns `r || s || v` with `v` as 27 or 28, the form the token's `transferWithAuthorization` takes. `SignTransaction` returns the encoded, signed transaction and its hash.
 - **Calls:** The HSM over PKCS#11.
@@ -43,15 +44,16 @@ Each mutating call takes an advisory lock (on the label, or on the idempotency k
 
 ## Configuration
 
-`DRIZZLE_SIGNER_ADDR`, `DRIZZLE_SIGNER_PG_*` (role `signer_app`), `DRIZZLE_CHAIN_ID` (31337), `DRIZZLE_USDC_ADDRESS`, `DRIZZLE_SIGNER_ALLOWED_RECIPIENTS` (Anvil account 4), `DRIZZLE_SIGNER_CAP_MINOR` (10000000 cents), `DRIZZLE_SIGNER_EIP712_NAME` and `_VERSION` (`USDC`, `2`), and the HSM: `DRIZZLE_HSM_LIB`, `DRIZZLE_HSM_TOKEN` (`drizzle`), `DRIZZLE_HSM_PIN` (required). The image initializes an empty token with `DRIZZLE_HSM_SO_PIN`. PINs come from the environment only.
+`DRIZZLE_SIGNER_ADDR`, `DRIZZLE_SIGNER_PG_*` (role `signer_app`), `DRIZZLE_CHAIN_ID` (31337), `DRIZZLE_USDC_ADDRESS`, `DRIZZLE_SIGNER_ALLOWED_RECIPIENTS` (Anvil account 4), `DRIZZLE_SIGNER_CAP_MINOR` (10000000 cents), `DRIZZLE_SIGNER_EIP712_NAME` and `_VERSION` (`USDC`, `2`), and the HSM: `DRIZZLE_HSM_LIB`, `DRIZZLE_HSM_TOKEN` (`drizzle`), `DRIZZLE_HSM_PIN` (required). The image initializes an empty token with `DRIZZLE_HSM_SO_PIN`. PINs come from the environment only. TLS, all required (`make certs` writes the dev files to `deploy/certs/dev`): `DRIZZLE_SIGNER_TLS_CERT` and `_KEY` (the signer's certificate, named `signer`, `localhost` and `127.0.0.1`) and `DRIZZLE_SIGNER_TLS_CLIENT_CA`.
 
 ## Running and testing
 
 - Image: `make signer-image` (`deploy/docker/signer.Dockerfile`: Debian slim, SoftHSM2, a cgo build for the build machine's architecture). Keep `/var/lib/signer-tokens` on a volume: the token holds the keys. A binary built without the `softhsm` tag compiles but refuses to start.
-- In the stack: `compose.services.yml` runs it as `signer` on `127.0.0.1:9141`, with the token on the named volume `signer-tokens` (removed by `make down` when `services` is among the `STACKS`, together with Postgres, which holds the `keys` rows) and the placeholder PINs `signer-dev-pin` and `signer-dev-so-pin` unless `DRIZZLE_HSM_PIN` and `DRIZZLE_HSM_SO_PIN` are set. It is the one service that is a container in both end-to-end modes: `make host-stack` starts it beside Anvil for the host-process run, and treasury's boot waits for it to be healthy.
-- Unit tests (`make test`): `internal/policy` (every shape and refusal), `internal/keys`, `internal/config`.
+- In the stack: `compose.services.yml` runs it as `signer` on `127.0.0.1:9141`, with the token on the named volume `signer-tokens` (removed by `make down` when `services` is among the `STACKS`, together with Postgres, which holds the `keys` rows) and the placeholder PINs `signer-dev-pin` and `signer-dev-so-pin` unless `DRIZZLE_HSM_PIN` and `DRIZZLE_HSM_SO_PIN` are set. It is the one service that is a container in both end-to-end modes: `make host-stack` starts it beside Anvil for the host-process run, and treasury's boot waits for it to be healthy. `make up` and `make host-stack` run `make certs` first; Compose mounts `deploy/certs/dev` read-only at `/certs`, and the health check is `probe` with treasury's certificate making a gRPC health check (a bare TCP check would pass a signer that refuses everyone).
+- Unit tests (`make test`): `internal/policy` (every shape and refusal), `internal/keys`, `internal/config`. The mTLS rules are tested in `platform/mtls` (`TestMTLS_*`), and `TestStack_SignerRejectsPlaintext` (`test/e2e`) checks the running container.
 - Integration tests on the host (Postgres by testcontainers, in-memory keys from `internal/signertest`): `go test -tags integration -run <Name> ./services/signer/internal/service`.
 - HSM tests: `make test-int-signer` runs `internal/hsm` in the `hsmtest` container against the Compose Anvil and its token: a transfer, a sweep's authorization and its submission, and a nonce cancel, each signed by SoftHSM2 and mined.
+- arm64: `make signer-image-arm64` builds the image for `linux/arm64` under QEMU (compiled natively inside it), and `make test-int-signer-arm64` runs the same HSM tests in an arm64 container, plus `TestSignerImage_ArchIsArm64`. Details in `deploy/docker/README.md`.
 
 ## Failure modes
 

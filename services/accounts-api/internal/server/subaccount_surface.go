@@ -19,7 +19,7 @@ import (
 
 const maxSubaccountPageLimit = 100
 
-// ListSubaccounts lists the account's sub-accounts with their balances, newest first, one page at a time.
+// ListSubaccounts lists the account's sub-accounts with their balances, card summaries and activity, newest first, one page at a time.
 func (s *Server) ListSubaccounts(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListSubaccountsParams) {
 	limit := defaultPageLimit
 	if params.Limit != nil {
@@ -42,7 +42,7 @@ func (s *Server) ListSubaccounts(w http.ResponseWriter, r *http.Request, id api.
 	if !ok {
 		return
 	}
-	rows, err := db.New(s.pool).ListSubaccountsForAccount(r.Context(), db.ListSubaccountsForAccountParams{AccountID: account.ID, After: after, Max: int32(limit + 1)}) //nolint:gosec // limit is 1 to 100
+	rows, err := db.New(s.pool).ListSubaccountsForAccount(r.Context(), db.ListSubaccountsForAccountParams{AccountID: account.ID, After: after, Since: s.activitySince(), Max: int32(limit + 1)}) //nolint:gosec // limit is 1 to 100
 	if err != nil {
 		internalFailure("list sub-accounts", err).write(w)
 		return
@@ -50,19 +50,19 @@ func (s *Server) ListSubaccounts(w http.ResponseWriter, r *http.Request, id api.
 	page := api.SubaccountList{Subaccounts: []api.Subaccount{}}
 	if len(rows) > limit {
 		rows = rows[:limit]
-		next := rows[limit-1].ID.String()
+		next := rows[limit-1].Subaccount.ID.String()
 		page.NextCursor = &next
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
 	// shortcut: one ledger balance read per sub-account in turn, so a page of 100 can outrun the 3 s timeout; batch the reads when pages grow.
 	for _, a := range rows {
-		balance, fail := s.subaccountBalance(ctx, a)
+		balance, fail := s.subaccountBalance(ctx, a.Subaccount)
 		if fail != nil {
 			fail.write(w)
 			return
 		}
-		page.Subaccounts = append(page.Subaccounts, subaccountBody(a, balance))
+		page.Subaccounts = append(page.Subaccounts, withReadSide(subaccountBody(a.Subaccount, balance), a.CardLast4, a.CardStatus, a.LastUsedAt, a.Transactions7d))
 	}
 	writeValue(w, http.StatusOK, page)
 }
@@ -81,7 +81,8 @@ func (s *Server) ListSubaccountTransactions(w http.ResponseWriter, r *http.Reque
 		writeValue(w, http.StatusOK, api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}})
 		return
 	}
-	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), limit, cursor)
+	// A sub-account is funded only from its main account, never by a deposit, so it has no crypto posting to name.
+	s.writeActivity(w, r, *subaccount.LedgerAccountID, subaccountLedgerCode(subaccount.AccountID, subaccount.ID), limit, cursor, true)
 }
 
 // AllocateToSubaccount moves money from the main balance to the sub-account.

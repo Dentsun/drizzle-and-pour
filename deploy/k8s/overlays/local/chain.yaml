@@ -1,0 +1,29 @@
+# Anvil is the chain in the local cluster. network-sim's token, chain and settlement wallet defaults are Anvil's already.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: treasury
+spec:
+  template:
+    spec:
+      containers:
+        - name: treasury
+          env:
+            - name: DRIZZLE_CHAIN_RPC_URL
+              value: http://anvil:8545
+            # The local mock ramp provider, Anvil account 5; treasury refuses it on any other chain.
+            - name: DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS
+              value: "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: network-sim
+spec:
+  template:
+    spec:
+      containers:
+        - name: network-sim
+          env:
+            - name: DRIZZLE_NETWORK_SIM_RPC_URL
+              value: http://anvil:8545

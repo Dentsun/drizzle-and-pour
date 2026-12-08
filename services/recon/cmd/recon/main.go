@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	gootel "go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/consumer"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/invariant"
+	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/metrics"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/service"
 )
 
@@ -89,11 +92,21 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = treasuryConn.Close() }()
 	clk := clock.System()
+	ledger, treasury := ledgerv1.NewLedgerServiceClient(ledgerConn), treasuryv1.NewTreasuryServiceClient(treasuryConn)
 	svc := service.New(pool, service.Deps{
-		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Pour: pourv1.NewPourServiceClient(pourConn),
-		Treasury: treasuryv1.NewTreasuryServiceClient(treasuryConn),
-		HTTP:     &http.Client{Timeout: adviceTimeout}, NetworkSimURL: cfg.NetworkSimURL,
+		Ledger: ledger, Pour: pourv1.NewPourServiceClient(pourConn), Treasury: treasury,
+		HTTP: &http.Client{Timeout: adviceTimeout}, NetworkSimURL: cfg.NetworkSimURL, BankSimURL: cfg.BankSimURL,
 	}, clk)
+	if cfg.BankSimURL == "" {
+		slog.Warn("recon runs without the bank leg: DRIZZLE_RECON_BANK_SIM_TARGET is empty")
+	}
+	job := invariant.New(ledger, treasury)
+	if err := job.Register(gootel.Meter("services/recon")); err != nil {
+		return err
+	}
+	if err := metrics.Register(gootel.Meter("services/recon"), metrics.NewStore(pool), clk); err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -109,6 +122,7 @@ func run(ctx context.Context) error {
 	stopped := make(chan error, 2)
 	go func() { stopped <- srv.Serve(ctx, lis) }()
 	go func() { stopped <- kafka.Run(ctx, in, consumer.New(pool, clk).Handle) }()
+	go job.Run(ctx)
 	first := <-stopped
 	cancel()
 	if second := <-stopped; first == nil {

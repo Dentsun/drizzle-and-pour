@@ -90,7 +90,7 @@ func TestHandler_DoesNotTraceUnauthenticatedRequests(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec)))
 	t.Cleanup(func() { otel.SetTracerProvider(prev) })
-	s, err := New(nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), clock.System())
+	s, err := New(nil, nil, nil, bytes.Repeat([]byte("k"), 32), bytes.Repeat([]byte("p"), 32), bytes.Repeat([]byte("w"), 16), clock.System())
 	if err != nil {
 		t.Fatal(err)
 	}

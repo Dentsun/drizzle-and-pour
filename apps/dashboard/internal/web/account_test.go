@@ -151,7 +151,7 @@ func TestAccount_ControlsAreHtmxFragmentRequests(t *testing.T) {
 func TestAccount_HasNoMoneyActionsItCannotDo(t *testing.T) {
 	g := newRig(t)
 	body := g.get("/account").Body.String()
-	for _, fake := range []string{"Add funds", "Connect", `href="#"`} {
+	for _, fake := range []string{"Connect", `href="#"`} {
 		if strings.Contains(body, fake) {
 			t.Errorf("the page offers %q, which the dashboard cannot do yet", fake)
 		}

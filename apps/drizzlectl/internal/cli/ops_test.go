@@ -53,9 +53,45 @@ func (f *treasuryFake) GetOnChainBalances(context.Context, *treasuryv1.GetOnChai
 }
 
 type pourOpsFake struct {
-	mu      sync.Mutex
-	resumed []string
-	err     error
+	mu        sync.Mutex
+	resumed   []string
+	intentKey string // the batch's transfer_intent_key GetBatch answers
+	retries   []*pourv1.RetrySettlementRequest
+	resolves  []*pourv1.ResolveUnverifiedRequest
+	err       error
+}
+
+func (f *pourOpsFake) GetBatch(_ context.Context, in *pourv1.GetBatchRequest, _ ...grpc.CallOption) (*pourv1.GetBatchResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &pourv1.GetBatchResponse{Batch: &pourv1.Batch{BusinessDate: in.GetBusinessDate(), Status: "blocked", BlockReason: "transfer_failed",
+		TransferIntentKey: f.intentKey}}, nil
+}
+
+func (f *pourOpsFake) RetrySettlement(_ context.Context, in *pourv1.RetrySettlementRequest, _ ...grpc.CallOption) (*pourv1.RetrySettlementResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retries = append(f.retries, in)
+	if f.err != nil {
+		return nil, f.err
+	}
+	n := in.GetIdempotencyKey()[strings.LastIndex(in.GetIdempotencyKey(), ":")+1:]
+	return &pourv1.RetrySettlementResponse{Batch: &pourv1.Batch{BusinessDate: in.GetBusinessDate(), Status: "settling",
+		TransferIntentKey: "settlement:" + in.GetBusinessDate() + ":" + n}}, nil
+}
+
+func (f *pourOpsFake) ResolveUnverified(_ context.Context, in *pourv1.ResolveUnverifiedRequest, _ ...grpc.CallOption) (*pourv1.ResolveUnverifiedResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resolves = append(f.resolves, in)
+	if f.err != nil {
+		return nil, f.err
+	}
+	key := "settlement:" + in.GetBusinessDate()
+	return &pourv1.ResolveUnverifiedResponse{
+		Batch:          &pourv1.Batch{BusinessDate: in.GetBusinessDate(), Status: "blocked", BlockReason: "transfer_unverified", TransferIntentKey: key},
+		TransferStatus: "cancelling", CancelIntentKey: "cancel:" + key,
+	}, nil
 }
 
 func (f *pourOpsFake) ResumeDay(_ context.Context, in *pourv1.ResumeDayRequest, _ ...grpc.CallOption) (*pourv1.ResumeDayResponse, error) {
@@ -249,6 +285,68 @@ func TestResumeDay_ShowsPoursRefusal(t *testing.T) {
 	e := newEnv(t)
 	e.pourOps = &pourOpsFake{err: status.Error(codes.FailedPrecondition, "batch is not blocked")}
 	if code := e.run("resume-day", "--date", "2026-12-06"); code != 1 || !strings.Contains(e.err.String(), "batch is not blocked") {
+		t.Errorf("exit %d, stderr %q, want exit 1 and pour's reason", code, e.err.String())
+	}
+}
+
+func TestRetrySettlement_SendsNextRetryKey(t *testing.T) {
+	for _, tc := range []struct{ current, wantKey, wantIntent string }{
+		{"settlement:2026-12-06", "retry:2026-12-06:2", "settlement:2026-12-06:2"},
+		{"settlement:2026-12-06:2", "retry:2026-12-06:3", "settlement:2026-12-06:3"},
+	} {
+		e := newEnv(t)
+		e.pourOps = &pourOpsFake{intentKey: tc.current}
+		if code := e.run("retry-settlement", "--date", "2026-12-06", "--note", "reverted; paid again"); code != 0 {
+			t.Fatalf("exit %d: %s", code, e.err.String())
+		}
+		got := e.pourOps.retries
+		if len(got) != 1 || got[0].GetIdempotencyKey() != tc.wantKey || got[0].GetBusinessDate() != "2026-12-06" || got[0].GetNote() != "reverted; paid again" {
+			t.Errorf("after %s: requests %v, want one with key %s and the note", tc.current, got, tc.wantKey)
+		}
+		if want := "business_date 2026-12-06 status settling transfer_intent_key " + tc.wantIntent; !strings.Contains(e.out.String(), want) {
+			t.Errorf("stdout %q, want %q", e.out.String(), want)
+		}
+	}
+}
+
+func TestRetrySettlement_NoteRequired(t *testing.T) {
+	e := newEnv(t)
+	e.pourOps = &pourOpsFake{intentKey: "settlement:2026-12-06"}
+	for _, args := range [][]string{{"retry-settlement", "--date", "2026-12-06"}, {"retry-settlement", "--date", "2026-12-06", "--note", " "},
+		{"retry-settlement", "--note", "x"}, {"retry-settlement", "--date", "2026-13-01", "--note", "x"}} {
+		if code := e.run(args...); code != 2 {
+			t.Errorf("%v: exit %d, want 2", args, code)
+		}
+	}
+	if len(e.pourOps.retries) != 0 {
+		t.Errorf("retries %v, want none", e.pourOps.retries)
+	}
+}
+
+func TestResolveUnverified_SendsKeyFromNote(t *testing.T) {
+	e := newEnv(t)
+	e.pourOps = &pourOpsFake{}
+	const note = "no receipt on the explorer"
+	if code := e.run("resolve-unverified", "--date", "2026-12-06", "--note", note); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.err.String())
+	}
+	got := e.pourOps.resolves
+	if want := "resolve-unverified:2026-12-06:" + sha256sum(note); len(got) != 1 || got[0].GetIdempotencyKey() != want || got[0].GetNote() != note {
+		t.Errorf("requests %v, want one with key %s and the note", got, want)
+	}
+	want := "business_date 2026-12-06 status blocked block_reason transfer_unverified transfer_status cancelling cancel_intent_key cancel:settlement:2026-12-06"
+	if !strings.Contains(e.out.String(), want) {
+		t.Errorf("stdout %q, want %q", e.out.String(), want)
+	}
+	if code := e.run("resolve-unverified", "--date", "2026-12-06"); code != 2 {
+		t.Errorf("exit %d without --note, want 2", code)
+	}
+}
+
+func TestResolveUnverified_ShowsPoursRefusal(t *testing.T) {
+	e := newEnv(t)
+	e.pourOps = &pourOpsFake{err: status.Error(codes.FailedPrecondition, "still_pending: a hash is mined but not final")}
+	if code := e.run("resolve-unverified", "--date", "2026-12-06", "--note", "n"); code != 1 || !strings.Contains(e.err.String(), "still_pending") {
 		t.Errorf("exit %d, stderr %q, want exit 1 and pour's reason", code, e.err.String())
 	}
 }

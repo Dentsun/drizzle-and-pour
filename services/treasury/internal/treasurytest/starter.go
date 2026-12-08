@@ -25,6 +25,7 @@ type FakeStarter struct {
 	mu     sync.Mutex
 	starts []client.StartWorkflowOptions
 	seen   map[string]bool
+	runs   map[string]int
 }
 
 // ExecuteWorkflow implements the services' Starter interfaces.
@@ -43,10 +44,25 @@ func (f *FakeStarter) ExecuteWorkflow(_ context.Context, o client.StartWorkflowO
 		return nil, serviceerror.NewWorkflowExecutionAlreadyStarted("workflow execution already started", "", "run-1")
 	}
 	if f.seen == nil {
-		f.seen = map[string]bool{}
+		f.seen, f.runs = map[string]bool{}, map[string]int{}
 	}
 	f.seen[o.ID] = true
+	f.runs[o.ID]++
 	return nil, nil
+}
+
+// EndFailed ends the run under id as Failed: under ALLOW_DUPLICATE_FAILED_ONLY the next start of id is a new run.
+func (f *FakeStarter) EndFailed(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.seen, id)
+}
+
+// Runs is how many starts of id began a run (not answered AlreadyStarted or an error).
+func (f *FakeStarter) Runs(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runs[id]
 }
 
 // Starts are every start asked for, repeats included.

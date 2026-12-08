@@ -1,0 +1,55 @@
+# One-shot, in Compose's order: every service's migrations, then the outbox connectors. The outbox tables must exist
+# before a connector and a connector's slot before the first event. Both steps are safe to re-run, so `make k8s-apply`
+# deletes and re-creates this Job. The services start beside it and restart until their tables exist.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: setup
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      enableServiceLinks: false
+      restartPolicy: OnFailure
+      initContainers:
+        - name: migrate
+          image: drizzle-and-pour-migrate:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DRIZZLE_PG_HOST
+              value: postgres
+            - name: DRIZZLE_PG_USER
+              value: drizzle
+            - name: DRIZZLE_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_PG_PASSWORD
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+      containers:
+        - name: connectors
+          image: quay.io/debezium/connect:3.7.1.Final
+          imagePullPolicy: IfNotPresent
+          command: ["bash", "/debezium/register.sh"]
+          env:
+            - name: CONNECT_URL
+              value: http://connect:8083
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: debezium
+              mountPath: /debezium
+              readOnly: true
+      volumes:
+        - name: debezium
+          configMap:
+            name: debezium

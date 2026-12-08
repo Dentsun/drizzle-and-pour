@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -37,18 +38,21 @@ func contractsDir() string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "contracts")
 }
 
+// buildTag names one build's image. Each build removes its own image when it ends (KeepImage is off), so the tag must
+// not be one another build shares.
+func buildTag() string { return uuid.NewString() }
+
 // compileToken builds the same deploy stage of contracts/Dockerfile that Compose builds (it needs no forge-std
-// submodule) and reads the creation bytecode out of it. Docker caches the layer that downloads solc and compiles,
-// so only the first run is slow.
+// submodule) and reads the creation bytecode out of it. Docker caches the layers that download solc and compile,
+// so only the first run is slow; the image itself is removed with its container.
 func compileToken() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	ctr, err := testcontainers.Run(ctx, "",
 		testcontainers.WithDockerfile(testcontainers.FromDockerfile{
-			Context:   contractsDir(),
-			Repo:      "drizzle-anviltest-contracts",
-			Tag:       "latest",
-			KeepImage: true,
+			Context: contractsDir(),
+			Repo:    "drizzle-anviltest-contracts",
+			Tag:     buildTag(),
 			// Without a target Docker builds the last stage, `test`, which needs the forge-std submodule.
 			BuildOptionsModifier: func(o *client.ImageBuildOptions) { o.Target = "deploy" },
 		}),

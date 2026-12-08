@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 )
 
 // Config is treasury's runtime configuration. A malformed value is an error, never a silent default.
@@ -24,6 +26,8 @@ type Config struct {
 	TemporalTarget string
 	// SignerTarget is the signer's gRPC address (DRIZZLE_SIGNER_TARGET, default localhost:9141).
 	SignerTarget string
+	// SignerTLS is the client side of the signer link, the one mTLS link; there is no plaintext mode (ADR 0083).
+	SignerTLS SignerTLS
 	// ChainID is the chain transactions are signed for (DRIZZLE_CHAIN_ID, default 31337, Anvil).
 	ChainID uint64
 	// ChainRPCURL is the chain's JSON-RPC endpoint (DRIZZLE_CHAIN_RPC_URL, default http://127.0.0.1:8545). It may carry
@@ -36,6 +40,12 @@ type Config struct {
 	// StuckAfter is how long a sent transaction may go without a receipt before it is signed again with higher fees
 	// (DRIZZLE_TREASURY_STUCK_AFTER, a Go duration, default 2m).
 	StuckAfter time.Duration
+	// ConfirmTimeout is how long a transfer may go without confirmation, counted from its first send, before it ends
+	// unverified (DRIZZLE_TREASURY_CONFIRM_TIMEOUT, a Go duration, default 30m).
+	ConfirmTimeout time.Duration
+	// MaxAttempts is how many attempts a transfer may sign; a stuck last attempt ends it unverified
+	// (DRIZZLE_TREASURY_MAX_ATTEMPTS, default 5, at least 1).
+	MaxAttempts int
 	// BufferMinor is the cents EnsureLiquidity wants on top of the net (DRIZZLE_TREASURY_BUFFER_MINOR, default 5000).
 	BufferMinor int64
 	// LedgerTarget is the ledger's gRPC address, for posting deposits and sweeps (DRIZZLE_LEDGER_TARGET, default
@@ -52,6 +62,19 @@ type Config struct {
 	// process once, right after a settlement transaction is sent and before it is recorded. CrashMarker
 	// (DRIZZLE_TREASURY_CRASH_MARKER, required with it) is the file whose existence stops it firing again.
 	CrashPoint, CrashMarker string
+	// RampProvider is the local mock ramp provider, an account Anvil holds unlocked
+	// (DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS, default empty: the ramp is off). It is refused on any chain but Anvil's
+	// and when it is also a capital source.
+	RampProvider common.Address
+	// RampBankSimURL is bank-sim's base URL, debited for each Ramp order (DRIZZLE_TREASURY_RAMP_BANK_SIM_URL, default
+	// http://127.0.0.1:9161).
+	RampBankSimURL string
+}
+
+// SignerTLS names treasury's client certificate and key (DRIZZLE_TREASURY_TLS_CERT and _KEY) and the CA the signer's
+// certificate must chain to (DRIZZLE_TREASURY_TLS_CA), PEM file paths, all required.
+type SignerTLS struct {
+	Cert, Key, CA string
 }
 
 // CrashAfterSubmit is the one known CrashPoint.
@@ -75,6 +98,12 @@ func Load() (Config, error) {
 		LedgerTarget:   env("DRIZZLE_LEDGER_TARGET", "localhost:9101"),
 		TokenName:      env("DRIZZLE_TREASURY_EIP712_NAME", "USDC"),
 		TokenVersion:   env("DRIZZLE_TREASURY_EIP712_VERSION", "2"),
+		SignerTLS: SignerTLS{
+			Cert: os.Getenv("DRIZZLE_TREASURY_TLS_CERT"), Key: os.Getenv("DRIZZLE_TREASURY_TLS_KEY"), CA: os.Getenv("DRIZZLE_TREASURY_TLS_CA"),
+		},
+	}
+	if cfg.SignerTLS.Cert == "" || cfg.SignerTLS.Key == "" || cfg.SignerTLS.CA == "" {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_TLS_CERT, _KEY and _CA are required for the signer link (make certs)")
 	}
 	if cfg.ChainID, err = strconv.ParseUint(env("DRIZZLE_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID == 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_CHAIN_ID must be a positive integer")
@@ -89,6 +118,12 @@ func Load() (Config, error) {
 	}
 	if cfg.StuckAfter, err = time.ParseDuration(env("DRIZZLE_TREASURY_STUCK_AFTER", "2m")); err != nil || cfg.StuckAfter <= 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_STUCK_AFTER must be a positive Go duration, like 2m")
+	}
+	if cfg.ConfirmTimeout, err = time.ParseDuration(env("DRIZZLE_TREASURY_CONFIRM_TIMEOUT", "30m")); err != nil || cfg.ConfirmTimeout <= 0 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CONFIRM_TIMEOUT must be a positive Go duration, like 30m")
+	}
+	if cfg.MaxAttempts, err = strconv.Atoi(env("DRIZZLE_TREASURY_MAX_ATTEMPTS", "5")); err != nil || cfg.MaxAttempts < 1 {
+		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_MAX_ATTEMPTS must be an integer of at least 1")
 	}
 	if cfg.BufferMinor, err = strconv.ParseInt(env("DRIZZLE_TREASURY_BUFFER_MINOR", "5000"), 10, 64); err != nil || cfg.BufferMinor < 0 {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_BUFFER_MINOR must be an integer of at least 0")
@@ -106,6 +141,19 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT must be empty or %s", CrashAfterSubmit)
 	case cfg.CrashPoint != "" && cfg.CrashMarker == "":
 		return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CRASH_POINT needs DRIZZLE_TREASURY_CRASH_MARKER, the file that stops it firing twice")
+	}
+	cfg.RampBankSimURL = env("DRIZZLE_TREASURY_RAMP_BANK_SIM_URL", "http://127.0.0.1:9161")
+	if p := os.Getenv("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS"); p != "" {
+		if !common.IsHexAddress(p) {
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS %q is not a hex address", p)
+		}
+		cfg.RampProvider = common.HexToAddress(p)
+		switch {
+		case cfg.ChainID != chain.LocalChainID:
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS is the local mock provider: set it only on chain %d, not %d", chain.LocalChainID, cfg.ChainID)
+		case slices.Contains(cfg.CapitalSources, cfg.RampProvider):
+			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS must not be a capital source: its transfers are ramps, never capital")
+		}
 	}
 	return cfg, nil
 }
