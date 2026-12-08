@@ -1,0 +1,10 @@
+# What the VM and the k3d check share: Traefik's settings, the routes and their basic auth, read-only Grafana, and the
+# services' edge settings. The public-surface table in docs/hosting.md lists every route; test/k8s holds them equal.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - traefik.yaml
+  - ingress.yaml
+patches:
+  - path: grafana.yaml
+  - path: services.yaml

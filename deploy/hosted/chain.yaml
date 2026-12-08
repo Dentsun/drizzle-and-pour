@@ -1,0 +1,58 @@
+# The testnet chain, read from Secret drizzle-chain (make hosted-secrets writes it from the environment): the RPC URL
+# may carry a provider key, and no testnet value is committed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: treasury
+spec:
+  template:
+    spec:
+      containers:
+        - name: treasury
+          env:
+            - name: DRIZZLE_CHAIN_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_CHAIN_RPC_URL
+            - name: DRIZZLE_CHAIN_ID
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_CHAIN_ID
+            - name: DRIZZLE_USDC_ADDRESS
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_USDC_ADDRESS
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: network-sim
+spec:
+  template:
+    spec:
+      containers:
+        - name: network-sim
+          env:
+            - name: DRIZZLE_NETWORK_SIM_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_CHAIN_RPC_URL
+            - name: DRIZZLE_NETWORK_SIM_CHAIN_ID
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_CHAIN_ID
+            - name: DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_USDC_ADDRESS
+            - name: DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-chain
+                  key: DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS

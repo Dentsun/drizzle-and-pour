@@ -1,0 +1,65 @@
+# The hosted overlay (deploy/hosted, ADRs 0103 and 0104), in this order:
+#   make hosted-secrets  the Secret values, written once into deploy/hosted/.secrets/ (Git ignores it); prints the
+#                        basic-auth password once, in the run that generates it
+#   make hosted-render   the VM overlay, rendered offline
+#   make hosted-check    the edge on a k3d cluster: a server dry run, the real apply, then every pod ready
+#   make hosted-down     removes that cluster
+# Read before k8s.mk (the Makefile includes make/*.mk in order), so k8s.mk's variables appear here only inside recipes
+# and recursive (=) variables. No recipe prints a value: lines that touch one start with @.
+HOSTED_SECRETS_DIR ?= deploy/hosted/.secrets
+HOSTED_CLUSTER := drizzle-hosted
+HOSTED_HTTP_PORT ?= 18080
+HOSTED_HTTPS_PORT ?= 18443
+HOSTED_KUBECTL = kubectl --context k3d-$(HOSTED_CLUSTER)
+HOSTED_CHAIN_KEYS := DRIZZLE_CHAIN_RPC_URL DRIZZLE_CHAIN_ID DRIZZLE_USDC_ADDRESS DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS
+
+.PHONY: hosted-secrets hosted-render hosted-check hosted-down
+
+# pg.env and chain.env stand alone. app.env and edge.env hold the same basic-auth password (the dashboard's ops pages
+# and Traefik's hash of it), so they are written together and never one without the other. The ops gRPC password is a
+# separate value and is never printed. A re-run keeps every file and prints nothing.
+hosted-secrets:
+	@umask 077; d='$(HOSTED_SECRETS_DIR)'; mkdir -p "$$d"; \
+	if [ ! -f "$$d/pg.env" ]; then $(call k8s-env-values,$(K8S_PG_KEYS)) > "$$d/pg.env.tmp"; mv "$$d/pg.env.tmp" "$$d/pg.env"; fi; \
+	chain_set=1; for k in $(HOSTED_CHAIN_KEYS); do [ -n "$${!k:-}" ] || chain_set=; done; \
+	if [ ! -f "$$d/chain.env" ] && [ -n "$$chain_set" ]; then \
+	  $(call k8s-env-values,$(HOSTED_CHAIN_KEYS)) > "$$d/chain.env.tmp"; mv "$$d/chain.env.tmp" "$$d/chain.env"; \
+	fi; \
+	if [ -f "$$d/app.env" ] && [ -f "$$d/edge.env" ]; then exit 0; fi; \
+	if [ -f "$$d/app.env" ] || [ -f "$$d/edge.env" ]; then \
+	  echo "hosted-secrets: $$d/app.env and $$d/edge.env must exist together; only one does. Delete it and run again." >&2; exit 1; \
+	fi; \
+	pw=$$(openssl rand -hex 16); ops=$$(openssl rand -hex 32); merchant=$$(openssl rand -hex 24); \
+	[ -n "$$pw" ] && [ -n "$$ops" ] && [ -n "$$merchant" ]; \
+	hash=$$(printf '%s' "$$pw" | openssl passwd -apr1 -stdin); [ -n "$$hash" ]; \
+	{ $(call k8s-env-values,$(K8S_APP_KEYS)); \
+	  printf 'DRIZZLE_OPS_USER=ops\nDRIZZLE_OPS_PASSWORD=%s\nDRIZZLE_DASHBOARD_OPS_AUTH=ops:%s\n' "$$ops" "$$pw"; \
+	  printf 'DRIZZLE_NETWORK_SIM_MERCHANT_KEYS=SHOP30000000001=%s\n' "$$merchant"; } > "$$d/app.env.tmp"; \
+	printf 'users=ops:%s\n' "$$hash" > "$$d/edge.env.tmp"; \
+	mv "$$d/app.env.tmp" "$$d/app.env"; mv "$$d/edge.env.tmp" "$$d/edge.env"; \
+	echo "hosted-secrets: wrote $$d. Basic auth for the control paths, Temporal UI and the dashboard's /ops is user ops, password:"; \
+	echo "  $$pw"; \
+	echo "It is shown only this once; it stays in $$d/app.env (mode 0600)."; \
+	[ -f "$$d/chain.env" ] || echo "hosted-secrets: Secret drizzle-chain still needs $(HOSTED_CHAIN_KEYS) set in the environment, then make hosted-secrets again, before the VM install."
+
+hosted-render:
+	kubectl kustomize deploy/hosted
+
+# One k3d cluster at a time: stop the local `drizzle` cluster (make k3d-down) and any Compose stack first. Traefik's
+# CRDs appear a little after the cluster, from a k3s Helm job, so the dry run waits for them. Applying the
+# HelmChartConfig redeploys Traefik, so its rollout is checked last.
+hosted-check:
+	@for f in pg app edge; do [ -f "$(HOSTED_SECRETS_DIR)/$$f.env" ] || { echo "hosted-check: no $(HOSTED_SECRETS_DIR)/$$f.env; run make hosted-secrets first" >&2; exit 1; }; done
+	$(MAKE) k3d-up K8S_CLUSTER=$(HOSTED_CLUSTER) K3D_CREATE_ARGS='-p 127.0.0.1:$(HOSTED_HTTP_PORT):80@loadbalancer -p 127.0.0.1:$(HOSTED_HTTPS_PORT):443@loadbalancer'
+	$(HOSTED_KUBECTL) wait --for=create --timeout=180s crd/ingressroutes.traefik.io crd/middlewares.traefik.io crd/helmchartconfigs.helm.cattle.io
+	$(HOSTED_KUBECTL) wait --for condition=established --timeout=180s crd/ingressroutes.traefik.io crd/middlewares.traefik.io crd/helmchartconfigs.helm.cattle.io
+	$(MAKE) k8s-secrets K8S_CLUSTER=$(HOSTED_CLUSTER) K8S_PG_ENV=$(HOSTED_SECRETS_DIR)/pg.env K8S_APP_ENV=$(HOSTED_SECRETS_DIR)/app.env
+	$(HOSTED_KUBECTL) -n $(K8S_NS) create secret generic drizzle-edge-auth --from-env-file=$(HOSTED_SECRETS_DIR)/edge.env --dry-run=client -o yaml | $(HOSTED_KUBECTL) apply -f -
+	$(HOSTED_KUBECTL) apply --dry-run=server -k deploy/hosted/k3d
+	$(HOSTED_KUBECTL) -n $(K8S_NS) delete job --all --ignore-not-found
+	$(HOSTED_KUBECTL) apply -k deploy/hosted/k3d
+	$(MAKE) k8s-check K8S_CLUSTER=$(HOSTED_CLUSTER)
+	$(HOSTED_KUBECTL) -n kube-system rollout status deploy/traefik --timeout=300s
+
+hosted-down:
+	$(MAKE) k3d-down K8S_CLUSTER=$(HOSTED_CLUSTER)

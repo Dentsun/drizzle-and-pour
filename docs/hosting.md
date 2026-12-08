@@ -1,0 +1,101 @@
+# Hosting convention
+
+The hosted demo runs on one k3s node (ADRs 0084 and 0103). Drizzle, Allowance and Shop3 each ship their own Kustomize overlay, and this page is the convention all three follow. Drizzle's overlay is `deploy/hosted` (see its README). The public-surface table below is the only list of exposed paths: a new public path needs a row there and a test.
+
+## Namespaces
+
+| Namespace | Holds |
+| --- | --- |
+| `drizzle` | Drizzle's services, simulators and infrastructure, and Shop3 (Shop3's base sets this namespace). |
+| `allowance` | Allowance. |
+| `kube-system` | k3s's Traefik. Only Drizzle configures it (`HelmChartConfig` `traefik`). |
+
+## Host names
+
+Every committed host ends in the placeholder suffix `localhost`. The install replaces that suffix with the hosted domain, so `drizzle.localhost` becomes `drizzle.<domain>`. A real domain, an IP address or an `sslip.io` name never goes into a committed file.
+
+| Service | Host |
+| --- | --- |
+| dashboard | `drizzle.localhost` |
+| accounts-api | `accounts.drizzle.localhost` |
+| network-sim | `network.drizzle.localhost` |
+| Grafana | `grafana.drizzle.localhost` |
+| Temporal UI | `temporal.drizzle.localhost` |
+| Allowance | `allowance.localhost` (Allowance's own Ingress) |
+| Shop3 | `shop.localhost` (Shop3's) |
+
+## Secret names
+
+| Secret | Namespace | Owner | Written by |
+| --- | --- | --- | --- |
+| `drizzle-pg`, `drizzle-app`, `drizzle-edge-auth`, `drizzle-chain` | `drizzle` | Drizzle | `make hosted-secrets` (`deploy/hosted/secrets.example.env` lists every key) |
+| `mtls-certs` | `drizzle` | Drizzle | `make certs` |
+| `shop3-app` | `drizzle` | Shop3 | Shop3's own secrets target |
+| Allowance's Secrets | `allowance` | Allowance | Allowance's `make hosted-secrets` |
+
+The rule: a repo writes only its own Secrets, never another repo's. A value two repos share (below) is copied by the install, not by either repo's manifests.
+
+## Ingress path ownership
+
+- Each repo routes only its own hosts.
+- Drizzle owns Traefik's configuration: the `websecure` entrypoint, the HTTP to HTTPS redirect, and the Let's Encrypt resolvers `le` and `le-staging`.
+- Drizzle routes with Traefik `IngressRoute`s (`traefik.io/v1alpha1`). An app may use a plain `networking.k8s.io/v1` `Ingress` with `ingressClassName: traefik`. It gets TLS from Drizzle's resolver through three annotations:
+
+  ```yaml
+  metadata:
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: websecure
+      traefik.ingress.kubernetes.io/router.tls: "true"
+      traefik.ingress.kubernetes.io/router.tls.certresolver: le
+  ```
+
+- Basic auth uses Drizzle's `control-auth` middleware only inside namespace `drizzle`. Another namespace defines its own.
+
+## Shared values
+
+- **Shop3's merchant key.** It is the value after `SHOP30000000001=` in Drizzle's `DRIZZLE_NETWORK_SIM_MERCHANT_KEYS` (Secret `drizzle-app`). It equals Shop3's `SHOP3_ACQUIRER_API_KEY`.
+- **Shop3's acquirer URLs.** `SHOP3_ACQUIRER_URL` and `SHOP3_ACQUIRER_BROWSER_URL` are both `https://network.drizzle.<domain>`. network-sim allows the browser origin `https://shop.<domain>` (`DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS`).
+- **Trusted proxies.** The trusted proxies are `10.42.0.0/16`, k3s's default pod network. It holds Traefik and the dashboard, which both forward the client address.
+
+## Public surface
+
+Every route on the hosted host. Auth is `public` or `basic auth` (Traefik's `control-auth` middleware, password from `make hosted-secrets`). `test/k8s` renders Drizzle's overlay and fails unless its routes equal the Drizzle rows. The k3d tests (`test/k8s/hosted_k3d_test.go`) call each Drizzle row from outside the cluster.
+
+<!-- public-surface:begin -->
+| Host | Path prefix | Service:port | Auth | Owner |
+| --- | --- | --- | --- | --- |
+| `drizzle.localhost` | `/` | `dashboard:8092` | public | Drizzle |
+| `accounts.drizzle.localhost` | `/` | `accounts-api:8090` | public | Drizzle |
+| `network.drizzle.localhost` | `/v1/acquirer/` | `network-sim:8091` | public | Drizzle |
+| `network.drizzle.localhost` | `/` | `network-sim:8091` | basic auth | Drizzle |
+| `temporal.drizzle.localhost` | `/` | `temporal-ui:8080` | basic auth | Drizzle |
+| `grafana.drizzle.localhost` | `/` | `grafana:3000` | public | Drizzle |
+| `allowance.localhost` | `/` | `gateway:8081` | public | Allowance |
+| `shop.localhost` | `/` | `shop3:8082` | public | Shop3 |
+<!-- public-surface:end -->
+
+Notes on the Drizzle rows:
+
+- **Dashboard.** The ops pages under `/ops` keep the dashboard's own basic auth (`DRIZZLE_DASHBOARD_OPS_AUTH`, the same password).
+- **accounts-api.** Sign-up and log-in are rate limited in the service itself, by client address and by email.
+- **network-sim.**
+  - The acquirer API (`/v1/acquirer/`) authenticates merchants with their API key.
+  - Every other path is the control API, behind basic auth. That includes `/v1/acquirer` with no trailing slash.
+- **Grafana.** Visitors are anonymous Viewers. Log-in, basic auth and sign-up are all off.
+- **No route.** The ops gRPC of pour and recon has no route; pour and recon check basic auth in the app. No other internal service has a route either: ledger, policy, card-auth, signer, treasury, bank-sim, Postgres, Kafka, Connect, Temporal's frontend, Prometheus, Tempo and the collector.
+
+## Open items for the install
+
+- Shop3's `shop3` database and role: Drizzle's base does not create them.
+- The routes for `shop.localhost` and `allowance.localhost`, with the TLS annotations above.
+
+## Untested on the VM
+
+- Let's Encrypt issuance, on production (`le`) and on staging (`le-staging`).
+- **The ACME email.** Traefik's ACME reference marks `email` as required. The overlay sets none, because Let's Encrypt no longer needs one. Traefik may refuse to start, or refuse to register, without it.
+- **acme.json permissions.** Traefik needs mode 0600 on `acme.json` on the chart's persistent volume. The chart's examples set that with an extra init container, which this overlay leaves out.
+- `externalTrafficPolicy: Local` behind the VM's load balancer: whether the client address reaches accounts-api.
+- The `drizzle-chain` Secret against Base Sepolia.
+- The public rate limits under real traffic.
+- Grafana on the public address.
+- **Untested on k3d too.** The cluster check (`make hosted-check` and the k3d tests) has not run, because the local guard hook still denies `kubectl` against a k3d context.

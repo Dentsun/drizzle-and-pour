@@ -1,0 +1,110 @@
+# The services' edge settings (ADR 0104). pour and recon refuse to start without their ops credentials, and every
+# caller of their gRPC sends them. The dashboard's ops pages need their own basic auth (ADR 0095), and the Secret key is
+# not optional, so a missing key stops the pod instead of leaving /ops open. accounts-api reads the client address from
+# X-Forwarded-For only from the pod network (10.42.0.0/16, k3s's default), where Traefik and the dashboard run.
+# network-sim's merchant key comes from the Secret: unset, it would fall back to the public development key.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pour
+spec:
+  template:
+    spec:
+      containers:
+        - name: pour
+          env:
+            - name: DRIZZLE_OPS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_USER
+            - name: DRIZZLE_OPS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_PASSWORD
+            - name: DRIZZLE_OPS_AUTH_REQUIRED
+              value: "1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recon
+spec:
+  template:
+    spec:
+      containers:
+        - name: recon
+          env:
+            - name: DRIZZLE_OPS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_USER
+            - name: DRIZZLE_OPS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_PASSWORD
+            - name: DRIZZLE_OPS_AUTH_REQUIRED
+              value: "1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+spec:
+  template:
+    spec:
+      containers:
+        - name: dashboard
+          env:
+            - name: DRIZZLE_OPS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_USER
+            - name: DRIZZLE_OPS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_OPS_PASSWORD
+            - name: DRIZZLE_DASHBOARD_OPS_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_DASHBOARD_OPS_AUTH
+                  optional: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accounts-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: accounts-api
+          env:
+            - name: DRIZZLE_TRUST_FORWARDED_FOR
+              value: "1"
+            - name: DRIZZLE_TRUSTED_PROXIES
+              value: 10.42.0.0/16
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: network-sim
+spec:
+  template:
+    spec:
+      containers:
+        - name: network-sim
+          env:
+            - name: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-app
+                  key: DRIZZLE_NETWORK_SIM_MERCHANT_KEYS
+            - name: DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS
+              value: SHOP30000000001=https://shop.localhost

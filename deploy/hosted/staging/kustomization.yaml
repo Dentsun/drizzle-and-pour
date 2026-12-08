@@ -1,0 +1,11 @@
+# The staging switch: every route asks Let's Encrypt's staging service (`le-staging`) for its certificate, which has
+# no tight rate limit but is not trusted by browsers. Add it to deploy/hosted for a first run on a new host.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: IngressRoute
+    patch: |-
+      - op: replace
+        path: /spec/tls/certResolver
+        value: le-staging
