@@ -53,6 +53,8 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 
 `internal/metrics` exports `drizzle_recon_exceptions_open{type}` and `drizzle_recon_exception_max_age_seconds` from one read of the open exceptions (age 0 when none is open; a failed read reports nothing). Grafana's recon exception alert reads the age (`deploy/compose/obs/README.md`).
 
+It also exports `drizzle_replication_slot_lag_bytes{slot}` (WAL each Debezium slot keeps from removal) and `drizzle_replication_slot_active{slot}` (1 while a connector reads the slot), the signals a stuck connector gives (ADR 0110). They are read from `pg_replication_slots`, which is cluster-wide, through a second pool as `drizzle_metrics`: a login with `pg_monitor` and no table grant, created by `deploy/compose/postgres/init/12-metrics-role.sh`. It connects to the ledger's database but reads no table there. With no slot the lag is 0. The pool is not health-checked at start: on a data volume created before that script, recon runs and the two gauges report nothing (a warning per read) until the role exists.
+
 ## Data
 
 - `recon_runs`: one row per run, unique on the idempotency key and on (date, run_no), with the block it used and how many exceptions it opened.
@@ -73,6 +75,7 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 | --- | --- | --- |
 | `DRIZZLE_RECON_ADDR` | `127.0.0.1:9151` | gRPC listen address |
 | `DRIZZLE_RECON_PG_USER`, `_PASSWORD`, `_DATABASE` | `recon_app`, `recon_app`, `recon` | Postgres login (host and port from `DRIZZLE_PG_HOST`, `_PORT`) |
+| `DRIZZLE_RECON_METRICS_PG_USER`, `_PASSWORD`, `_DATABASE` | `drizzle_metrics`, `drizzle_metrics`, `ledger` | The read-only login for the slot gauges (same host and port); Compose's Postgres creates it with the same password variable |
 | `DRIZZLE_KAFKA_BROKERS` | `localhost:19092` | Kafka, for the consumer |
 | `DRIZZLE_LEDGER_TARGET` | `localhost:9101` | Ledger gRPC |
 | `DRIZZLE_POUR_TARGET` | `localhost:9121` | Pour gRPC |
@@ -95,12 +98,12 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 
 ## Tests
 
-- `go test ./services/recon/...`: the checks (`internal/match`), the INV-8 gauge (`internal/invariant`) and config. No Docker.
-- `go test -tags integration -count=1 ./services/recon/...`: `ReconService` and the consumer on testcontainers Postgres with fake ledger, pour and treasury clients, a fake network-sim and a fake bank-sim (`internal/recontest`).
+- `go test ./services/recon/...`: the checks (`internal/match`), the INV-8 gauge (`internal/invariant`), the exception and slot gauges (`internal/metrics`) and config. No Docker.
+- `go test -tags integration -count=1 ./services/recon/...`: `ReconService` and the consumer on testcontainers Postgres with fake ledger, pour and treasury clients, a fake network-sim and a fake bank-sim (`internal/recontest`). `TestSlotLag_ReadsWithMetricsRoleOnly` runs the Compose init script on its own Postgres and shows the role reads a slot's lag and is refused every table read and write and slot control.
 
 ## Layout
 
 - `cmd/recon/`: the binary's entry point: the gRPC server and the Kafka consumer.
-- `internal/match/`: the checks. `internal/queue/`: opening an exception and its event. `internal/service/`: the gRPC server. `internal/consumer/`: the events. `internal/invariant/`: the INV-8 job.
+- `internal/match/`: the checks. `internal/queue/`: opening an exception and its event. `internal/service/`: the gRPC server. `internal/consumer/`: the events. `internal/invariant/`: the INV-8 job. `internal/metrics/`: the exception and replication slot gauges.
 - `internal/config/`, `internal/db/` (sqlc), `internal/recontest/` (test harness: its Postgres for integration tests only, its fakes for any test).
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.

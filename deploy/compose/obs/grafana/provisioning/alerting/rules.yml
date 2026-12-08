@@ -115,14 +115,14 @@ groups:
       - uid: drizzle-outbox-stuck
         title: 'Outbox stuck'
         condition: C
-        for: 0s
+        for: 5m
         noDataState: OK
         execErrState: Error
         labels:
           severity: critical
         annotations:
-          summary: 'The oldest unpublished outbox row is older than 60 seconds.'
-          description: 'outbox_lag_seconds is above 60: events are not reaching Kafka. Check the Debezium connector. No service exports this series yet, so the rule stays quiet until one does.'
+          summary: 'A Debezium replication slot has had no reader for 5 minutes.'
+          description: 'drizzle_replication_slot_active has been 0 for 5 minutes: a connector is not reading its slot, so outbox events are not reaching Kafka and the slot keeps WAL. Check the Debezium connector. The outbox table cannot show this, since its rows are never marked published.'
         data:
           - refId: A
             relativeTimeRange:
@@ -134,7 +134,7 @@ groups:
               datasource:
                 type: prometheus
                 uid: prometheus
-              expr: 'max(outbox_lag_seconds)'
+              expr: 'min(drizzle_replication_slot_active)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200
@@ -158,9 +158,9 @@ groups:
               expression: B
               conditions:
                 - evaluator:
-                    type: gt
+                    type: lt
                     params:
-                      - 60
+                      - 1
               datasource:
                 type: __expr__
                 uid: __expr__
@@ -174,7 +174,7 @@ groups:
           severity: critical
         annotations:
           summary: 'A Debezium slot retains more than 1 GiB of WAL.'
-          description: 'replication_slot_lag_bytes has been above 1073741824 for 10 minutes: a slot whose connector is down retains WAL without limit. No service exports this series yet, so the rule stays quiet until one does.'
+          description: 'drizzle_replication_slot_lag_bytes has been above 1073741824 for 10 minutes: a slot whose connector is down or behind retains WAL without limit, and Postgres runs out of disk.'
         data:
           - refId: A
             relativeTimeRange:
@@ -186,7 +186,7 @@ groups:
               datasource:
                 type: prometheus
                 uid: prometheus
-              expr: 'max(replication_slot_lag_bytes)'
+              expr: 'max(drizzle_replication_slot_lag_bytes)'
               instant: true
               intervalMs: 1000
               maxDataPoints: 43200

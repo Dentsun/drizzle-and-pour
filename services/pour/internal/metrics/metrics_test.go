@@ -18,7 +18,16 @@ type fakeSource struct {
 	nets      []Net
 	oldest    time.Time
 	hasOldest bool
+	byKind    map[string]int64
+	asked     *string
 	err       error
+}
+
+func (f fakeSource) ClearingByMatchKind(_ context.Context, date string) (map[string]int64, error) {
+	if f.asked != nil {
+		*f.asked = date
+	}
+	return f.byKind, f.err
 }
 
 func (f fakeSource) RecentNets(context.Context, int) ([]Net, error) { return f.nets, f.err }
@@ -53,6 +62,39 @@ func points(t *testing.T, ms map[string]metricdata.Metrics, name string) []metri
 		return nil
 	}
 	return m.Data.(metricdata.Gauge[int64]).DataPoints
+}
+
+func kindPoints(t *testing.T, src Source) map[string]int64 {
+	t.Helper()
+	got := map[string]int64{}
+	for _, dp := range points(t, collect(t, src), "drizzle_clearing_records") {
+		k, _ := dp.Attributes.Value("match_kind")
+		got[k.AsString()] = dp.Value
+	}
+	return got
+}
+
+func TestClearingGauge_OneSeriesPerMatchKind(t *testing.T) {
+	var asked string
+	got := kindPoints(t, fakeSource{byKind: map[string]int64{"matched": 7, "force_post": 2}, asked: &asked})
+	want := map[string]int64{"matched": 7, "late": 0, "force_post": 2, "none": 0}
+	if len(got) != len(want) {
+		t.Fatalf("series = %v, want exactly %v: a kind with no records still reports 0, so its series never vanishes", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("series = %v, want %v", got, want)
+		}
+	}
+	if asked != "2026-12-06" {
+		t.Fatalf("counted business date %q, want the clock's date 2026-12-06", asked)
+	}
+}
+
+func TestClearingGauge_ReadFailureReportsNothing(t *testing.T) {
+	if got := kindPoints(t, fakeSource{err: errors.New("db down")}); len(got) != 0 {
+		t.Fatalf("failed read reported %v, want nothing: zeros would say no records", got)
+	}
 }
 
 func TestMetrics_SettlementPendingSeconds_ZeroWhenSettled(t *testing.T) {

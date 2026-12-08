@@ -33,6 +33,8 @@ services:
       DRIZZLE_RECON_PG_PASSWORD: ${DRIZZLE_RECON_PG_PASSWORD:-recon_app}
       # Read by init/11-bank-sim-role.sh.
       DRIZZLE_BANK_SIM_PG_PASSWORD: ${DRIZZLE_BANK_SIM_PG_PASSWORD:-bank_sim_app}
+      # Read by init/12-metrics-role.sh: recon's read-only login for the replication slots.
+      DRIZZLE_RECON_METRICS_PG_PASSWORD: ${DRIZZLE_RECON_METRICS_PG_PASSWORD:-drizzle_metrics}
       # Read by init/09-treasury-role.sh.
       DRIZZLE_TREASURY_PG_PASSWORD: ${DRIZZLE_TREASURY_PG_PASSWORD:-treasury_app}
       # Read by init/08-signer-role.sh.

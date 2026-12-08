@@ -138,10 +138,14 @@ The ledger process runs `internal/invariantjob` in a goroutine: one check at sta
 | `ledger_invariant_ok` | gauge, 1 when the last check found everything intact, 0 when it found a broken invariant; absent until the first check has run |
 | `ledger_invariant_failures_total` | counter of checks that found a broken invariant |
 | `ledger_invariant_check_errors_total` | counter of checks that could not read the database (the gauge keeps its last value) |
+| `drizzle_ledger_holds_active` | gauge, holds in the `active` state (served by the partial index on active holds) |
+| `drizzle_ledger_overdrawn_accounts` | gauge, `customer:` accounts (main and agent sub-accounts) whose `posted` is below `held`; system accounts are never counted |
+
+The two `drizzle_ledger_*` gauges are counted once per tick, never per request. A count that cannot be read drops both series until the next tick reads: unlike `ledger_invariant_ok`, they never keep a stale value, and never show 0 for a failure. The overdrawn count scans `balances` once per tick, which is cheap at this size; upgrade: a partial index on `posted_minor < held_minor`.
 
 Alert on `ledger_invariant_ok == 0` and on `absent(ledger_invariant_ok)`. Prometheus scrapes it as the `ledger` job at `host.docker.internal:9102` (the ledger runs on the host in the end-to-end and load runs, so the target is down otherwise); whether a container reaches a loopback-bound listener that way on Docker Desktop for Windows is unverified (ADR 0049), and on Linux it would not. The ledger also exports OTLP traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Shortcut: a check scans every entry and hold event, so it costs time linear in the ledger; upgrade: check from a checkpointed balance.
 
-Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`.
+Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`, `TestSampler_ReportsActiveHolds` and `TestSampler_CountsOverdrawnCustomerAccountsOnly` (the two gauges after real postings and holds).
 
 ### Property tests
 
