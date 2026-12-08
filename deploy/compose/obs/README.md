@@ -16,7 +16,7 @@ windows, no Grafana variables, so the same expression runs in Prometheus.
 | Dashboard | What it answers |
 | --- | --- |
 | Authorization | Approval rate, p50 and p99 latency, declines by response code, time per stage, voids pending |
-| Ledger | Ledger and INV-8 invariants, stuck reservations, dead letters, outbox lag, replication slot lag |
+| Ledger | Ledger and INV-8 invariants, stuck reservations, dead letters, active holds and overdrawn accounts, replication slot lag |
 | Pour | Settlement pending, net by business date, open recon exceptions and the age of the oldest, transfers unverified, treasury USDC and ETH |
 | Treasury | USDC and ETH in base units next to the alert thresholds, transfers unverified, INV-8 |
 
@@ -31,8 +31,8 @@ firing rule shows in Grafana under Alerting. Hosted notifications are for the ho
 | --- | --- | --- |
 | Ledger invariant broken | `ledger_invariant_ok` is 0 | 1m |
 | Authorization latency high | p99 of `drizzle_auth_duration_seconds` above 0.1 s | 5m |
-| Outbox stuck | `outbox_lag_seconds` above 60 | now |
-| Replication slot lag | `replication_slot_lag_bytes` above 1 GiB | 10m |
+| Outbox stuck | a Debezium slot has no reader: `drizzle_replication_slot_active` is 0 | 5m |
+| Replication slot lag | `drizzle_replication_slot_lag_bytes` above 1 GiB | 10m |
 | Settlement late | `drizzle_settlement_pending_seconds` above 1800 | now |
 | Low liquidity | treasury USDC below 50,000,000 base units ($50.00, the default buffer); ETH is covered by Low gas alone | 1m |
 | Low gas | treasury ETH below 5,000,000,000,000,000 wei (0.005 ETH) | 1m |
@@ -58,17 +58,20 @@ Exported names, as Prometheus sees them (OTel metrics keep their name; a counter
 | `drizzle_treasury_balance_base{asset="usdc"\|"eth"}` (USDC base units, ETH wei), `drizzle_transfers_unverified_total` | treasury |
 | `drizzle_settlement_net_minor{business_date}` (last 14 dates), `drizzle_settlement_pending_seconds` (0 when every day is settled), `drizzle_clearing_records{match_kind}` (current business date; `matched`, `late`, `force_post`, `none`) | pour |
 | `drizzle_recon_exceptions_open{type}`, `drizzle_recon_exception_max_age_seconds` | recon |
+| `drizzle_replication_slot_lag_bytes{slot}` (0 with no slot), `drizzle_replication_slot_active{slot}` | recon, from `pg_replication_slots` as the `pg_monitor`-only login `drizzle_metrics` |
 
-Not exported yet: `outbox_lag_seconds` and `replication_slot_lag_bytes`. The outbox table keeps published rows (they are
-pruned after 7 days), so the age of the oldest unpublished row cannot be read from it, and a replication slot's lag needs a
-Postgres role the services do not have. Both come from Debezium or a Postgres exporter and need their own decision. Until
-then their panels are empty and their two alert rules stay quiet. Holds, overdrawn accounts and clearing by match kind are
-exported now (no panel or rule reads them yet). `test/obs` lists the two missing names and fails when a dashboard or
-rule reads any other name the code does not export.
+There is no outbox-lag series (ADR 0110): outbox rows are never marked published, so the age of the oldest row cannot
+tell a stuck connector from a quiet one. A stuck connector shows on its replication slot instead, which goes inactive and
+keeps WAL, so both outbox alerts read the slot gauges. Debezium sends no heartbeat here, so a quiet database's slot keeps
+the WAL other databases write: under a long load run its lag can pass 1 GiB without a fault. No rule reads holds,
+overdrawn accounts or clearing by match kind; clearing reads 0 after midnight until the day's file arrives. `test/obs`
+fails when a dashboard or rule reads a name the code does not export.
 
 ## Checks
 
 - `go test ./test/obs`: the four dashboards parse, the ten rules have the agreed thresholds, every metric name is exported
   (no Docker; part of `make test`).
+- `go test -tags integration -count=1 -run TestSlotLag_ReadsWithMetricsRoleOnly ./services/recon/internal/metrics`: the
+  init script's `drizzle_metrics` reads a slot and is refused every table and slot control (testcontainers).
 - With the obs stack up, `go test -tags integration -run 'TestGrafana_' ./test/stack`: Grafana lists the four dashboards
   and ten rules, every rule evaluates without an error, and Prometheus's own parser accepts every expression.
