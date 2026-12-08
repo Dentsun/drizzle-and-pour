@@ -59,12 +59,6 @@ func (s *Stack) Statement(t testing.TB) BankStatement {
 	return out
 }
 
-// SetBankFaults replaces bank-sim's fault switches as a set: a switch left out is off.
-func (s *Stack) SetBankFaults(t testing.TB, faults map[string]any) {
-	t.Helper()
-	callWithin(t, 30*time.Second, http.MethodPut, s.BankSimURL+"/v1/faults", "", faults, http.StatusOK, nil)
-}
-
 // Fund puts amountMinor on the customer's account the way a customer's bank does: bank-sim sends an ACH credit, and
 // Fund waits until accounts-api has posted it. Every bank_cash posting then has its bank-sim entry, so recon's bank leg
 // stays clean. It returns bank-sim's transfer ID.
