@@ -75,7 +75,7 @@ type subaccountsPage struct {
 // footNote is the count under the list; on a later page it says so, since the rows are not the first ones.
 func (p subaccountsPage) footNote() string {
 	if p.State.Cursor == "" {
-		return shown(len(p.Rows), p.Matched, false)
+		return shown(len(p.Rows), p.Matched)
 	}
 	return fmt.Sprintf("%d sub-accounts on this page; %d match in all", len(p.Rows), p.Matched)
 }

@@ -154,7 +154,8 @@ func postingLabel(typ string) (title, kind string) {
 	return words, words
 }
 
-// activityRows merges holds and postings created at or after since, newest first.
+// activityRows merges the holds created at or after since with the postings, newest first. The postings are not
+// filtered again: accounts-api already kept those within the range's business dates.
 func activityRows(a activity, since, now time.Time) []activityRow {
 	var rows []activityRow
 	for _, h := range a.Holds {
@@ -163,9 +164,7 @@ func activityRows(a activity, since, now time.Time) []activityRow {
 		}
 	}
 	for _, p := range a.Transactions {
-		if !p.CreatedAt.Before(since) {
-			rows = append(rows, postingRow(p, now))
-		}
+		rows = append(rows, postingRow(p, now))
 	}
 	slices.SortStableFunc(rows, func(x, y activityRow) int { return y.at.Compare(x.at) })
 	return rows
@@ -206,10 +205,5 @@ func expiresIn(t, now time.Time) string {
 	}
 }
 
-// shown is a list's "Showing X of N"; atLeast says N may be short because the list was cut off.
-func shown(x, n int, atLeast bool) string {
-	if atLeast {
-		return fmt.Sprintf("Showing %d of at least %d", x, n)
-	}
-	return fmt.Sprintf("Showing %d of %d", x, n)
-}
+// shown is a list's "Showing X of N".
+func shown(x, n int) string { return fmt.Sprintf("Showing %d of %d", x, n) }

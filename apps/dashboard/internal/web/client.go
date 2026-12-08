@@ -326,29 +326,23 @@ func (c *client) movableSubaccounts(ctx context.Context, bearer, accountID strin
 // activityPageSize is the most postings accounts-api returns in one page.
 const activityPageSize = 200
 
-// activity reads holds (first page only) and postings, newest first, following next_cursor until a page reaches back
-// past since or maxPages pages are read. more is true when it stopped with postings at or after since possibly left
-// unread.
-func (c *client) activity(ctx context.Context, bearer, accountID string, since time.Time, maxPages int) (a activity, more bool, err error) {
-	cursor := ""
-	for range maxPages {
-		q := url.Values{"limit": {fmt.Sprint(activityPageSize)}}
-		if cursor != "" {
-			q.Set("cursor", cursor)
+// activityQuery is what one activity read asks for: a page size, where the page starts ("" for the newest) and the first
+// business date (YYYY-MM-DD, "" for no lower bound) it covers.
+type activityQuery struct {
+	Limit        int
+	Cursor, From string
+}
+
+// activity reads one page of postings, newest first, and the active holds when the page is the first. The page's own
+// next_cursor says whether older postings exist.
+func (c *client) activity(ctx context.Context, bearer, accountID string, qy activityQuery) (activity, error) {
+	q := url.Values{"limit": {fmt.Sprint(qy.Limit)}}
+	for k, v := range map[string]string{"cursor": qy.Cursor, "from": qy.From} {
+		if v != "" {
+			q.Set(k, v)
 		}
-		var p activity
-		if err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/transactions?"+q.Encode(), bearer, "", nil, &p); err != nil {
-			return activity{}, false, err
-		}
-		if cursor == "" {
-			a.Holds = p.Holds
-		}
-		a.Transactions = append(a.Transactions, p.Transactions...)
-		n := len(p.Transactions)
-		if p.NextCursor == "" || n == 0 || p.Transactions[n-1].CreatedAt.Before(since) {
-			return a, false, nil
-		}
-		cursor = p.NextCursor
 	}
-	return a, true, nil
+	var a activity
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/transactions?"+q.Encode(), bearer, "", nil, &a)
+	return a, err
 }

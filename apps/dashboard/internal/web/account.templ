@@ -100,7 +100,7 @@ templ activityPanel(p accountPage) {
 			</div>
 		}
 		<div class="foot">
-			<span>{ shown(len(p.Rows), p.InRange, p.RangeCut) }</span>
+			<span>{ p.footNote() }</span>
 			<a id="view-all-tx" class="link" href="/transactions">View all transactions</a>
 		</div>
 	</section>

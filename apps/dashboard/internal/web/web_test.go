@@ -96,6 +96,30 @@ func (f *fakeAccounts) limit(w http.ResponseWriter, r *http.Request) bool {
 	return f.limited
 }
 
+// inBusinessDates keeps the transactions of an activity page whose business_date is within the request's from and to
+// (both included), as accounts-api does; a request with neither gets the page as it is.
+func inBusinessDates(page string, q url.Values) string {
+	from, to := q.Get("from"), q.Get("to")
+	if from == "" && to == "" {
+		return page
+	}
+	var p map[string]json.RawMessage
+	var txs []map[string]any
+	if json.Unmarshal([]byte(page), &p) != nil || json.Unmarshal(p["transactions"], &txs) != nil {
+		return page
+	}
+	kept := []map[string]any{}
+	for _, tx := range txs {
+		d, _ := tx["business_date"].(string)
+		if (from == "" || d >= from) && (to == "" || d <= to) {
+			kept = append(kept, tx)
+		}
+	}
+	p["transactions"], _ = json.Marshal(kept)
+	out, _ := json.Marshal(p)
+	return string(out)
+}
+
 func reply(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -194,7 +218,7 @@ func (f *fakeAccounts) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
+			reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
 		}
 	})
 	f.movementRoutes(mux)

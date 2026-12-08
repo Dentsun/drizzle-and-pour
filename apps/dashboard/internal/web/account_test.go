@@ -94,33 +94,49 @@ func TestAccount_ActivityShowsSixRowsAtMost(t *testing.T) {
 	mustContain(t, body, "Showing 6 of 9", `<a id="view-all-tx" class="link" href="/transactions">View all transactions</a>`)
 }
 
-func TestAccount_ActivityReadsBackToTheRangeStartAndSaysWhenItStopsShort(t *testing.T) {
-	g := newRig(t)
-	page := func(day int, next string) string {
-		cursor := ""
-		if next != "" {
-			cursor = `,"next_cursor":"` + next + `"`
-		}
-		return fmt.Sprintf(`{"holds":[],"transactions":[{"id":"t%d","type":"capture","business_date":"x","amount_minor":-100,"created_at":"2026-12-%02dT10:00:00Z"}]%s}`, day, day, cursor)
-	}
-	g.fake.activity[""] = page(6, "p2")
-	g.fake.activity["p2"] = page(5, "p3")
-	g.fake.activity["p3"] = page(1, "p4")
-	// The default range starts Nov 29 18:00, so this page reaches back past it and is the last one read.
-	g.fake.activity["p4"] = `{"holds":[],"transactions":[{"id":"old","type":"capture","business_date":"x","amount_minor":-100,"created_at":"2026-11-20T10:00:00Z"}],"next_cursor":"p5"}`
-	mustContain(t, g.get("/account").Body.String(), "Showing 3 of 3")
+// activityCalls are the transaction-list calls the dashboard has made, as request URIs.
+func (g *rig) activityCalls() []string {
+	g.fake.mu.Lock()
+	defer g.fake.mu.Unlock()
+	var out []string
 	for _, c := range g.fake.calls {
-		if strings.Contains(c, "cursor=p5") {
-			t.Error("read past the page that reached back beyond the range")
+		if strings.HasPrefix(c, "GET ") && strings.Contains(c, "/transactions?") {
+			out = append(out, strings.TrimPrefix(c, "GET "))
+		}
+	}
+	return out
+}
+
+func TestAccountPage_RangeIsExactNotAtLeast(t *testing.T) {
+	g := newRig(t)
+	g.fake.activity[""] = accountActivity // the clock is 2026-12-06, so the 7-day range starts on Nov 29
+	g.forgetCalls()
+	body := g.get("/account").Body.String()
+	// One call asks for the dates the page shows; the ledger's answer is the range, so there is nothing to read back to.
+	if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-11-29") || strings.Contains(calls[0], "cursor=") {
+		t.Fatalf("the account page made %v, want one call with from=2026-11-29 and no cursor", calls)
+	}
+	mustContain(t, body, "Showing 4 of 4")
+	if strings.Contains(body, "at least") {
+		t.Error("the count is exact, so the page never says \"at least\"")
+	}
+	for rng, from := range map[string]string{"today": "2026-12-06", "30d": "2026-11-06"} {
+		g.forgetCalls()
+		g.get("/account?range=" + rng)
+		if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from="+from) {
+			t.Errorf("range %s made %v, want one call with from=%s", rng, calls, from)
 		}
 	}
 
+	// A range with more than one page of postings says what it shows: the newest page, and it reads no further.
 	busy := newRig(t)
-	cursors := []string{"", "q2", "q3", "q4", "q5", "q6"}
-	for i := range 5 {
-		busy.fake.activity[cursors[i]] = page(6-i, cursors[i+1])
+	busy.fake.activity[""] = `{"holds":[],"transactions":[{"id":"t1","type":"capture","business_date":"2026-12-06","amount_minor":-100,"created_at":"2026-12-06T10:00:00Z"}],"next_cursor":"p2"}`
+	busy.fake.activity["p2"] = `{"holds":[],"transactions":[{"id":"t0","type":"capture","business_date":"2026-12-05","amount_minor":-100,"created_at":"2026-12-05T10:00:00Z"}]}`
+	busy.forgetCalls()
+	mustContain(t, busy.get("/account").Body.String(), "Showing 1 of the newest 200 in this range")
+	if calls := busy.activityCalls(); len(calls) != 1 {
+		t.Errorf("a busy range made %v, want one call", calls)
 	}
-	mustContain(t, busy.get("/account").Body.String(), "Showing 5 of at least 5")
 }
 
 func TestAccount_QueryIsNormalisedForThePoll(t *testing.T) {

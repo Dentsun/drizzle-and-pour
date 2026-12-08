@@ -15,9 +15,6 @@ import (
 const (
 	shelfCap    = 6
 	activityCap = 6
-	// shortcut: the account page reads at most this many pages of postings to fill its range, so a very busy account
-	// shows "at least" counts; ask accounts-api for a date-range filter when that happens in practice.
-	maxActivityPages = 5
 )
 
 // accountState is what the account page's controls choose: the shelf's sort, the activity range and its order.
@@ -43,16 +40,18 @@ func (s accountState) flipOrder() string {
 	return s.url()
 }
 
-// since is where the activity range starts: midnight UTC today, or 7 or 30 days back.
+// since is where the activity range starts: midnight UTC of today, or of the day 7 or 30 days back. Postings are asked
+// for by business date from that day, so the range is whole days.
 func (s accountState) since(now time.Time) time.Time {
 	now = now.UTC()
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	switch s.Range {
 	case "today":
-		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		return day
 	case "30d":
-		return now.AddDate(0, 0, -30)
+		return day.AddDate(0, 0, -30)
 	}
-	return now.AddDate(0, 0, -7)
+	return day.AddDate(0, 0, -7)
 }
 
 type accountPage struct {
@@ -65,12 +64,20 @@ type accountPage struct {
 	SetAside    int64 // what the shelf's sub-accounts can spend
 	Rows        []activityRow
 	InRange     int
-	RangeCut    bool
+	RangeCut    bool // more postings lie in the range than the one page the page reads
 	Funds       fundsForm
 	// ShowAddress is true in usdc_visible mode only; any other mode, or none, shows no address (fail closed).
 	ShowAddress bool
 	// Address is empty when it could not be loaded.
 	Address string
+}
+
+// footNote is the count under the activity: exact when the range fits in the page read, else what the page covers.
+func (p accountPage) footNote() string {
+	if p.RangeCut {
+		return fmt.Sprintf("Showing %d of the newest %d in this range", len(p.Rows), activityPageSize)
+	}
+	return shown(len(p.Rows), p.InRange)
 }
 
 func (p accountPage) shelfMeta() string {
@@ -97,7 +104,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	}
 	now := s.now()
 	since := st.since(now)
-	act, rangeCut, err := s.api.activity(ctx, bearer, id, since, maxActivityPages)
+	act, err := s.api.activity(ctx, bearer, id, activityQuery{Limit: activityPageSize, From: since.Format(time.DateOnly)})
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +123,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	if st.Order == "oldest" {
 		slices.Reverse(rows)
 	}
-	p.InRange, p.RangeCut = len(rows), rangeCut
+	p.InRange, p.RangeCut = len(rows), act.NextCursor != ""
 	p.Rows = rows[:min(len(rows), activityCap)]
 	return accountBody(p), nil
 }
