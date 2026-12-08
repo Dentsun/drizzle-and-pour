@@ -825,10 +825,16 @@ func (a *acq) packed0100s(t *testing.T) [][]byte {
 // same message byte for byte (card-auth dedupes it by STAN), and answers what the issuer says.
 func TestAuthorizeToken_RetryAfterALostSend_ResendsTheStoredRequest(t *testing.T) {
 	a := newAcq(t)
-	body := authBody(a.newToken(t, shopID, 3500), shopID, 3500)
+	token := a.newToken(t, shopID, 3500)
+	body := authBody(token, shopID, 3500)
 	_, first := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
 	a.crashBeforeTheReply(t, "a1", "sent")
 
+	// The same key with another body is another call: it may not resume the spend.
+	if status, other := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", authBody(token, shopID, 3400)); status != http.StatusUnprocessableEntity ||
+		field(t, other, "error") != "token_rejected" || a.sent("0100") != 1 {
+		t.Fatalf("another body under the key: %d %s with %d 0100 messages, want 422 token_rejected and none sent", status, other, a.sent("0100"))
+	}
 	status, got := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
 	if status != http.StatusOK || got != first {
 		t.Fatalf("retry: %d %s, want the first call's 200 %s", status, got, first)
