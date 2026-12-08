@@ -2,6 +2,8 @@
 
 Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025, which is superseded for its triggers by 0026. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
 
+Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0003, 0004 and 0108), and each ADR stands without them.
+
 ## Repo and project rules
 
 - 0001 Service-centric monorepo layout
