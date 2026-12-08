@@ -14,7 +14,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Data
 
-`accounts`, `balances`, `transactions`, `entries` (append-only), `holds`, `hold_events`, `outbox`. There is no `inbox`: the ledger consumes no events. Design and reasoning: `docs/ledger-design.md`.
+`accounts`, `balances`, `transactions`, `entries` (append-only), `holds`, `hold_events`, `outbox`. There is no `inbox`: the ledger consumes no events. A daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement; `ledger_app` may delete from no other table, and entries are never pruned (INV-3). Design and reasoning: `docs/ledger-design.md`.
 
 ## Run it
 
@@ -41,6 +41,7 @@ A data volume created before this role existed needs it once: `docker compose -f
 | `DRIZZLE_LEDGER_PG_USER`, `_PASSWORD`, `_DATABASE` | `ledger_app`, `ledger_app`, `ledger` | Database login. Never falls back to `DRIZZLE_PG_USER`, which is the table owner |
 | `DRIZZLE_LEDGER_INVARIANT_INTERVAL` | `1m` | How often the invariant job checks the ledger (a Go duration such as `30s`) |
 | `DRIZZLE_LEDGER_METRICS_ADDR` | `:9102` | Where the invariant job's Prometheus metrics are served, at `/metrics` |
+| `DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER` | `168h` | How long outbox rows are kept before the daily prune deletes them |
 | `DRIZZLE_PG_HOST`, `_PORT` | `localhost`, `5432` | Shared with every service |
 
 The health service reports `drizzle.ledger.v1.LedgerService` as `SERVING` only while Postgres answers.

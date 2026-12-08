@@ -26,6 +26,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/consumer"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/invariant"
@@ -133,6 +134,7 @@ func run(ctx context.Context) error {
 	go func() { stopped <- srv.Serve(ctx, lis) }()
 	go func() { stopped <- kafka.Run(ctx, in, consumer.New(pool, clk).Handle) }()
 	go job.Run(ctx)
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter), prune.Inbox(cfg.PruneInboxAfter))
 	first := <-stopped
 	cancel()
 	if second := <-stopped; first == nil {

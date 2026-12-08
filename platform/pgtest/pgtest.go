@@ -221,6 +221,23 @@ func (d *DB) TracedAppPool(maxConns int32, tracer pgx.QueryTracer) *pgxpool.Pool
 	return d.pool(shared.cfg.AppRole, shared.cfg.AppRole, maxConns, tracer)
 }
 
+// AppDeletes lists, sorted, the tables in the public schema the app role may delete rows from.
+func (d *DB) AppDeletes() []string {
+	d.t.Helper()
+	rows, err := d.Owner.Query(context.Background(),
+		`select c.relname::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		 where n.nspname = 'public' and c.relkind in ('r', 'p') and has_table_privilege($1, c.oid, 'DELETE')
+		 order by 1`, shared.cfg.AppRole)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return tables
+}
+
 // Up applies every migration as the table owner.
 func (d *DB) Up() {
 	d.t.Helper()

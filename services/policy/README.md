@@ -14,11 +14,11 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 ## Data
 
-`spenders`, `limit_usage`, `reservations`, `decisions` (one per authorization message, with the result of every rule evaluated) and `inbox`, in the `policy` database as the `policy_app` role (insert and a few column updates, no deletes).
+`spenders`, `limit_usage`, `reservations`, `decisions` (one per authorization message, with the result of every rule evaluated) and `inbox`, in the `policy` database as the `policy_app` role (insert and a few column updates; its only delete is the inbox prune).
 
 - `spenders`: one row per card or sub-account (`kind` is `card` or `subaccount`, `source_id`). The limits and lists come in the event; `policy` applies no defaults. A card event is applied in order (one partition per card); a sub-account event older than the stored `version` is ignored. A closed sub-account keeps its card hash so a late clearing still resolves.
 - `reservations`: one row per lifecycle ID and DE11, with `amount_minor` (reserved) and `open_minor` (still reserved) and `usage_date` (the UTC day it was counted in). A release lowers `open_minor` and that day's `limit_usage`; a commit lowers `open_minor` only.
-- `inbox`: `(consumer, event_id)`, written in the same transaction as the event's effect, so a redelivery changes nothing.
+- `inbox`: `(consumer, event_id)`, written in the same transaction as the event's effect, so a redelivery changes nothing. A daily in-process prune (`platform/prune`, ADR 0114) deletes inbox rows older than `DRIZZLE_POLICY_PRUNE_INBOX_AFTER` (default 336h, past any Kafka redelivery, so a redelivered event still finds its row and applies once), 1,000 per statement.
 
 ## Failure modes
 
@@ -36,6 +36,6 @@ Every authorization rule except the funds check, plus the daily-limit counter.
 
 ## Layout
 
-- `cmd/policy/`: the binary's entry point: serves gRPC and consumes events in one process (the first to stop stops the other); reads `DRIZZLE_POLICY_PG_USER`, `_PASSWORD` and `_DATABASE` (default role `policy_app`, database `policy`) and `DRIZZLE_KAFKA_BROKERS` (default `localhost:19092`), `DRIZZLE_POLICY_ADDR` and `DRIZZLE_POLICY_STUCK_AFTER`.
+- `cmd/policy/`: the binary's entry point: serves gRPC and consumes events in one process (the first to stop stops the other); reads `DRIZZLE_POLICY_PG_USER`, `_PASSWORD` and `_DATABASE` (default role `policy_app`, database `policy`) and `DRIZZLE_KAFKA_BROKERS` (default `localhost:19092`), `DRIZZLE_POLICY_ADDR`, `DRIZZLE_POLICY_STUCK_AFTER` and `DRIZZLE_POLICY_PRUNE_INBOX_AFTER`.
 - `internal/`: code private to this component. Nothing outside this folder can import it. `consumer` applies events, `reservations` ends reservations, `service` is the gRPC server (`rules.go` holds the pure rule order), `policytest` is the test database harness.
 - `db/migrations/`, `db/queries/`: this service's own database. No other service reads it.

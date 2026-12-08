@@ -16,7 +16,7 @@ The ISO 8583 endpoint. Turns 0100 (authorizations and incrementals), 0400 and 08
 
 ## Data
 
-`auth_messages` in the `card_auth` database, role `card_auth_app`: one row per message, keyed `auth|DE32|DE11|DE7` or `rev|DE32|DE11|DE7`, holding the claim, the status (`in_flight`, `done`, `void_pending`, `voided`) and what the reply needs (code, DE38, hold, accounts, amount). A repeat is answered from the row. Plus the `outbox` table. Replicas share the database, so any number can run.
+`auth_messages` in the `card_auth` database, role `card_auth_app`: one row per message, keyed `auth|DE32|DE11|DE7` or `rev|DE32|DE11|DE7`, holding the claim, the status (`in_flight`, `done`, `void_pending`, `voided`) and what the reply needs (code, DE38, hold, accounts, amount). A repeat is answered from the row. Plus the `outbox` table: a daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement. Replicas share the database, so any number can run.
 
 ## Responses
 
@@ -53,7 +53,7 @@ At the production budgets the line does not yet fit a 20-tap burst inside the de
 
 ## Run it
 
-Needs Postgres with the `card_auth` database and the `card_auth_app` role (`make up`, then `make migrate`), a running policy and ledger, and for events Kafka Connect with the connector registered after the migrations (`make connectors`). Settings (`env.example`): `DRIZZLE_CARD_AUTH_ADDR`, `DRIZZLE_CARD_AUTH_PG_USER`, `_PASSWORD`, `_DATABASE` (default `card_auth_app`, `card_auth_app`, `card_auth`), `DRIZZLE_PAN_HMAC_KEY` (required, 32 bytes or more, used as the variable's own bytes, the same value accounts-api uses), `DRIZZLE_POLICY_TARGET` (default `localhost:9111`), `DRIZZLE_LEDGER_TARGET` (default `localhost:9101`), `DRIZZLE_CARD_AUTH_DEADLINE` (80ms), `DRIZZLE_CARD_AUTH_POLICY_BUDGET` (20ms), `DRIZZLE_CARD_AUTH_LEDGER_BUDGET` (30ms), `DRIZZLE_CARD_AUTH_VOID_INTERVAL` (250ms), `DRIZZLE_CARD_AUTH_MARK_BUDGET` (20ms), `DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH` (32, a positive integer). Durations must be positive.
+Needs Postgres with the `card_auth` database and the `card_auth_app` role (`make up`, then `make migrate`), a running policy and ledger, and for events Kafka Connect with the connector registered after the migrations (`make connectors`). Settings (`env.example`): `DRIZZLE_CARD_AUTH_ADDR`, `DRIZZLE_CARD_AUTH_PG_USER`, `_PASSWORD`, `_DATABASE` (default `card_auth_app`, `card_auth_app`, `card_auth`), `DRIZZLE_PAN_HMAC_KEY` (required, 32 bytes or more, used as the variable's own bytes, the same value accounts-api uses), `DRIZZLE_POLICY_TARGET` (default `localhost:9111`), `DRIZZLE_LEDGER_TARGET` (default `localhost:9101`), `DRIZZLE_CARD_AUTH_DEADLINE` (80ms), `DRIZZLE_CARD_AUTH_POLICY_BUDGET` (20ms), `DRIZZLE_CARD_AUTH_LEDGER_BUDGET` (30ms), `DRIZZLE_CARD_AUTH_VOID_INTERVAL` (250ms), `DRIZZLE_CARD_AUTH_MARK_BUDGET` (20ms), `DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH` (32, a positive integer), `DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER` (168h). Durations must be positive.
 
 ## Layout
 

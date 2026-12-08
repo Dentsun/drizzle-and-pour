@@ -8,9 +8,11 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/platform/ratelimit"
 )
 
@@ -51,6 +53,10 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	// IPBurst replaces the per-address burst of sign-up and log-in (DRIZZLE_ACCOUNTS_IP_BURST); 0 keeps the server's.
 	IPBurst int
+	// PruneOutboxAfter and PruneInboxAfter are how long outbox and inbox rows are kept before the daily prune deletes
+	// them (DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER and DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER, Go durations, defaults 168h and
+	// 336h).
+	PruneOutboxAfter, PruneInboxAfter time.Duration
 }
 
 // Load reads the configuration; empty or unset variables mean the default, except the keys and the webhook secret, which
@@ -91,8 +97,16 @@ func Load() (Config, error) {
 			return Config{}, errors.New("config: DRIZZLE_ACCOUNTS_IP_BURST must be a whole number of 1 or more")
 		}
 	}
+	pruneOutbox, err := prune.After("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER", prune.OutboxAfter)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
+	pruneInbox, err := prune.After("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER", prune.InboxAfter)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return Config{
-		TrustedProxies: trusted, IPBurst: burst,
+		TrustedProxies: trusted, IPBurst: burst, PruneOutboxAfter: pruneOutbox, PruneInboxAfter: pruneInbox,
 		Addr: env("DRIZZLE_ACCOUNTS_ADDR", "127.0.0.1:8090"), PG: cfg, JWTKey: key, PANKey: panKey,
 		LedgerTarget: env("DRIZZLE_LEDGER_TARGET", "localhost:9101"), TreasuryTarget: env("DRIZZLE_TREASURY_TARGET", "localhost:9131"),
 		BankWebhookSecret: webhookSecret,

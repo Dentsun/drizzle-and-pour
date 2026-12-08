@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 )
 
 // MinPANKeyBytes is the shortest card number HMAC key accepted: the size of the hash output.
@@ -37,6 +38,9 @@ type Config struct {
 	// CardQueueDepth bounds the taps of one card waiting in line, the one calling included; a tap past it is answered 91
 	// at once (DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH, default 32).
 	CardQueueDepth int
+	// PruneOutboxAfter is how long outbox rows are kept before the daily prune deletes them
+	// (DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER, a Go duration, default 168h).
+	PruneOutboxAfter time.Duration
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -85,6 +89,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH must be a positive integer, got %q", os.Getenv("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH"))
 	}
 	cfg.CardQueueDepth = depth
+	if cfg.PruneOutboxAfter, err = prune.After("DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER", prune.OutboxAfter); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return cfg, nil
 }
 

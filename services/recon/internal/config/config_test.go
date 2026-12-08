@@ -3,6 +3,7 @@ package config
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestLoad_Defaults(t *testing.T) {
@@ -48,4 +49,42 @@ func TestOpsAuth_RequiredButUnset_RefusesToStart(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("ops auth required with no password, and recon would start")
 	}
+}
+
+// Retention defaults to ADR 0114's windows; a zero or malformed value is refused.
+func TestLoad_PruneRetention(t *testing.T) {
+	t.Setenv("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER", "")
+	t.Setenv("DRIZZLE_RECON_PRUNE_INBOX_AFTER", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PruneOutboxAfter != 168*time.Hour {
+		t.Errorf("PruneOutboxAfter = %v, want 168h", cfg.PruneOutboxAfter)
+	}
+	if cfg.PruneInboxAfter != 336*time.Hour {
+		t.Errorf("PruneInboxAfter = %v, want 336h", cfg.PruneInboxAfter)
+	}
+	t.Setenv("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneOutboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER=48h: %v, %v", cfg.PruneOutboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_RECON_PRUNE_OUTBOX_AFTER", "")
+	t.Setenv("DRIZZLE_RECON_PRUNE_INBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneInboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_RECON_PRUNE_INBOX_AFTER=48h: %v, %v", cfg.PruneInboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_RECON_PRUNE_INBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_RECON_PRUNE_INBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_RECON_PRUNE_INBOX_AFTER", "")
 }

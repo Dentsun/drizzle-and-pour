@@ -24,6 +24,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/service"
 )
@@ -95,7 +96,8 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = ledgerConn.Close() }()
 
-	handler, err := service.New(pool, markPool, clock.System(), policyv1.NewPolicyServiceClient(policyConn), ledgerv1.NewLedgerServiceClient(ledgerConn), service.Options{
+	clk := clock.System()
+	handler, err := service.New(pool, markPool, clk, policyv1.NewPolicyServiceClient(policyConn), ledgerv1.NewLedgerServiceClient(ledgerConn), service.Options{
 		PANKey: cfg.PANKey, Deadline: cfg.Deadline, PolicyBudget: cfg.PolicyBudget, LedgerBudget: cfg.LedgerBudget, VoidInterval: cfg.VoidInterval, MarkBudget: cfg.MarkBudget,
 		CardQueueDepth: cfg.CardQueueDepth,
 	})
@@ -112,6 +114,7 @@ func run(ctx context.Context) error {
 	var loop sync.WaitGroup
 	loop.Add(1)
 	go func() { defer loop.Done(); handler.RunVoidLoop(loopCtx) }()
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter))
 
 	<-ctx.Done()
 	slog.Info("card-auth shutting down")
