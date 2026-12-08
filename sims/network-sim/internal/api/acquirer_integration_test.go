@@ -787,3 +787,120 @@ func TestPaymentToken_TakeOver_AdoptsTheRetrysBodyAndExpiry(t *testing.T) {
 		t.Errorf("the abandoned body again: %d %s, want 409 idempotency_conflict", status, body)
 	}
 }
+
+// crashBeforeTheReply puts the database back to what a crash after the token spend leaves: the claim on key holds no
+// reply, and the clock moves past the stale window so the next call under key takes the claim over. status is the
+// state the authorization was in when the process died: sent (before the 0110 was recorded), answered or timed_out.
+func (a *acq) crashBeforeTheReply(t *testing.T, key, status string) {
+	t.Helper()
+	ctx := context.Background()
+	if status == "sent" {
+		if _, err := a.db.Owner.Exec(ctx, "update authorizations set status = 'sent', response_code = null, approval_code = null"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.db.Owner.Exec(ctx, "update idempotency_replies set status_code = null, body = null where scope = $1 and key = $2",
+		"acquirer:"+shopID+":authorizations", key); err != nil {
+		t.Fatal(err)
+	}
+	a.clock.Advance(defaultStaleAfter + time.Minute)
+}
+
+func (a *acq) packed0100s(t *testing.T) [][]byte {
+	t.Helper()
+	var out [][]byte
+	for _, m := range a.issuer.Messages() {
+		if mti, _ := m.GetMTI(); mti == "0100" {
+			raw, err := m.Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, raw)
+		}
+	}
+	return out
+}
+
+// The 0110 is lost with the process that sent the 0100. The retry under the same key sends the stored 0100 again, the
+// same message byte for byte (card-auth dedupes it by STAN), and answers what the issuer says.
+func TestAuthorizeToken_RetryAfterALostSend_ResendsTheStoredRequest(t *testing.T) {
+	a := newAcq(t)
+	body := authBody(a.newToken(t, shopID, 3500), shopID, 3500)
+	_, first := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+	a.crashBeforeTheReply(t, "a1", "sent")
+
+	status, got := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+	if status != http.StatusOK || got != first {
+		t.Fatalf("retry: %d %s, want the first call's 200 %s", status, got, first)
+	}
+	sent := a.packed0100s(t)
+	if len(sent) != 2 || !bytes.Equal(sent[0], sent[1]) {
+		t.Fatalf("%d 0100 messages, want the first and one identical resend", len(sent))
+	}
+	var stored []byte
+	if err := a.db.Owner.QueryRow(context.Background(), "select request from authorizations").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, sent[1]) {
+		t.Error("the resend is not the 0100 stored with the spend")
+	}
+}
+
+// INV-5: whatever state the crash left, a retry answers the one authorization the spend made and never spends the token
+// again; a reply recorded before the crash is answered from the row without a new card message.
+func TestAuthorizeToken_RetryNeverSpendsTheTokenTwice(t *testing.T) {
+	for _, tc := range []struct {
+		state, code string
+		sends       int
+		issuer      func(*acq)
+	}{
+		{state: "sent", code: "00", sends: 1, issuer: func(*acq) {}},
+		{state: "answered", code: "00", issuer: func(*acq) {}},
+		{state: "answered", code: "51", issuer: func(a *acq) { a.issuer.Handle = networksimtest.Decline("51") }},
+		{state: "timed_out", code: "91", issuer: func(a *acq) { a.issuer.Handle = nil }},
+	} {
+		t.Run(tc.state+"-"+tc.code, func(t *testing.T) {
+			a := newAcq(t)
+			tc.issuer(a)
+			body := authBody(a.newToken(t, shopID, 3500), shopID, 3500)
+			_, first := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+			before := a.sent("0100")
+			a.crashBeforeTheReply(t, "a1", tc.state)
+
+			status, got := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+			if status != http.StatusOK || got != first || field(t, got, "response_code") != tc.code {
+				t.Fatalf("retry: %d %s, want the first call's 200 %s", status, got, first)
+			}
+			if n := a.sent("0100") - before; n != tc.sends {
+				t.Errorf("the retry sent %d 0100 messages, want %d", n, tc.sends)
+			}
+			if again, replay := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body); again != http.StatusOK || replay != first {
+				t.Errorf("a second retry: %d %s, want the stored reply", again, replay)
+			}
+			if status, other := a.post(t, "/v1/acquirer/authorizations", shopKey, "a2", body); status != http.StatusUnprocessableEntity || field(t, other, "error") != "token_rejected" {
+				t.Errorf("the token under another key: %d %s, want 422 token_rejected", status, other)
+			}
+			if n := a.count(t, "authorizations"); n != 1 {
+				t.Errorf("%d authorizations, want the one the spend made", n)
+			}
+		})
+	}
+}
+
+// Concurrent retries after the crash take the claim once: one resend, one authorization, one reply for all.
+func TestAuthorizeToken_Concurrent_OneSpend(t *testing.T) {
+	a := newAcq(t)
+	body := authBody(a.newToken(t, shopID, 3500), shopID, 3500)
+	a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+	a.crashBeforeTheReply(t, "a1", "sent")
+	idempotencytest.Concurrent(t, 8, func() (string, error) {
+		status, got := a.post(t, "/v1/acquirer/authorizations", shopKey, "a1", body)
+		if status != http.StatusOK {
+			return "", fmt.Errorf("status %d: %s", status, got)
+		}
+		return got, nil
+	})
+	if n, rows := a.sent("0100"), a.count(t, "authorizations"); n != 2 || rows != 1 {
+		t.Errorf("%d 0100 messages and %d authorizations, want the first send plus one resend, and 1", n, rows)
+	}
+}
