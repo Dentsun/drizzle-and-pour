@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -239,6 +240,32 @@ func (s *Stack) Authorize(t testing.TB, card Card, amountMinor int64, merchantID
 	body := map[string]any{"pan": card.Number, "expiry": card.Expiry, "amount_minor": amountMinor, "merchant_id": merchantID}
 	call(t, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, http.StatusOK, &o)
 	return o
+}
+
+// AuthorizeKeyed is Authorize under the caller's Idempotency-Key, so sending it again replays the first reply. It returns
+// an error instead of failing the test, so a burst can call it from many goroutines.
+func (s *Stack) AuthorizeKeyed(ctx context.Context, key string, card Card, amountMinor int64, merchantID string) (Outcome, error) {
+	var o Outcome
+	body, err := json.Marshal(map[string]any{"pan": card.Number, "expiry": card.Expiry, "amount_minor": amountMinor, "merchant_id": merchantID})
+	if err != nil {
+		return o, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", bytes.NewReader(body))
+	if err != nil {
+		return o, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return o, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return o, fmt.Errorf("POST /v1/authorizations: status %d: %s", resp.StatusCode, got)
+	}
+	return o, json.Unmarshal(got, &o)
 }
 
 // Reverse sends one 0400 through network-sim.
