@@ -12,19 +12,29 @@ import (
 	"math/big"
 	"os"
 	"strconv"
+	"strings"
 )
 
 const (
-	// Prefix is the synthetic BIN: no real network issues cards that start with it.
+	// Prefix is the synthetic BIN of main-account cards: no real network issues cards that start with it.
 	Prefix = "999942"
+	// AgentPrefix is the BIN of sub-account (agent) cards. The network knows an agent's card from this range alone.
+	AgentPrefix = "999943"
 	// Length is the number of digits in a card number.
 	Length     = 16
 	bodyDigits = Length - len(Prefix) - 1
 )
 
-// Generate returns a random Luhn-valid number: the prefix, nine random digits and the check digit.
+// Generate returns a random Luhn-valid main-range number: the prefix, nine random digits and the check digit.
 // r is the randomness source; nil means crypto/rand.
-func Generate(r io.Reader) (string, error) {
+func Generate(r io.Reader) (string, error) { return GenerateWithPrefix(r, Prefix) }
+
+// GenerateWithPrefix is Generate for another range. The prefix must be as long as Prefix, so every range has the same
+// number of random digits.
+func GenerateWithPrefix(r io.Reader, prefix string) (string, error) {
+	if len(prefix) != len(Prefix) {
+		return "", fmt.Errorf("pan: prefix %q is not %d digits", prefix, len(Prefix))
+	}
 	if r == nil {
 		r = rand.Reader
 	}
@@ -33,9 +43,12 @@ func Generate(r io.Reader) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("pan: %w", err)
 	}
-	partial := fmt.Sprintf("%s%0*d", Prefix, bodyDigits, n)
+	partial := fmt.Sprintf("%s%0*d", prefix, bodyDigits, n)
 	return partial + strconv.Itoa(luhnCheckDigit(partial)), nil
 }
+
+// IsAgentCard reports whether the number is in the sub-account range.
+func IsAgentCard(pan string) bool { return strings.HasPrefix(pan, AgentPrefix) }
 
 // Valid reports whether s is 16 ASCII digits with a correct Luhn check digit.
 func Valid(s string) bool {

@@ -21,6 +21,43 @@ func TestGenerate_IsSixteenDigitsWithThePrefixAndALuhnCheckDigit(t *testing.T) {
 	}
 }
 
+func TestPAN_AgentRange_LuhnValidAndRecognised(t *testing.T) {
+	for range 200 {
+		n, err := pan.GenerateWithPrefix(nil, pan.AgentPrefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(n) != 16 || !strings.HasPrefix(n, "999943") || !pan.Valid(n) || !pan.IsAgentCard(n) {
+			t.Fatalf("GenerateWithPrefix(AgentPrefix) = %q, want 16 digits, prefix 999943, Luhn-valid, recognised as an agent card", n)
+		}
+	}
+}
+
+func TestPAN_MainRange_IsNotAgent(t *testing.T) {
+	for range 200 {
+		n, err := pan.Generate(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pan.IsAgentCard(n) {
+			t.Fatalf("Generate() = %q, a main-range card must not be an agent card", n)
+		}
+	}
+	for _, n := range []string{"", "99994", "9999420000000012", "4111111111111111"} {
+		if pan.IsAgentCard(n) {
+			t.Errorf("IsAgentCard(%q) = true", n)
+		}
+	}
+}
+
+func TestGenerateWithPrefix_RefusesAPrefixOfAnotherLength(t *testing.T) {
+	for _, p := range []string{"", "99994", "9999430"} {
+		if _, err := pan.GenerateWithPrefix(nil, p); err == nil {
+			t.Errorf("GenerateWithPrefix(%q) succeeded, want an error", p)
+		}
+	}
+}
+
 func TestValid(t *testing.T) {
 	for _, tc := range []struct {
 		pan  string
