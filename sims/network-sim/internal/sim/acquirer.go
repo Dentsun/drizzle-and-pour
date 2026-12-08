@@ -199,6 +199,9 @@ func (s *Sim) spendAndStore(ctx context.Context, in TokenAuthRequest) (db.Author
 		Currency: in.Currency, AmountMinor: in.AmountMinor,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
+		// whyRejected reads through the pool, so this transaction's connection goes back first: with every connection
+		// held by a spend that waits for one, that read would never return.
+		_ = tx.Rollback(ctx)
 		return db.Authorization{}, db.Merchant{}, s.whyRejected(ctx, in, now)
 	}
 	if err != nil {

@@ -48,9 +48,11 @@ type acq struct {
 	doc   *openapi3.T
 }
 
-func newAcq(t *testing.T) *acq {
+func newAcq(t *testing.T) *acq { return newAcqWithPool(t, 4) }
+
+func newAcqWithPool(t *testing.T, conns int32) *acq {
 	t.Helper()
-	e := newEnv(t)
+	e := newEnvWithPool(t, conns)
 	for id, m := range map[string]struct{ key, origin string }{shopID: {shopKey, shopOrigin}, otherID: {otherKey, otherOrigin}} {
 		sum := sha256.Sum256([]byte(m.key))
 		if _, err := e.db.Owner.Exec(context.Background(), "update merchants set api_key_hash = $1, allowed_origins = $2 where merchant_id = $3", sum[:], []string{m.origin}, id); err != nil {
@@ -417,12 +419,24 @@ func TestAcquirer_Authorize_Concurrent(t *testing.T) {
 
 // Two different keys race for one token: exactly one is approved and one card message goes out.
 func TestAcquirer_Authorize_TwoKeysOneToken_OneWins(t *testing.T) {
-	a := newAcq(t)
+	oneTokenRace(t, newAcq(t))
+}
+
+// The same race on two connections. A refused spend reads its reason while it holds a connection, so the racers can
+// hold every connection and wait for one another; the race must still end.
+func TestAcquirer_Authorize_TwoKeysOneToken_OneWinsOnTwoConnections(t *testing.T) {
+	oneTokenRace(t, newAcqWithPool(t, 2))
+}
+
+func oneTokenRace(t *testing.T, a *acq) {
+	t.Helper()
 	token := a.newToken(t, shopID, 3500)
+	const racers = 6
 	var won, lost atomic.Int32
-	done := make(chan struct{})
-	for i := range 6 {
+	done := make(chan struct{}, racers)
+	for i := range racers {
 		go func() {
+			defer func() { done <- struct{}{} }()
 			status, _ := a.post(t, "/v1/acquirer/authorizations", shopKey, fmt.Sprintf("race-%d", i), authBody(token, shopID, 3500))
 			switch status {
 			case http.StatusOK:
@@ -430,14 +444,21 @@ func TestAcquirer_Authorize_TwoKeysOneToken_OneWins(t *testing.T) {
 			case http.StatusUnprocessableEntity:
 				lost.Add(1)
 			}
-			done <- struct{}{}
 		}()
 	}
-	for range 6 {
-		<-done
+	returned := 0
+	timeout := time.After(30 * time.Second)
+	for returned < racers {
+		select {
+		case <-done:
+			returned++
+		case <-timeout:
+			// The stuck racers cannot be woken from here; done is buffered, so they return harmlessly if they ever do.
+			t.Fatalf("%d of %d racers still waiting after 30s: the pool deadlocked", racers-returned, racers)
+		}
 	}
-	if won.Load() != 1 || lost.Load() != 5 || a.sent("0100") != 1 {
-		t.Errorf("%d approved, %d refused, %d 0100 messages; want 1, 5 and 1", won.Load(), lost.Load(), a.sent("0100"))
+	if won.Load() != 1 || lost.Load() != racers-1 || a.sent("0100") != 1 {
+		t.Errorf("%d approved, %d refused, %d 0100 messages; want 1, %d and 1", won.Load(), lost.Load(), a.sent("0100"), racers-1)
 	}
 }
 
