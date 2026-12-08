@@ -124,3 +124,21 @@ func eventuallyUnit(t *testing.T, what string, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestCardQueue_FreeTurnIsTakenEvenWhenCtxHasEnded(t *testing.T) {
+	q := newCardQueue(32)
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	leave, err := q.enter(ended, "card-a")
+	if err != nil {
+		t.Fatalf("head of an empty line with an ended ctx: %v, want the turn", err)
+	}
+	if _, err := q.enter(ended, "card-a"); !errors.Is(err, context.Canceled) {
+		t.Errorf("second tap with an ended ctx while the turn is held: %v, want context.Canceled", err)
+	}
+	leave()
+	if len(q.lines) != 0 {
+		t.Errorf("%d lines left, want none", len(q.lines))
+	}
+}

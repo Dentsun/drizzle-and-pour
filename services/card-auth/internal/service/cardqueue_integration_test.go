@@ -69,7 +69,7 @@ func storeMax(peak *atomic.Int32, n int32) {
 // that time comes, without calling policy.
 func TestAuth_SameCardBurst_TapOutOfTimeInLineMakesNoCall(t *testing.T) {
 	opts := roomyOptions()
-	opts.Deadline, opts.PolicyBudget, opts.LedgerBudget = 300*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
+	opts.Deadline, opts.PolicyBudget, opts.LedgerBudget = 300*time.Millisecond, 250*time.Millisecond, 50*time.Millisecond
 	e := newEnv(t, 1_000_000, opts)
 	e.policy.SetDelay(time.Second) // the leader holds the line until its policy budget ends
 	leader, follower := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}, tap{lifecycle: lc(2), stan: stanOf(2), amount: 450}
