@@ -35,6 +35,8 @@ Every committed host ends in the placeholder suffix `localhost`. The install rep
 
 The rule: a repo writes only its own Secrets, never another repo's. A value two repos share (below) is copied by the install, not by either repo's manifests.
 
+`make hosted-secrets` never rewrites an existing `pg.env`, so a file written before a key was added lacks it: `DRIZZLE_RECON_METRICS_PG_PASSWORD` (recon's `pg_monitor`-only login for the replication slot gauges) arrived after the first files. Add the line with a random value before installing. Postgres runs its init scripts only on a new data volume, so on an older volume run `deploy/compose/postgres/init/12-metrics-role.sh` once in the Postgres container; until then recon runs and its slot gauges report nothing.
+
 ## Ingress path ownership
 
 - Each repo's manifests route only its own hosts, except Shop3's: its base has no Ingress (its ADR 0041), so the install creates the one for `shop.<domain>`. The table below still lists Shop3 as the owner of that row, and `test/k8s` checks the Ingress the install creates against it.
