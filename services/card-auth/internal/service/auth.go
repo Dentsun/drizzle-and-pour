@@ -57,7 +57,7 @@ func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Messa
 	ctx, cancel := h.ownerCtx(ctx, c)
 	defer cancel()
 
-	d, err := h.decide(ctx, r)
+	d, err := h.decideInTurn(ctx, r)
 	var row db.AuthMessage
 	if err == nil {
 		row, err = h.complete(ctx, r, d)
@@ -67,6 +67,19 @@ func (h *Handler) authorize(ctx context.Context, msg *moov.Message) (*moov.Messa
 		return h.markVoid(ctx, msg, r)
 	}
 	return replyFromRow(msg, row), outcomeOf(row)
+}
+
+// decideInTurn runs decide once the card's earlier taps are done. A full line or a deadline spent waiting is an error,
+// so the tap takes the void path like any other failure and is answered 91.
+func (h *Handler) decideInTurn(ctx context.Context, r *request) (decision, error) {
+	start := h.clock.Now()
+	leave, err := h.cards.enter(ctx, string(r.panHash))
+	h.observe(ctx, "queue", start)
+	if err != nil {
+		return decision{}, fmt.Errorf("card queue: %w", err)
+	}
+	defer leave()
+	return h.decide(ctx, r)
 }
 
 // decide runs the rules that need no call, then policy, then the ledger. A returned error means the outcome is not

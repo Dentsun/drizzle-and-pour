@@ -54,6 +54,8 @@ type Options struct {
 	// Deadline is the time a message has from receipt to its reply. PolicyBudget and LedgerBudget cap the policy call
 	// and each ledger call inside it. VoidInterval is the tick of the void loop. MarkBudget bounds the void_pending mark.
 	Deadline, PolicyBudget, LedgerBudget, VoidInterval, MarkBudget time.Duration
+	// CardQueueDepth bounds how many taps of one card may wait in line, the one calling included (at least 1).
+	CardQueueDepth int
 }
 
 // Handler answers 0100, 0400 and 0800 messages. It is safe for concurrent use and any number of replicas can share a
@@ -65,6 +67,7 @@ type Handler struct {
 	ledger  ledgerv1.LedgerServiceClient
 	opts    Options
 	metrics *metrics
+	cards   *cardQueue
 
 	mu      sync.RWMutex
 	closing bool
@@ -73,11 +76,14 @@ type Handler struct {
 
 // New builds a Handler. pool must connect as card_auth_app.
 func New(pool *pgxpool.Pool, clk clock.Clock, policy policyv1.PolicyServiceClient, ledger ledgerv1.LedgerServiceClient, opts Options) (*Handler, error) {
+	if opts.CardQueueDepth < 1 {
+		return nil, fmt.Errorf("card queue depth %d: want at least 1", opts.CardQueueDepth)
+	}
 	m, err := newMetrics(gootel.Meter(tracerName))
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{pool: pool, clock: clk, policy: policy, ledger: ledger, opts: opts, metrics: m}, nil
+	return &Handler{pool: pool, clock: clk, policy: policy, ledger: ledger, opts: opts, metrics: m, cards: newCardQueue(opts.CardQueueDepth)}, nil
 }
 
 // Handle is the iso8583.Handler. A nil return sends no reply, which is what a message does when the service cannot

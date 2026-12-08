@@ -63,11 +63,11 @@ type env struct {
 // tests set the real ones. Both give the void_pending mark a second, so Postgres write latency under load cannot
 // swallow the 91.
 func roomyOptions() Options {
-	return Options{PANKey: testKey, Deadline: 2 * time.Second, PolicyBudget: time.Second, LedgerBudget: time.Second, MarkBudget: time.Second, VoidInterval: time.Hour}
+	return Options{PANKey: testKey, Deadline: 2 * time.Second, PolicyBudget: time.Second, LedgerBudget: time.Second, MarkBudget: time.Second, VoidInterval: time.Hour, CardQueueDepth: 32}
 }
 
 func realOptions() Options {
-	return Options{PANKey: testKey, Deadline: 80 * time.Millisecond, PolicyBudget: 20 * time.Millisecond, LedgerBudget: 30 * time.Millisecond, MarkBudget: time.Second, VoidInterval: time.Hour}
+	return Options{PANKey: testKey, Deadline: 80 * time.Millisecond, PolicyBudget: 20 * time.Millisecond, LedgerBudget: 30 * time.Millisecond, MarkBudget: time.Second, VoidInterval: time.Hour, CardQueueDepth: 32}
 }
 
 func newEnv(t *testing.T, funds int64, opts Options) *env {
