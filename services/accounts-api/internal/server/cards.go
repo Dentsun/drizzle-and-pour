@@ -28,10 +28,14 @@ func cardBody(c db.Card, number string) api.Card {
 }
 
 // newCard issues a card number and inserts the card with its HMAC and last four digits; the number itself is returned
-// to the caller and kept nowhere. A number that collides with another card's is replaced by a new draw.
+// to the caller and kept nowhere. A sub-account's card comes from the agent range, any other card from the main range. A number that collides with another card's is replaced by a new draw.
 func (s *Server) newCard(ctx context.Context, q *db.Queries, accountID uuid.UUID, subaccountID *uuid.UUID) (db.Card, string, *refusal) {
+	prefix := pan.Prefix
+	if subaccountID != nil {
+		prefix = pan.AgentPrefix
+	}
 	for range maxPANKeyAttempts {
-		number, err := pan.Generate(nil)
+		number, err := pan.GenerateWithPrefix(nil, prefix)
 		if err != nil {
 			return db.Card{}, "", internalFailure("generate card number", err)
 		}
