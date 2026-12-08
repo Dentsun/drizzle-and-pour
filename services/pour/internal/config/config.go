@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 	"github.com/Dentsun/drizzle-and-pour/platform/pan"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
@@ -41,6 +42,9 @@ type Config struct {
 	// CloseSchedule is the cron spec of the daily-close Temporal schedule (DRIZZLE_POUR_CLOSE_SCHEDULE); empty means no
 	// schedule.
 	CloseSchedule string
+	// OpsAuth is the basic auth pour's gRPC requires and its calls to recon send (DRIZZLE_OPS_USER, DRIZZLE_OPS_PASSWORD;
+	// off when unset, unless DRIZZLE_OPS_AUTH_REQUIRED=1 makes that an error).
+	OpsAuth opsauth.Config
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -61,8 +65,12 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT: %w", err)
 	}
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
-		PG: pgCfg, PANKey: key,
+		PG: pgCfg, PANKey: key, OpsAuth: opsAuth,
 		Addr:                  env("DRIZZLE_POUR_ADDR", "127.0.0.1:9121"),
 		TemporalTarget:        env("DRIZZLE_TEMPORAL_TARGET", "localhost:7233"),
 		NetworkSimURL:         env("DRIZZLE_NETWORK_SIM_URL", "http://127.0.0.1:8091"),

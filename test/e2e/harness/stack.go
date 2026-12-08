@@ -32,6 +32,7 @@ import (
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/opsauth"
 )
 
 // ErrInfraDown means Postgres, Kafka, Kafka Connect, Temporal, Anvil or the signer is not reachable: the Compose stack is not up.
@@ -259,17 +260,25 @@ func shopKeyFrom(list string) (string, error) {
 	return "", fmt.Errorf("DRIZZLE_NETWORK_SIM_MERCHANT_KEYS has no %s entry (make test-e2e sets it)", shopMerchantID)
 }
 
+// dialClients connects to the services' gRPC. Calls to pour and recon carry DRIZZLE_OPS_USER and DRIZZLE_OPS_PASSWORD
+// when they are set, so a stack that requires ops auth is reachable too.
 func (s *Stack) dialClients() error {
+	opsAuth, err := opsauth.FromEnv()
+	if err != nil {
+		return err
+	}
+	none := grpc.EmptyDialOption{}
 	for _, c := range []struct {
 		target string
+		auth   grpc.DialOption
 		set    func(*grpc.ClientConn)
 	}{
-		{ledgerAddr, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
-		{pourAddr, func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
-		{treasuryAddr, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
-		{reconAddr, func(c *grpc.ClientConn) { s.Recon = reconv1.NewReconServiceClient(c) }},
+		{ledgerAddr, none, func(c *grpc.ClientConn) { s.Ledger = ledgerv1.NewLedgerServiceClient(c) }},
+		{pourAddr, opsAuth.DialOption(), func(c *grpc.ClientConn) { s.Pour = pourv1.NewPourServiceClient(c) }},
+		{treasuryAddr, none, func(c *grpc.ClientConn) { s.Treasury = treasuryv1.NewTreasuryServiceClient(c) }},
+		{reconAddr, opsAuth.DialOption(), func(c *grpc.ClientConn) { s.Recon = reconv1.NewReconServiceClient(c) }},
 	} {
-		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient(c.target, grpc.WithTransportCredentials(insecure.NewCredentials()), c.auth)
 		if err != nil {
 			return err
 		}

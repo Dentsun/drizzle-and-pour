@@ -9,7 +9,7 @@ func TestLoad_Defaults(t *testing.T) {
 	for _, v := range []string{
 		"DRIZZLE_RECON_ADDR", "DRIZZLE_RECON_PG_USER", "DRIZZLE_RECON_PG_PASSWORD", "DRIZZLE_RECON_PG_DATABASE", "DRIZZLE_KAFKA_BROKERS",
 		"DRIZZLE_LEDGER_TARGET", "DRIZZLE_POUR_TARGET", "DRIZZLE_TREASURY_TARGET", "DRIZZLE_NETWORK_SIM_URL",
-		"DRIZZLE_RECON_BANK_SIM_TARGET",
+		"DRIZZLE_RECON_BANK_SIM_TARGET", "DRIZZLE_OPS_USER", "DRIZZLE_OPS_PASSWORD", "DRIZZLE_OPS_AUTH_REQUIRED",
 	} {
 		t.Setenv(v, "")
 	}
@@ -33,5 +33,14 @@ func TestLoad_Brokers(t *testing.T) {
 	}
 	if !slices.Equal(cfg.Brokers, []string{"a:1", "b:2"}) {
 		t.Fatalf("brokers %q", cfg.Brokers)
+	}
+}
+
+func TestOpsAuth_RequiredButUnset_RefusesToStart(t *testing.T) {
+	t.Setenv("DRIZZLE_OPS_USER", "")
+	t.Setenv("DRIZZLE_OPS_PASSWORD", "")
+	t.Setenv("DRIZZLE_OPS_AUTH_REQUIRED", "1")
+	if _, err := Load(); err == nil {
+		t.Fatal("ops auth required with no password, and recon would start")
 	}
 }

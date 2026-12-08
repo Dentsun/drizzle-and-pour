@@ -79,6 +79,8 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 | `DRIZZLE_POUR_RECON_TARGET` | `localhost:9151` | Recon gRPC, for the day's reconciliation |
 | `DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT` | `10m` | A Go duration: how long the close waits for network-sim to confirm the payment |
 | `DRIZZLE_POUR_CLOSE_SCHEDULE` | empty (off) | Cron spec of the `daily-close` Temporal schedule |
+| `DRIZZLE_OPS_USER`, `DRIZZLE_OPS_PASSWORD` | empty (off) | Basic auth on pour's gRPC (`platform/opsauth`, ADR 0104), also sent on the calls to recon. Both or neither; the password is 32 bytes or more. Without them every RPC, health included, answers `Unauthenticated` |
+| `DRIZZLE_OPS_AUTH_REQUIRED` | empty | `1`: pour refuses to start while the ops credentials are unset |
 
 ## Data
 

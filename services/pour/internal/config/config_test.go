@@ -14,6 +14,7 @@ func TestLoad_Defaults(t *testing.T) {
 		"DRIZZLE_POUR_ADDR", "DRIZZLE_POUR_PG_USER", "DRIZZLE_POUR_PG_PASSWORD", "DRIZZLE_POUR_PG_DATABASE",
 		"DRIZZLE_TEMPORAL_TARGET", "DRIZZLE_NETWORK_SIM_URL", "DRIZZLE_LEDGER_TARGET", "DRIZZLE_POLICY_TARGET",
 		"DRIZZLE_POUR_TREASURY_TARGET", "DRIZZLE_POUR_RECON_TARGET", "DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT", "DRIZZLE_POUR_CLOSE_SCHEDULE",
+		"DRIZZLE_OPS_USER", "DRIZZLE_OPS_PASSWORD", "DRIZZLE_OPS_AUTH_REQUIRED",
 	} {
 		t.Setenv(v, "")
 	}
@@ -50,5 +51,15 @@ func TestLoad_PANKeyRequired(t *testing.T) {
 		if _, err := Load(); err == nil {
 			t.Fatalf("a %d-byte card number key was accepted", len(v))
 		}
+	}
+}
+
+func TestOpsAuth_RequiredButUnset_RefusesToStart(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", pan.MinKeyBytes))
+	t.Setenv("DRIZZLE_OPS_USER", "")
+	t.Setenv("DRIZZLE_OPS_PASSWORD", "")
+	t.Setenv("DRIZZLE_OPS_AUTH_REQUIRED", "1")
+	if _, err := Load(); err == nil {
+		t.Fatal("ops auth required with no password, and pour would start")
 	}
 }
