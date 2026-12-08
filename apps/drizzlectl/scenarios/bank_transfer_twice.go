@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/jsonapi"
 )
 
 // BankTransferTwice: bank-sim delivers a $100.00 ACH webhook twice (its duplicate_webhook fault), and the customer's
@@ -67,13 +65,9 @@ func (s Stack) bankTransfer(ctx context.Context, a Account, amountMinor int64, k
 	var out struct {
 		ID string `json:"id"`
 	}
-	got, err := jsonapi.CallStatus(ctx, s.HTTP, http.MethodPost, s.BankSimURL+"/v1/transfers", "", key,
-		map[string]any{"account_id": a.ID, "amount_minor": amountMinor}, &out)
-	if err != nil {
-		return "", err
-	}
-	if got != want {
-		return "", fmt.Errorf("bank transfer %s answered HTTP %d, want %d", out.ID, got, want)
+	if err := s.callKeyed(ctx, want, http.MethodPost, s.BankSimURL+"/v1/transfers", "", key,
+		map[string]any{"account_id": a.ID, "amount_minor": amountMinor}, &out); err != nil {
+		return "", fmt.Errorf("bank transfer %s: %w", out.ID, err)
 	}
 	return out.ID, nil
 }

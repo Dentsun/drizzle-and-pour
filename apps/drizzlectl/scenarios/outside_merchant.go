@@ -92,7 +92,7 @@ func outsideMerchant(ctx context.Context, s Stack, a Account, _ Card) (r Result,
 		return r, err
 	}
 
-	if err := s.acquirerCall(ctx, http.MethodPost, "/v1/acquirer/captures", map[string]any{"lifecycle_id": auth.LifecycleID, "amount_minor": 3500, "final": true}, nil); err != nil {
+	if err := s.acquirerCall(ctx, http.StatusCreated, "/v1/acquirer/captures", map[string]any{"lifecycle_id": auth.LifecycleID, "amount_minor": 3500, "final": true}, nil); err != nil {
 		return r, err
 	}
 	if err := s.closed(ctx, &r); err != nil {
@@ -112,7 +112,7 @@ func outsideMerchant(ctx context.Context, s Stack, a Account, _ Card) (r Result,
 	}
 
 	var closing subaccount
-	if err := s.call(ctx, http.MethodDelete, s.AccountsURL+"/v1/sub-accounts/"+url.PathEscape(id), cl.Token, nil, &closing); err != nil {
+	if err := s.callWant(ctx, http.StatusAccepted, http.MethodDelete, s.AccountsURL+"/v1/sub-accounts/"+url.PathEscape(id), cl.Token, nil, &closing); err != nil {
 		return r, err
 	}
 	if closing.Status != "closing" {
@@ -145,10 +145,10 @@ func (s Stack) shopAuthorizes(ctx context.Context, card Card, amountMinor int64)
 		},
 	}
 	// The token route is the card holder's wallet, not the shop, so it carries no merchant key.
-	if err := s.call(ctx, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/payment_tokens", "", body, &tok); err != nil {
+	if err := s.callWant(ctx, http.StatusCreated, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/payment_tokens", "", body, &tok); err != nil {
 		return "", "", auth, err
 	}
-	if err := s.acquirerCall(ctx, http.MethodPost, "/v1/acquirer/authorizations", authorization(tok.Token, session, amountMinor), &auth); err != nil {
+	if err := s.acquirerCall(ctx, http.StatusOK, "/v1/acquirer/authorizations", authorization(tok.Token, session, amountMinor), &auth); err != nil {
 		return tok.Token, session, auth, err
 	}
 	if !auth.Approved || auth.ResponseCode != "00" || auth.LifecycleID == "" {
@@ -164,7 +164,7 @@ func authorization(token, session string, amountMinor int64) map[string]any {
 // wantTokenRejected sends a used token again and wants the acquirer API's token_rejected, which it answers before any
 // card message.
 func (s Stack) wantTokenRejected(ctx context.Context, token, session string, amountMinor int64) error {
-	err := s.acquirerCall(ctx, http.MethodPost, "/v1/acquirer/authorizations", authorization(token, session, amountMinor), nil)
+	err := s.acquirerCall(ctx, http.StatusOK, "/v1/acquirer/authorizations", authorization(token, session, amountMinor), nil)
 	if err := wantRefused(err, http.StatusUnprocessableEntity); err != nil {
 		return fmt.Errorf("reusing the token: %w", err)
 	}
@@ -174,7 +174,7 @@ func (s Stack) wantTokenRejected(ctx context.Context, token, session string, amo
 	return nil
 }
 
-// acquirerCall calls the acquirer API as the outside shop, with its key.
-func (s Stack) acquirerCall(ctx context.Context, method, path string, in, out any) error {
-	return s.call(ctx, method, s.NetworkSimURL+path, s.MerchantKey, in, out)
+// acquirerCall posts to the acquirer API as the outside shop, with its key, and wants HTTP status want.
+func (s Stack) acquirerCall(ctx context.Context, want int, path string, in, out any) error {
+	return s.callWant(ctx, want, http.MethodPost, s.NetworkSimURL+path, s.MerchantKey, in, out)
 }

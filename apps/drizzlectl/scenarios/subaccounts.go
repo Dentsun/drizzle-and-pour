@@ -7,8 +7,6 @@ import (
 	"net/url"
 
 	"github.com/google/uuid"
-
-	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/jsonapi"
 )
 
 // SubAccounts: $100 split into sub-accounts A ($50) and B ($20), each create sent twice. A tap on a sub-account's card
@@ -145,12 +143,11 @@ func subAccounts(ctx context.Context, s Stack, a Account, _ Card) (r Result, err
 // one, which carries the card number, and 200 for a repeat of a finished create, which does not.
 func (s Stack) createSubaccount(ctx context.Context, cl client, a Account, body map[string]any, want int) (subaccountWithCard, error) {
 	var out subaccountWithCard
-	got, err := jsonapi.CallStatus(ctx, s.HTTP, http.MethodPost, s.AccountsURL+"/v1/accounts/"+url.PathEscape(a.ID)+"/sub-accounts", cl.Token, "", body, &out)
+	// The route is keyed by reference, so no Idempotency-Key is sent.
+	err := s.callKeyed(ctx, want, http.MethodPost, s.AccountsURL+"/v1/accounts/"+url.PathEscape(a.ID)+"/sub-accounts", cl.Token, "", body, &out)
 	switch {
 	case err != nil:
-		return out, err
-	case got != want:
-		return out, fmt.Errorf("creating sub-account %v answered HTTP %d, want %d", body["name"], got, want)
+		return out, fmt.Errorf("creating sub-account %v: %w", body["name"], err)
 	case want == http.StatusCreated && out.Card.Number == "":
 		return out, fmt.Errorf("creating sub-account %v: the reply carried no card number", body["name"])
 	}
@@ -170,7 +167,7 @@ func (s Stack) subaccountActivity(ctx context.Context, cl client, id string) (ac
 }
 
 func (s Stack) allocate(ctx context.Context, cl client, id string, amountMinor int64) error {
-	return s.call(ctx, http.MethodPost, s.AccountsURL+"/v1/sub-accounts/"+url.PathEscape(id)+"/allocations", cl.Token, map[string]any{"amount_minor": amountMinor}, nil)
+	return s.callWant(ctx, http.StatusCreated, http.MethodPost, s.AccountsURL+"/v1/sub-accounts/"+url.PathEscape(id)+"/allocations", cl.Token, map[string]any{"amount_minor": amountMinor}, nil)
 }
 
 func (s Stack) patchSubaccount(ctx context.Context, cl client, id string, patch map[string]any) error {

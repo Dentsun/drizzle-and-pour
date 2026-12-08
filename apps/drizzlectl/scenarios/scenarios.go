@@ -122,11 +122,31 @@ func (s Stack) closed(ctx context.Context, r *Result) error {
 
 // call is jsonapi.Call with a fresh Idempotency-Key on every POST.
 func (s Stack) call(ctx context.Context, method, url, bearer string, in, out any) error {
-	var idemKey string
-	if method == http.MethodPost {
-		idemKey = "scenario:" + uuid.NewString()
+	return jsonapi.Call(ctx, s.HTTP, method, url, bearer, freshKey(method), in, out)
+}
+
+// callWant is call that also wants one 2xx status: 201 for a new resource, 202 for work started, 200 for the rest.
+func (s Stack) callWant(ctx context.Context, want int, method, url, bearer string, in, out any) error {
+	return s.callKeyed(ctx, want, method, url, bearer, freshKey(method), in, out)
+}
+
+// callKeyed is callWant under the caller's Idempotency-Key; empty sends none.
+func (s Stack) callKeyed(ctx context.Context, want int, method, url, bearer, key string, in, out any) error {
+	got, err := jsonapi.CallStatus(ctx, s.HTTP, method, url, bearer, key, in, out)
+	if err != nil {
+		return err
 	}
-	return jsonapi.Call(ctx, s.HTTP, method, url, bearer, idemKey, in, out)
+	if got != want {
+		return fmt.Errorf("%s %s answered HTTP %d, want %d", method, url, got, want)
+	}
+	return nil
+}
+
+func freshKey(method string) string {
+	if method != http.MethodPost {
+		return ""
+	}
+	return "scenario:" + uuid.NewString()
 }
 
 // tap authorizes amountMinor at the coffee shop through network-sim and fails unless it is approved.

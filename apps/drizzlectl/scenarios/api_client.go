@@ -65,7 +65,7 @@ func apiClient(ctx context.Context, s Stack, a Account, _ Card) (r Result, err e
 	}
 
 	var revoked clientCredentials
-	if err := s.call(ctx, http.MethodDelete, s.AccountsURL+"/v1/api-clients/"+url.PathEscape(created.ID), a.Bearer, nil, &revoked); err != nil {
+	if err := s.callWant(ctx, http.StatusOK, http.MethodDelete, s.AccountsURL+"/v1/api-clients/"+url.PathEscape(created.ID), a.Bearer, nil, &revoked); err != nil {
 		return r, err
 	}
 	if revoked.Status != "revoked" || revoked.Secret != "" {
@@ -81,7 +81,8 @@ func apiClient(ctx context.Context, s Stack, a Account, _ Card) (r Result, err e
 // createClient creates an API client with the sub-accounts scope under key and returns its reply and the raw body.
 func (s Stack) createClient(ctx context.Context, a Account, key string) (clientCredentials, []byte, error) {
 	var raw json.RawMessage
-	err := jsonapi.Call(ctx, s.HTTP, http.MethodPost, s.AccountsURL+"/v1/api-clients", a.Bearer, key, map[string]any{"name": "scenario", "scopes": []string{"sub-accounts"}}, &raw)
+	// A repeat under the same key answers 201 too: it replays the create, without the secret.
+	err := s.callKeyed(ctx, http.StatusCreated, http.MethodPost, s.AccountsURL+"/v1/api-clients", a.Bearer, key, map[string]any{"name": "scenario", "scopes": []string{"sub-accounts"}}, &raw)
 	if err != nil {
 		return clientCredentials{}, nil, err
 	}
@@ -114,11 +115,12 @@ func (s Stack) clientToken(ctx context.Context, id, secret string) (string, erro
 	var tok struct {
 		AccessToken string `json:"access_token"`
 	}
-	if _, err := jsonapi.Do(s.HTTP, req, &tok); err != nil {
+	got, err := jsonapi.Do(s.HTTP, req, &tok)
+	if err != nil {
 		return "", err
 	}
-	if tok.AccessToken == "" {
-		return "", errors.New("POST /v1/oauth/token: the reply carried no access token")
+	if got != http.StatusOK || tok.AccessToken == "" {
+		return "", fmt.Errorf("POST /v1/oauth/token answered HTTP %d with the access token present %v, want 200 and a token", got, tok.AccessToken != "")
 	}
 	return tok.AccessToken, nil
 }
