@@ -50,6 +50,7 @@ const usage = `usage: drizzlectl <command> [flags]
   capture  --lifecycle ID --amount 5.40 [--final=false] [--key K]
                                          queue a clearing record on network-sim's open business date
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
+  faults [JSON]                          network-sim's fault switches; a JSON object replaces them all, '{}' clears them
   deposit-address --account ID           the account's USDC deposit address, from treasury
   treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
   treasury topup --amount 500.00         mint MockUSDC to treasury on the local chain (31337) and give it gas
@@ -159,6 +160,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.capture(ctx, rest)
 	case "close-day":
 		return a.closeDay(ctx, rest)
+	case "faults":
+		return a.faults(ctx, rest)
 	case "deposit-address":
 		return a.depositAddress(ctx, rest)
 	case "treasury":

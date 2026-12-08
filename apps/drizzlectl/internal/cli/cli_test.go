@@ -55,6 +55,7 @@ type env struct {
 	balances    [][2]int64                                      // posted and held the account read answers in turn, the last repeating
 	holds       [][]map[string]any                              // the hold lists /transactions answers in turn, the last repeating
 	interchange string                                          // network-sim's interchange mode
+	faults      map[string]any                                  // network-sim's fault switches
 	pour        *closedaytest.Pour
 	pourOps     *pourOpsFake
 	treasury    *treasuryFake
@@ -176,6 +177,13 @@ func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]a
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"mode": e.interchange})
+	case r.URL.Path == "/v1/faults":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if r.Method == "PUT" {
+			e.faults = body
+		}
+		_ = json.NewEncoder(w).Encode(e.faults)
 	case strings.HasPrefix(r.URL.Path, "/v1/settlement-advice/"):
 		date := strings.TrimPrefix(r.URL.Path, "/v1/settlement-advice/")
 		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "net_minor": e.net(date)})
