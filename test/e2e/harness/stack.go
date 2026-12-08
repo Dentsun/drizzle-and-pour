@@ -187,7 +187,7 @@ func Start(ctx context.Context) (*Stack, error) {
 		{"treasury", "./services/treasury/cmd/treasury", treasuryAddr, []string{
 			"DRIZZLE_TREASURY_ADDR=" + treasuryAddr, "DRIZZLE_LEDGER_TARGET=" + ledgerAddr, "DRIZZLE_SIGNER_TARGET=" + SignerAddr,
 			"DRIZZLE_CHAIN_RPC_URL=" + chainURL(), "DRIZZLE_TEMPORAL_TARGET=" + net.JoinHostPort("localhost", envOr("DRIZZLE_TEMPORAL_PORT", "7233")),
-			// The same dev certificates the signer container mounts (make certs, run by host-stack).
+			// The dev certificates make certs writes (run by host-stack); the signer container reads certs-init's copies.
 			"DRIZZLE_TREASURY_TLS_CERT=" + filepath.Join(root, "deploy", "certs", "dev", "treasury.pem"),
 			"DRIZZLE_TREASURY_TLS_KEY=" + filepath.Join(root, "deploy", "certs", "dev", "treasury-key.pem"),
 			"DRIZZLE_TREASURY_TLS_CA=" + filepath.Join(root, "deploy", "certs", "dev", "ca.pem"),

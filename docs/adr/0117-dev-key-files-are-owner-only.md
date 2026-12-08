@@ -20,6 +20,6 @@ Option 1. Windows bind mounts do not enforce POSIX modes, so the mode check runs
 
 ## Consequences
 
-- Each service's volume holds only its own key.
+- Each service's volume holds only its own key and the CA, except that the signer's volume also holds treasury's pair: its health check must present a treasury certificate, because the signer accepts only a client named `treasury`. That is no wider than before, when the signer mounted the whole directory, and a separate probe certificate would still need the `treasury` name.
 - A fresh `make up` has one more short-lived container, which exits before the services start.
 - The `shortcut:` comment in `tools/devca` is removed.
