@@ -149,7 +149,7 @@ func (a *Activities) postRefund(ctx context.Context, ref FileRef, key, ledgerAcc
 	}
 	resp, err := a.Ledger.PostTransaction(ctx, &ledgerv1.PostTransactionRequest{
 		IdempotencyKey: key, Type: "refund", BusinessDate: ref.BusinessDate,
-		Entries: refundEntries(bal.GetBalance().GetAccountCode(), r.AmountMinor), Reference: reference,
+		Entries: refundEntries(bal.GetBalance().GetAccountCode(), r.AmountMinor, r.InterchangeMinor), Reference: reference,
 	})
 	if err != nil {
 		return "", fmt.Errorf("post refund: %w", err)
@@ -211,11 +211,15 @@ func cardNotFound(err error) bool {
 	return false
 }
 
-// refundEntries credits the customer the whole refund from network_payable. Refunds carry no interchange (ADR 0063),
-// so there is no interchange_revenue leg.
-func refundEntries(customerCode string, amountMinor int64) []*ledgerv1.Entry {
-	return []*ledgerv1.Entry{
-		{AccountCode: "network_payable", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: amountMinor},
-		{AccountCode: customerCode, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: amountMinor},
+// refundEntries credits the customer the whole refund: network_payable gives the amount less the take-back and
+// interchange_revenue gives the take-back (ADR 0099). The ledger refuses a zero amount, so a zero leg is left out.
+func refundEntries(customerCode string, amountMinor, takeBackMinor int64) []*ledgerv1.Entry {
+	var entries []*ledgerv1.Entry
+	if amountMinor > takeBackMinor {
+		entries = append(entries, &ledgerv1.Entry{AccountCode: "network_payable", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: amountMinor - takeBackMinor})
 	}
+	if takeBackMinor > 0 {
+		entries = append(entries, &ledgerv1.Entry{AccountCode: "interchange_revenue", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: takeBackMinor})
+	}
+	return append(entries, &ledgerv1.Entry{AccountCode: customerCode, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: amountMinor})
 }
