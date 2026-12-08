@@ -32,7 +32,6 @@ var budgetVars = []string{"DRIZZLE_CARD_AUTH_DEADLINE", "DRIZZLE_CARD_AUTH_POLIC
 // requireProductionBudgets skips unless the harness started card-auth from this environment with no budget set.
 func requireProductionBudgets(t *testing.T) {
 	t.Helper()
-	requireTracing(t)
 	if os.Getenv(harness.ExternalEnv) == "1" {
 		t.Skip(harness.ExternalEnv + "=1: card-auth's budgets come from Compose, not from this environment")
 	}
@@ -64,6 +63,7 @@ var (
 // it done, so done tells the second test whether there is anything to report.
 func sameCardBurst(t *testing.T) *burstRun {
 	t.Helper()
+	requireTracing(t)
 	requireProductionBudgets(t)
 	burstOnce.Do(func() { runBurst(t, &burst) })
 	if !burst.done {
