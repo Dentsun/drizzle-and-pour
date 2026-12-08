@@ -1619,7 +1619,11 @@ type ListTransactionsRequest struct {
 	// Only transactions with an entry on this account; empty for all (ADR 0041).
 	AccountId string `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	// Descending ID: the page_token is then the last (lowest) ID seen.
-	NewestFirst   bool `protobuf:"varint,4,opt,name=newest_first,json=newestFirst,proto3" json:"newest_first,omitempty"`
+	NewestFirst bool `protobuf:"varint,4,opt,name=newest_first,json=newestFirst,proto3" json:"newest_first,omitempty"`
+	// Only transactions whose business_date is on or after this date (YYYY-MM-DD); empty for no lower bound.
+	From string `protobuf:"bytes,5,opt,name=from,proto3" json:"from,omitempty"`
+	// Only transactions whose business_date is on or before this date (YYYY-MM-DD); empty for no upper bound.
+	To            string `protobuf:"bytes,6,opt,name=to,proto3" json:"to,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1680,6 +1684,20 @@ func (x *ListTransactionsRequest) GetNewestFirst() bool {
 		return x.NewestFirst
 	}
 	return false
+}
+
+func (x *ListTransactionsRequest) GetFrom() string {
+	if x != nil {
+		return x.From
+	}
+	return ""
+}
+
+func (x *ListTransactionsRequest) GetTo() string {
+	if x != nil {
+		return x.To
+	}
+	return ""
 }
 
 type ListTransactionsResponse struct {
@@ -2097,14 +2115,16 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"held_minor\x18\x05 \x01(\x03R\theldMinor\x12'\n" +
 	"\x0favailable_minor\x18\x06 \x01(\x03R\x0eavailableMinor\"J\n" +
 	"\x12GetBalanceResponse\x124\n" +
-	"\abalance\x18\x01 \x01(\v2\x1a.drizzle.ledger.v1.BalanceR\abalance\"\x90\x01\n" +
+	"\abalance\x18\x01 \x01(\v2\x1a.drizzle.ledger.v1.BalanceR\abalance\"\xb4\x01\n" +
 	"\x17ListTransactionsRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
 	"page_token\x18\x02 \x01(\tR\tpageToken\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
-	"\fnewest_first\x18\x04 \x01(\bR\vnewestFirst\"\x86\x01\n" +
+	"\fnewest_first\x18\x04 \x01(\bR\vnewestFirst\x12\x12\n" +
+	"\x04from\x18\x05 \x01(\tR\x04from\x12\x0e\n" +
+	"\x02to\x18\x06 \x01(\tR\x02to\"\x86\x01\n" +
 	"\x18ListTransactionsResponse\x12B\n" +
 	"\ftransactions\x18\x01 \x03(\v2\x1e.drizzle.ledger.v1.TransactionR\ftransactions\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc0\x01\n" +
