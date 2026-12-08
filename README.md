@@ -95,6 +95,7 @@ sequenceDiagram
   participant L as ledger
   N->>C: 0100 authorization request
   C->>C: claim the dedupe row (DE32, DE11, DE7)
+  C->>C: wait in the card's line until its earlier taps are done
   C->>P: Authorize (card, limits, category)
   P-->>C: approved, ledger account
   C->>L: PlaceHold (funds checked in the same statement)
