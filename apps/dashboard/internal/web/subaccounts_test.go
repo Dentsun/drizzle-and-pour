@@ -58,7 +58,7 @@ func TestSubaccounts_SetAsideChipsAndRowsMatchTheScreen(t *testing.T) {
 	if strings.Count(body, " on hold</span>") != 2 {
 		t.Error("the on-hold note shows only where there is a hold")
 	}
-	if strings.Contains(body, "Show more") {
+	if strings.Contains(body, "Next page") {
 		t.Error("no Show more when all rows show")
 	}
 }
@@ -97,27 +97,33 @@ func TestSubaccountsPage_HasNoBalanceSort(t *testing.T) {
 	}
 }
 
-func TestSubaccountsPage_ShowMoreFollowsTheCursor(t *testing.T) {
+func TestSubaccountsPage_NextPageFollowsTheCursorToTheEnd(t *testing.T) {
 	g := newRig(t)
-	g.fake.subaccounts[""] = manySubaccounts(250)
+	g.fake.subaccounts[""] = manySubaccounts(1250)
 	first, q := firstListCall(t, g, "/sub-accounts")
-	mustContain(t, first, "Sub 250", "Sub 231", "Showing 20 of 250",
-		`<a id="show-more" class="link" href="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-get="/sub-accounts?filter=all&amp;show=40&amp;sort=newest" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live">Show more</a>`)
-	if strings.Contains(first, `<span class="name">Sub 230</span>`) {
-		t.Error("the first page shows 20 rows")
+	mustContain(t, first, "Sub 1250", "Sub 1231", "Showing 20 of 1250",
+		`<a id="next-page" class="link" href="/sub-accounts?cursor=after-20&amp;filter=all&amp;sort=newest" hx-get="/sub-accounts?cursor=after-20&amp;filter=all&amp;sort=newest" hx-push-url="true" hx-swap="outerHTML" hx-sync="#live:replace" hx-target="#live">Next page</a>`)
+	if strings.Contains(first, "First page") || strings.Contains(first, `<span class="name">Sub 1230</span>`) {
+		t.Error("the first page shows 20 rows and no First page link")
 	}
 	if q.Get("limit") != "20" || q.Has("cursor") {
 		t.Errorf("first page sent %v, want limit=20 and no cursor: the page reads what it shows", q)
 	}
 
-	// 140 rows are two calls, the second continuing from the cursor of the first.
+	// A row past 500 is reachable by paging, and the poll re-reads only this page from its cursor.
 	g.forgetCalls()
-	all := g.get("/sub-accounts?show=140").Body.String()
-	mustContain(t, all, "Sub 111", "Showing 140 of 250", `hx-get="/sub-accounts?filter=all&amp;show=140&amp;sort=newest" hx-trigger="every 2s"`)
+	deep := g.get("/sub-accounts?cursor=after-600").Body.String()
+	mustContain(t, deep, "Sub 650", "Sub 631", "20 sub-accounts on this page; 1250 match in all", `id="first-page"`,
+		`hx-get="/sub-accounts?cursor=after-600&amp;filter=all&amp;sort=newest" hx-trigger="every 2s"`, `href="/sub-accounts?cursor=after-620&amp;filter=all&amp;sort=newest"`)
 	calls := g.fake.subaccountCalls()
-	if len(calls) < 2 || !strings.Contains(calls[0], "limit=100") || strings.Contains(calls[0], "cursor=") ||
-		!strings.Contains(calls[1], "limit=40") || !strings.Contains(calls[1], "cursor=after-100") {
-		t.Errorf("show=140 made %v, want limit=100 and then limit=40 with the first call's cursor", calls)
+	if len(calls) == 0 || !strings.Contains(calls[0], "cursor=after-600") || !strings.Contains(calls[0], "limit=20") {
+		t.Errorf("a page at a cursor made %v, want one call of limit=20 from that cursor", calls)
+	}
+
+	last := g.get("/sub-accounts?cursor=after-1240").Body.String()
+	mustContain(t, last, "10 sub-accounts on this page", `id="first-page"`)
+	if strings.Contains(last, "Next page") {
+		t.Error("no Next page on the last page")
 	}
 }
 
@@ -126,8 +132,8 @@ func TestSubaccountsPage_SetAsideSaysWhenItSumsOnlyTheRowsShown(t *testing.T) {
 	g.fake.subaccounts[""] = manySubaccounts(25)
 	// 20 rows of 1.00.
 	mustContain(t, g.get("/sub-accounts").Body.String(), `<span class="t-figure-lg">$20.00</span>`, "Across the 20 sub-accounts shown below; the total may be higher.")
-	mustContain(t, g.get("/sub-accounts?show=40").Body.String(), `<span class="t-figure-lg">$25.00</span>`, "Across 25 sub-accounts.")
-	mustContain(t, g.get("/sub-accounts?q=Sub+01&show=40").Body.String(), "Across the 10 sub-accounts shown below; the total may be higher.")
+	mustContain(t, g.get("/sub-accounts?cursor=after-20").Body.String(), `<span class="t-figure-lg">$5.00</span>`, "Across the 5 sub-accounts shown below; the total may be higher.")
+	mustContain(t, g.get("/sub-accounts?q=Sub+01").Body.String(), "Across the 10 sub-accounts shown below; the total may be higher.")
 }
 
 func TestSubaccountsPage_MoveOptionsAreActiveThenFrozenUpToOneHundred(t *testing.T) {
@@ -147,16 +153,16 @@ func TestSubaccounts_ControlsAreHtmxRequestsAndTheSearchSurvivesThePoll(t *testi
 	mustContain(t, body,
 		`<form class="search" role="search" method="get" action="/sub-accounts" hx-get="/sub-accounts" hx-trigger="input delay:300ms, submit" hx-target="#live" hx-swap="outerHTML" hx-push-url="true" hx-sync="#live:replace">`,
 		`<input type="search" id="q" name="q" value="ads"`, `hx-preserve="true"`,
-		`<a id="filter-frozen" class="chip" href="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest" hx-get="/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest"`,
-		`<div id="live" hx-get="/sub-accounts?filter=active&amp;q=ads&amp;show=20&amp;sort=newest" hx-trigger="every 2s"`)
+		`<a id="filter-frozen" class="chip" href="/sub-accounts?filter=frozen&amp;q=ads&amp;sort=newest" hx-get="/sub-accounts?filter=frozen&amp;q=ads&amp;sort=newest"`,
+		`<div id="live" hx-get="/sub-accounts?filter=active&amp;q=ads&amp;sort=newest" hx-trigger="every 2s"`)
 }
 
 func TestSubaccounts_QueryIsNormalisedForThePoll(t *testing.T) {
 	g := newRig(t)
 	long := strings.Repeat("é", 150)
-	body := g.get("/sub-accounts?filter=closed&sort=x&show=-7&q=" + long).Body.String()
-	mustContain(t, body, `hx-get="/sub-accounts?filter=all&amp;q=`+strings.Repeat("%C3%A9", 100)+`&amp;show=20&amp;sort=newest"`)
-	if big := g.get("/sub-accounts?show=999999").Body.String(); !strings.Contains(big, "show=500&amp;") {
-		t.Error("show is capped at the 500 rows one render reads")
+	body := g.get("/sub-accounts?filter=closed&sort=x&q=" + long).Body.String()
+	mustContain(t, body, `hx-get="/sub-accounts?filter=all&amp;q=`+strings.Repeat("%C3%A9", 100)+`&amp;sort=newest"`)
+	if big := g.get("/sub-accounts?cursor=" + strings.Repeat("x", 600)).Body.String(); strings.Contains(big, "cursor=") {
+		t.Error("a cursor longer than any accounts-api issues is not forwarded")
 	}
 }

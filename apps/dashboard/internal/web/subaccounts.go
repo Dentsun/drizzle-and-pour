@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/a-h/templ"
@@ -12,36 +11,38 @@ import (
 )
 
 const (
-	subaccountStep    = 20  // rows per "Show more"
-	maxSubaccountShow = 500 // rows one render reads: more than this, search or filter instead
-	maxSearchRunes    = 100 // a sub-account name is at most 100 characters
+	subaccountPageSize = 20  // rows per page
+	maxSearchRunes     = 100 // a sub-account name is at most 100 characters
+	maxCursorLen       = 512 // longer than any cursor accounts-api issues; a longer one is not forwarded
 )
 
 // subaccountsState is what the sub-accounts page's controls choose.
 type subaccountsState struct {
 	Filter, Q, Sort string
-	Show            int
+	Cursor          string // where this page starts; "" is the first page
 }
 
 func parseSubaccountsState(q url.Values) subaccountsState {
-	show, _ := strconv.Atoi(q.Get("show"))
-	show = min(max(show/subaccountStep*subaccountStep, subaccountStep), maxSubaccountShow)
+	cursor := q.Get("cursor")
+	if len(cursor) > maxCursorLen {
+		cursor = ""
+	}
 	search := []rune(strings.TrimSpace(q.Get("q")))
 	return subaccountsState{
 		Filter: oneOf(q, "filter", "all", "active", "frozen"),
 		Q:      string(search[:min(len(search), maxSearchRunes)]),
 		Sort:   oneOf(q, "sort", "newest", "recent", "active"),
-		Show:   show,
+		Cursor: cursor,
 	}
 }
 
 func (s subaccountsState) url() string {
-	return link(subaccountsPath, "filter", s.Filter, "q", s.Q, "sort", s.Sort, "show", strconv.Itoa(s.Show))
+	return link(subaccountsPath, "filter", s.Filter, "q", s.Q, "sort", s.Sort, "cursor", s.Cursor)
 }
 
 // query is the list route's filter, search and sort for this state.
 func (s subaccountsState) query() subaccountQuery {
-	qy := subaccountQuery{Q: s.Q, Sort: s.Sort}
+	qy := subaccountQuery{Q: s.Q, Sort: s.Sort, Cursor: s.Cursor}
 	if s.Filter != "all" {
 		qy.Status = s.Filter
 	}
@@ -49,23 +50,34 @@ func (s subaccountsState) query() subaccountQuery {
 }
 
 func (s subaccountsState) withFilter(v string) string {
-	s.Filter, s.Show = v, subaccountStep
+	s.Filter, s.Cursor = v, ""
 	return s.url()
 }
-func (s subaccountsState) withSort(v string) string { s.Sort = v; return s.url() }
-func (s subaccountsState) showMore() string         { s.Show += subaccountStep; return s.url() }
+func (s subaccountsState) withSort(v string) string { s.Sort, s.Cursor = v, ""; return s.url() }
+
+// atCursor is the link to the page that starts at cursor.
+func (s subaccountsState) atCursor(cursor string) string { s.Cursor = cursor; return s.url() }
 
 type subaccountsPage struct {
 	State                 subaccountsState
 	Currency              string
 	SetAside              int64
 	Total, Active, Frozen int
-	// Partial is true when SetAside sums only the rows below: there are more sub-accounts than rows read, or a filter or
+	// Partial is true when SetAside sums only the rows below: there are more sub-accounts than this page, or a filter or
 	// search left some out. Balances live in the ledger, so accounts-api cannot total them over the whole account.
 	Partial bool
 	Rows    []subaccount
 	Matched int
+	Next    string // the cursor of the next page; "" on the last
 	Move    moveForm
+}
+
+// footNote is the count under the list; on a later page it says so, since the rows are not the first ones.
+func (p subaccountsPage) footNote() string {
+	if p.State.Cursor == "" {
+		return shown(len(p.Rows), p.Matched, false)
+	}
+	return fmt.Sprintf("%d sub-accounts on this page; %d match in all", len(p.Rows), p.Matched)
 }
 
 func (p subaccountsPage) setAsideNote() string {
@@ -85,7 +97,7 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 	if err != nil {
 		return nil, err
 	}
-	list, err := s.api.subaccounts(ctx, bearer, id, st.query(), st.Show)
+	list, err := s.api.subaccounts(ctx, bearer, id, st.query(), subaccountPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -96,8 +108,8 @@ func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q u
 	return subaccountsBody(subaccountsPage{
 		State: st, Currency: acct.Currency, SetAside: setAside(list.Rows),
 		Total: list.Counts.Total, Active: list.Counts.Active, Frozen: list.Counts.Frozen,
-		Partial: list.More || list.Matched < list.Counts.Total,
-		Rows:    list.Rows, Matched: list.Matched,
+		Partial: len(list.Rows) < list.Counts.Total,
+		Rows:    list.Rows, Matched: list.Matched, Next: list.Next,
 		Move: moveForm{Idem: uuid.NewString(), Currency: acct.Currency, Options: options},
 	}), nil
 }

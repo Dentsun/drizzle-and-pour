@@ -86,15 +86,16 @@ type (
 		Counts      subaccountCounts `json:"counts"`
 	}
 	// subaccountQuery is what accounts-api filters and sorts on: Status "" for all, a name search, and a sort of newest,
-	// recent or active.
-	subaccountQuery struct{ Status, Q, Sort string }
-	// subaccountList is the first rows of a query: how many sub-accounts match it, the account's counts by status, and
-	// whether more rows follow.
+	// recent or active. Cursor is where to start: "" for the first row, else a next_cursor from an earlier reply to the
+	// same filter, search and sort.
+	subaccountQuery struct{ Status, Q, Sort, Cursor string }
+	// subaccountList is the rows of a query from its cursor: how many sub-accounts match it, the account's counts by
+	// status, and Next, the cursor of the rows after these ("" at the end).
 	subaccountList struct {
 		Rows    []subaccount
 		Matched int
 		Counts  subaccountCounts
-		More    bool
+		Next    string
 	}
 	hold struct {
 		LifecycleID  string    `json:"lifecycle_id"`
@@ -274,11 +275,11 @@ func (c *client) sendBankTransfer(ctx context.Context, key, accountID string, ce
 // maxSubaccountCallRows is the most rows accounts-api returns in one call to the sub-account list.
 const maxSubaccountCallRows = 100
 
-// subaccounts reads the first want sub-accounts that match qy, in qy's order, following next_cursor in calls of at most
-// maxSubaccountCallRows. It reads no row past want, so what a page shows sets what it reads.
+// subaccounts reads want sub-accounts that match qy from qy.Cursor, in qy's order, following next_cursor in calls of at
+// most maxSubaccountCallRows. It reads no row past want, so what a page shows sets what it reads.
 func (c *client) subaccounts(ctx context.Context, bearer, accountID string, qy subaccountQuery, want int) (subaccountList, error) {
 	var out subaccountList
-	cursor := ""
+	cursor := qy.Cursor
 	for first := true; len(out.Rows) < want; first = false {
 		q := url.Values{"limit": {fmt.Sprint(min(want-len(out.Rows), maxSubaccountCallRows))}}
 		for k, v := range map[string]string{"status": qy.Status, "q": qy.Q, "sort": qy.Sort, "cursor": cursor} {
@@ -294,17 +295,19 @@ func (c *client) subaccounts(ctx context.Context, bearer, accountID string, qy s
 			out.Matched, out.Counts = p.Matched, p.Counts
 		}
 		out.Rows = append(out.Rows, p.Subaccounts...)
-		out.More = p.NextCursor != ""
-		if !out.More {
+		out.Next = p.NextCursor
+		if out.Next == "" {
 			break
 		}
-		cursor = p.NextCursor
+		cursor = out.Next
 	}
 	return out, nil
 }
 
 // movableSubaccounts is the sub-accounts the Move money form offers: active ones, then frozen ones while there is room,
 // at most maxSubaccountCallRows in all. accounts-api refuses a pending, closing or closed one.
+// shortcut: the form offers the first 100 active then frozen and is read on every poll (up to 100 ledger balance reads),
+// though only the first render's options are used; add a name search to the form and read the list only when it is drawn.
 func (c *client) movableSubaccounts(ctx context.Context, bearer, accountID string) ([]subaccount, error) {
 	var out []subaccount
 	for _, status := range []string{"active", "frozen"} {

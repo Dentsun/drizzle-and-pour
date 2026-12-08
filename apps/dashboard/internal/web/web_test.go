@@ -484,7 +484,7 @@ func TestPages_FailedCall_ReplacesTheWholeBoxAndKeepsTheQuery(t *testing.T) {
 	g.fake.meDown = true
 	for p, poll := range map[string]string{
 		"/account?range=30d&order=oldest&sort=recent": "/account?order=oldest&amp;range=30d&amp;sort=recent",
-		"/sub-accounts?filter=frozen&q=ads":           "/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest",
+		"/sub-accounts?filter=frozen&q=ads":           "/sub-accounts?filter=frozen&amp;q=ads&amp;sort=newest",
 		"/transactions?filter=refunds":                "/transactions?filter=refunds",
 	} {
 		rec := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true")
