@@ -50,20 +50,21 @@ type ClearingFile struct {
 }
 
 type ClearingRecord struct {
-	ID           int64
-	BusinessDate time.Time
-	Seq          int32
-	Source       string
-	LifecycleID  string
-	Kind         string
-	Pan          string
-	AmountMinor  int64
-	Currency     string
-	Final        bool
-	Mcc          string
-	Merchant     string
-	ApprovalCode *string
-	CreatedAt    time.Time
+	ID               int64
+	BusinessDate     time.Time
+	Seq              int32
+	Source           string
+	LifecycleID      string
+	Kind             string
+	Pan              string
+	AmountMinor      int64
+	Currency         string
+	Final            bool
+	Mcc              string
+	Merchant         string
+	ApprovalCode     *string
+	CreatedAt        time.Time
+	InterchangeMinor *int64
 }
 
 type IdempotencyReply struct {

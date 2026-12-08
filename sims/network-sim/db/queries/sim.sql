@@ -119,6 +119,25 @@ select coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint a
        coalesce(bool_or(final) filter (where kind = 'purchase'), false)::boolean as finalized
 from clearing_records where lifecycle_id = @lifecycle_id;
 
+-- name: PriorLifecycleInterchange :many
+-- For each lifecycle with a refund on the date, its totals over the earlier dates' records. Filtered by date, not by a
+-- stored interchange: a row cut before interchange was stored counts its amount and 0 interchange.
+select lifecycle_id,
+       coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'purchase'), 0)::bigint as earned_minor,
+       coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'refund'), 0)::bigint as taken_back_minor
+from clearing_records p
+where p.business_date < @business_date
+  and p.lifecycle_id in (select d.lifecycle_id from clearing_records d where d.business_date = @business_date and d.kind = 'refund')
+group by p.lifecycle_id;
+
+-- name: SetRecordInterchange :execrows
+-- Stores each cut record's interchange once: a record already priced is never priced again.
+update clearing_records r set interchange_minor = u.fee
+from (select unnest(@ids::bigint[]) as id, unnest(@fees::bigint[]) as fee) u
+where r.id = u.id and r.interchange_minor is null;
+
 -- name: AnsweredReversals :many
 select new_total_minor from reversals where lifecycle_id = @lifecycle_id and status = 'answered' and response_code = '00';
 

@@ -300,7 +300,7 @@ func (q *Queries) GetPaymentToken(ctx context.Context, tokenHash []byte) (Paymen
 }
 
 const getRecordBySource = `-- name: GetRecordBySource :one
-select id, business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at from clearing_records where source = $1
+select id, business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at, interchange_minor from clearing_records where source = $1
 `
 
 func (q *Queries) GetRecordBySource(ctx context.Context, source string) (ClearingRecord, error) {
@@ -321,6 +321,7 @@ func (q *Queries) GetRecordBySource(ctx context.Context, source string) (Clearin
 		&i.Merchant,
 		&i.ApprovalCode,
 		&i.CreatedAt,
+		&i.InterchangeMinor,
 	)
 	return i, err
 }
@@ -606,27 +607,28 @@ func (q *Queries) LifecycleTotals(ctx context.Context, lifecycleID string) (Life
 }
 
 const listRecordsForDate = `-- name: ListRecordsForDate :many
-select r.id, r.business_date, r.seq, r.source, r.lifecycle_id, r.kind, r.pan, r.amount_minor, r.currency, r.final, r.mcc, r.merchant, r.approval_code, r.created_at, coalesce(a.presence, '071')::text as presence
+select r.id, r.business_date, r.seq, r.source, r.lifecycle_id, r.kind, r.pan, r.amount_minor, r.currency, r.final, r.mcc, r.merchant, r.approval_code, r.created_at, r.interchange_minor, coalesce(a.presence, '071')::text as presence
 from clearing_records r left join authorizations a on a.lifecycle_id = r.lifecycle_id
 where r.business_date = $1 order by r.seq
 `
 
 type ListRecordsForDateRow struct {
-	ID           int64
-	BusinessDate time.Time
-	Seq          int32
-	Source       string
-	LifecycleID  string
-	Kind         string
-	Pan          string
-	AmountMinor  int64
-	Currency     string
-	Final        bool
-	Mcc          string
-	Merchant     string
-	ApprovalCode *string
-	CreatedAt    time.Time
-	Presence     string
+	ID               int64
+	BusinessDate     time.Time
+	Seq              int32
+	Source           string
+	LifecycleID      string
+	Kind             string
+	Pan              string
+	AmountMinor      int64
+	Currency         string
+	Final            bool
+	Mcc              string
+	Merchant         string
+	ApprovalCode     *string
+	CreatedAt        time.Time
+	InterchangeMinor *int64
+	Presence         string
 }
 
 // Each record with its authorization's entry mode. A force post has no authorization and is priced as card present.
@@ -654,6 +656,7 @@ func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time
 			&i.Merchant,
 			&i.ApprovalCode,
 			&i.CreatedAt,
+			&i.InterchangeMinor,
 			&i.Presence,
 		); err != nil {
 			return nil, err
@@ -790,6 +793,54 @@ func (q *Queries) NextSTAN(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const priorLifecycleInterchange = `-- name: PriorLifecycleInterchange :many
+select lifecycle_id,
+       coalesce(sum(amount_minor) filter (where kind = 'purchase'), 0)::bigint as captured_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'purchase'), 0)::bigint as earned_minor,
+       coalesce(sum(amount_minor) filter (where kind = 'refund'), 0)::bigint as refunded_minor,
+       coalesce(sum(coalesce(interchange_minor, 0)) filter (where kind = 'refund'), 0)::bigint as taken_back_minor
+from clearing_records p
+where p.business_date < $1
+  and p.lifecycle_id in (select d.lifecycle_id from clearing_records d where d.business_date = $1 and d.kind = 'refund')
+group by p.lifecycle_id
+`
+
+type PriorLifecycleInterchangeRow struct {
+	LifecycleID    string
+	CapturedMinor  int64
+	EarnedMinor    int64
+	RefundedMinor  int64
+	TakenBackMinor int64
+}
+
+// For each lifecycle with a refund on the date, its totals over the earlier dates' records. Filtered by date, not by a
+// stored interchange: a row cut before interchange was stored counts its amount and 0 interchange.
+func (q *Queries) PriorLifecycleInterchange(ctx context.Context, businessDate time.Time) ([]PriorLifecycleInterchangeRow, error) {
+	rows, err := q.db.Query(ctx, priorLifecycleInterchange, businessDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriorLifecycleInterchangeRow
+	for rows.Next() {
+		var i PriorLifecycleInterchangeRow
+		if err := rows.Scan(
+			&i.LifecycleID,
+			&i.CapturedMinor,
+			&i.EarnedMinor,
+			&i.RefundedMinor,
+			&i.TakenBackMinor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const seedBusinessDate = `-- name: SeedBusinessDate :exec
 insert into business_date (open_date) values ($1) on conflict (id) do nothing
 `
@@ -827,6 +878,26 @@ type SetMerchantOriginsParams struct {
 
 func (q *Queries) SetMerchantOrigins(ctx context.Context, arg SetMerchantOriginsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setMerchantOrigins, arg.Origins, arg.MerchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setRecordInterchange = `-- name: SetRecordInterchange :execrows
+update clearing_records r set interchange_minor = u.fee
+from (select unnest($1::bigint[]) as id, unnest($2::bigint[]) as fee) u
+where r.id = u.id and r.interchange_minor is null
+`
+
+type SetRecordInterchangeParams struct {
+	Ids  []int64
+	Fees []int64
+}
+
+// Stores each cut record's interchange once: a record already priced is never priced again.
+func (q *Queries) SetRecordInterchange(ctx context.Context, arg SetRecordInterchangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setRecordInterchange, arg.Ids, arg.Fees)
 	if err != nil {
 		return 0, err
 	}
