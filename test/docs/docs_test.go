@@ -36,14 +36,12 @@ func tracked(t *testing.T) []string {
 
 func read(t *testing.T, rel string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(root, rel))
+	b, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // a path from git ls-files or a fixed name
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(b)
 }
-
-func isADR(f string) bool { return strings.HasPrefix(f, "docs/adr/") }
 
 // readmes are the files that promise a reader something runnable: every README and the three pages under docs/ that
 // carry commands.
