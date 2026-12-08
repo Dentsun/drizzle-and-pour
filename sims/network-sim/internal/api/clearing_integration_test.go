@@ -521,10 +521,10 @@ func TestInterchange_Switch(t *testing.T) {
 	e.refund(t, "r1", id, 100)
 	e.closeDay(t, "d1", `{}`)
 	p := parse(t, e.file(t, today))
-	if num(p.records[0], "interchange_minor") != 13 || num(p.records[1], "interchange_minor") != 0 {
-		t.Errorf("interchange on a 540 purchase and a refund: %v, want 13 and 0", p.records)
+	if num(p.records[0], "interchange_minor") != 13 || num(p.records[1], "interchange_minor") != 2 {
+		t.Errorf("interchange on a 540 purchase and its refund of 100: %v, want 13 and a take-back of 2", p.records)
 	}
-	if tr := p.trailer; num(tr, "interchange_minor") != 13 || num(tr, "net_minor") != 540-100-13 || !p.hashOK() {
+	if tr := p.trailer; num(tr, "interchange_minor") != 13-2 || num(tr, "net_minor") != 540-100-11 || !p.hashOK() {
 		t.Errorf("trailer: %v", tr)
 	}
 	// the switch applies at the cut, not when the record was queued
@@ -551,7 +551,7 @@ func TestInterchangeSwitch_AcceptsRules(t *testing.T) {
 }
 
 // Each purchase is priced by its tier when the day is cut: a coffee tap is a small ticket, an acquirer-API payment
-// over $15 is online, a force post is card present, an agent card takes the agent rate, and a refund carries none.
+// over $15 is online, a force post is card present, and an agent card takes the agent rate.
 func TestInterchange_RulesPricePurchasesAtTheCut(t *testing.T) {
 	a := newAcq(t)
 	a.do(http.MethodPut, "/v1/interchange", "", `{"mode":"rules"}`)
@@ -572,13 +572,17 @@ func TestInterchange_RulesPricePurchasesAtTheCut(t *testing.T) {
 	p := parse(t, a.file(t, today))
 	want := map[string]int64{
 		tap + "/purchase":    12, // small ticket: 8.37 down to 8, + 4
-		tap + "/refund":      0,  // refunds carry none
+		tap + "/refund":      2,  // the take-back: 100/540 of 12
 		online + "/purchase": 73, // online: 57.75 up to 58, + 15
 	}
 	var total int64
 	for _, r := range p.records {
 		got := num(r, "interchange_minor")
-		total += got
+		if r["kind"] == "refund" {
+			total -= got
+		} else {
+			total += got
+		}
 		switch r["pan"] {
 		case "9999430000000011":
 			if got != 85 { // agent: 75 + 10
@@ -595,9 +599,174 @@ func TestInterchange_RulesPricePurchasesAtTheCut(t *testing.T) {
 			}
 		}
 	}
-	if tr := p.trailer; total != 12+73+50+85 || num(tr, "interchange_minor") != total ||
+	if tr := p.trailer; total != 12+73+50+85-2 || num(tr, "interchange_minor") != total ||
 		num(tr, "net_minor") != 540+3500+3000+3000-100-total || !p.hashOK() {
 		t.Errorf("trailer %v, interchange on the lines %d", tr, total)
+	}
+}
+
+// rulesOn switches interchange to the rule table: the test environment starts with it off.
+func (e *env) rulesOn(t *testing.T) {
+	t.Helper()
+	if status, body := e.do(http.MethodPut, "/v1/interchange", "", `{"mode":"rules"}`); status != http.StatusOK {
+		t.Fatalf("PUT rules: %d %s", status, body)
+	}
+}
+
+// queued returns a check that fails the test unless a capture or refund was queued.
+func queued(t *testing.T) func(int, string) {
+	return func(status int, body string) {
+		t.Helper()
+		if status != http.StatusCreated {
+			t.Fatalf("queue: %d %s, want 201", status, body)
+		}
+	}
+}
+
+// storedInterchange is the interchange stored on a lifecycle's records, in (business date, seq) order.
+func (e *env) storedInterchange(t *testing.T, lifecycle string) []int64 {
+	t.Helper()
+	rows, err := e.db.Owner.Query(context.Background(),
+		"select interchange_minor from clearing_records where lifecycle_id = $1 order by business_date, seq", lifecycle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []int64
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, v)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// A same-day capture counts for a refund after it, though its fee is only stored at the cut; one after the refund does
+// not.
+func TestRefund_SameDayCaptureCountsBeforeRefund(t *testing.T) {
+	e := newEnv(t)
+	e.rulesOn(t)
+	ok := queued(t)
+	tap := e.authorized(t, "a1", 540)
+	ok(e.capture(t, "c1", tap, 540, true))
+	ok(e.refund(t, "r1", tap, 100))
+	later := e.authorized(t, "a2", 3000)
+	ok(e.capture(t, "c2", later, 1000, false)) // small ticket: 15.5 up to 16, + 4
+	e.closeDay(t, "d1", `{}`)
+	if r := parse(t, e.file(t, today)).records[1]; r["kind"] != "refund" || num(r, "interchange_minor") != 2 {
+		t.Errorf("the same-day refund of 100 of a $5.40 tap with 12: %v, want a take-back of 2", r)
+	}
+
+	ok(e.refund(t, "r2", later, 500))
+	ok(e.capture(t, "c3", later, 2000, true)) // fast food: 23.8 up to 24, + 10
+	ok(e.refund(t, "r3", later, 2500))
+	e.closeDay(t, "d2", `{}`)
+	p := parse(t, e.file(t, "2026-12-06"))
+	var got []int64
+	for _, r := range p.records {
+		got = append(got, num(r, "interchange_minor"))
+	}
+	// 500/1000 of 20 is 10; then all 3000 of 54 is 54, less 10. Counting the later capture for the first refund gives 9.
+	if fmt.Sprint(got) != "[10 34 44]" {
+		t.Errorf("refund 500, capture 2000, refund 2500: interchange %v, want [10 34 44]", got)
+	}
+	if tr := p.trailer; num(tr, "purchases_minor") != 2000 || num(tr, "refunds_minor") != 3000 || num(tr, "interchange_minor") != 34-54 ||
+		num(tr, "net_minor") != 2000-3000+20 || !p.hashOK() {
+		t.Errorf("trailer %v (hash ok %v), want interchange -20 and net -980", tr, p.hashOK())
+	}
+}
+
+func TestRefund_OnNextDayPaysBackFromPriorCapture(t *testing.T) {
+	e := newEnv(t)
+	e.rulesOn(t)
+	ok := queued(t)
+	tap := e.authorized(t, "a1", 540)
+	ok(e.capture(t, "c1", tap, 540, true))
+	e.closeDay(t, "d1", `{}`)
+
+	ok(e.refund(t, "r1", tap, 100))
+	if _, body := e.closeDay(t, "d2", `{}`); field(t, body, "net_minor") != "-98" {
+		t.Errorf("a refund-only day's close: %s, want net -98", body)
+	}
+	p := parse(t, e.file(t, "2026-12-06"))
+	if got := num(p.records[0], "interchange_minor"); got != 2 {
+		t.Errorf("the next day's refund of 100 takes back %d, want 2", got)
+	}
+	if tr := p.trailer; num(tr, "purchases_minor") != 0 || num(tr, "refunds_minor") != 100 || num(tr, "interchange_minor") != -2 ||
+		num(tr, "net_minor") != -98 || !p.hashOK() {
+		t.Errorf("trailer %v (hash ok %v), want interchange -2 and net -98", tr, p.hashOK())
+	}
+
+	ok(e.refund(t, "r2", tap, 440))
+	e.closeDay(t, "d3", `{}`)
+	if got := num(parse(t, e.file(t, "2026-12-07")).records[0], "interchange_minor"); got != 10 {
+		t.Errorf("the rest of the refund takes back %d, want 10 (12 in all)", got)
+	}
+	if got := e.storedInterchange(t, tap); fmt.Sprint(got) != "[12 2 10]" {
+		t.Errorf("stored interchange %v, want [12 2 10]", got)
+	}
+}
+
+// The cut stores each record's interchange once: finding one already set, it fails and rolls back rather than price it
+// again.
+func TestCloseDay_RecordAlreadyPriced_RollsBack(t *testing.T) {
+	e := newEnv(t)
+	id := e.authorized(t, "a1", 540)
+	queued(t)(e.capture(t, "c1", id, 540, true))
+	if _, err := e.db.Owner.Exec(context.Background(), "update clearing_records set interchange_minor = 7"); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.closeDay(t, "d1", `{}`); status != http.StatusInternalServerError {
+		t.Fatalf("close over a priced record: %d %s, want 500", status, body)
+	}
+	if status, _ := e.do(http.MethodGet, "/v1/clearing-files/"+today, "", ""); status != http.StatusNotFound {
+		t.Errorf("the failed cut left a file: %d, want 404", status)
+	}
+	if got := e.storedInterchange(t, id); fmt.Sprint(got) != "[7]" {
+		t.Errorf("stored interchange %v, want the 7 left as it was", got)
+	}
+}
+
+// A refund's take-back comes from the stored fee, whatever the mode at its cut, and a cut day is never priced again.
+func TestRefund_ModeChangeLeavesCutRecordsAlone(t *testing.T) {
+	e := newEnv(t)
+	e.rulesOn(t)
+	ok := queued(t)
+	tap := e.authorized(t, "a1", 540)
+	ok(e.capture(t, "c1", tap, 540, true))
+	e.closeDay(t, "d1", `{}`)
+	dayOne := e.file(t, today)
+
+	if status, body := e.do(http.MethodPut, "/v1/interchange", "", `{"mode":"off"}`); status != http.StatusOK {
+		t.Fatalf("PUT off: %d %s", status, body)
+	}
+	ok(e.refund(t, "r1", tap, 540))
+	next := e.authorized(t, "a2", 540)
+	ok(e.capture(t, "c2", next, 540, true))
+	e.closeDay(t, "d2", `{}`)
+	p := parse(t, e.file(t, "2026-12-06"))
+	for _, r := range p.records {
+		want := int64(0) // the new purchase is cut under off
+		if r["kind"] == "refund" {
+			want = 12 // all of what the purchase earned under rules
+		}
+		if got := num(r, "interchange_minor"); got != want {
+			t.Errorf("%s of %v: interchange %d, want %d", r["kind"], r["lifecycle_id"], got, want)
+		}
+	}
+	if tr := p.trailer; num(tr, "interchange_minor") != -12 || num(tr, "net_minor") != 540-540+12 || !p.hashOK() {
+		t.Errorf("trailer %v (hash ok %v), want interchange -12 and net 12", tr, p.hashOK())
+	}
+	if again := e.file(t, today); again != dayOne {
+		t.Errorf("day one's file changed after the mode change:\n%s\nwant\n%s", again, dayOne)
+	}
+	if got := e.storedInterchange(t, tap); fmt.Sprint(got) != "[12 12]" {
+		t.Errorf("stored interchange of the purchase and its refund %v, want [12 12]", got)
 	}
 }
 

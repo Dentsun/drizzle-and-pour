@@ -373,13 +373,33 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 	if err != nil {
 		return Closed{}, err
 	}
+	prior, err := q.PriorLifecycleInterchange(ctx, row.OpenDate)
+	if err != nil {
+		return Closed{}, err
+	}
+	lifecycles := make(map[string]*lifecycleInterchange, len(prior))
+	for _, p := range prior {
+		lifecycles[p.LifecycleID] = &lifecycleInterchange{captured: p.CapturedMinor, earned: p.EarnedMinor, refunded: p.RefundedMinor, takenBack: p.TakenBackMinor}
+	}
 	mode := s.Interchange()
 	lines := make([]fileRecord, len(records))
+	set := db.SetRecordInterchangeParams{Ids: make([]int64, 0, len(records)), Fees: make([]int64, 0, len(records))}
 	for i, r := range records {
-		fee := int64(0)
-		if r.Kind == "purchase" { // a refund carries none: the trailer has one interchange total
-			fee = purchaseInterchange(mode, r.AmountMinor, r.Mcc, r.Presence, r.Pan)
+		// Same-day records count from here in seq order: their fees are not stored until the write below.
+		l := lifecycles[r.LifecycleID]
+		if l == nil {
+			l = &lifecycleInterchange{}
+			lifecycles[r.LifecycleID] = l
 		}
+		var fee int64
+		if r.Kind == "refund" {
+			fee = l.refund(r.AmountMinor)
+		} else {
+			fee = purchaseInterchange(mode, r.AmountMinor, r.Mcc, r.Presence, r.Pan)
+			l.capture(r.AmountMinor, fee)
+		}
+		set.Ids = append(set.Ids, r.ID)
+		set.Fees = append(set.Fees, fee)
 		lines[i] = fileRecord{
 			Seq: r.Seq, LifecycleID: r.LifecycleID, Kind: r.Kind, PAN: r.Pan, AmountMinor: r.AmountMinor, Currency: r.Currency,
 			InterchangeMinor: fee, Final: r.Final, MCC: r.Mcc, Merchant: r.Merchant,
@@ -387,6 +407,13 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 		if r.ApprovalCode != nil {
 			lines[i].ApprovalCode = *r.ApprovalCode
 		}
+	}
+	stored, err := q.SetRecordInterchange(ctx, set)
+	if err != nil {
+		return Closed{}, err
+	}
+	if stored != int64(len(records)) {
+		return Closed{}, fmt.Errorf("stored the interchange of %d of the %d records cut: a record was already priced", stored, len(records))
 	}
 	fileID, err := uuid.NewV7()
 	if err != nil {
