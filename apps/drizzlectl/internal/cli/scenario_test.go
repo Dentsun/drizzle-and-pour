@@ -35,6 +35,15 @@ func TestScenarioList_ShowsEveryScenarioOnce(t *testing.T) {
 	if len(got) != len(scenarios) {
 		t.Errorf("%d names listed, the registry holds %d", len(got), len(scenarios))
 	}
+	cli := 0
+	for _, line := range got {
+		if line[0] == kindCLI {
+			cli++
+		}
+	}
+	if len(got) != 22 || cli != 17 {
+		t.Errorf("%d scenarios listed, %d of them commands; want 22, 17 of them commands", len(got), cli)
+	}
 	for _, s := range scenarios {
 		line, ok := got[s.Name]
 		switch {

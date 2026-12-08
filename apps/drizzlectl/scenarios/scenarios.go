@@ -1,7 +1,10 @@
-// Package scenarios holds the steps of the live card scenarios: a tip, an incremental authorization, a split shipment, a
-// force post, a hold that expires and a refund. Each runs on a funded card through network-sim's control API, pour's day
-// close and, for the increment, card-auth's ISO 8583 port, and checks the codes and the balance and holds the customer
-// sees on accounts-api. drizzlectl's scenario command and the end-to-end tests run the same steps, as both use closeday.
+// Package scenarios holds the steps of the live scenarios drizzlectl plays itself. The card scenarios (a tip, an
+// incremental authorization, a split shipment, a force post, a hold that expires and a refund) run on a funded card
+// through network-sim's control API, pour's day close and, for the increment, card-auth's ISO 8583 port. The money and API
+// scenarios (a bank transfer sent twice, a day close paid on chain, an API client, sub-accounts, an agent's rules and an
+// outside merchant) drive bank-sim, accounts-api's client and sub-account routes and network-sim's acquirer API the way
+// a bank, an integrator and a shop do. Each checks the codes and the balances and holds the customer sees on
+// accounts-api. drizzlectl's scenario command and the end-to-end tests run the same steps, as both use closeday.
 package scenarios
 
 import (
@@ -28,6 +31,9 @@ const (
 	terminalName = "drizzlectl scenario"
 	// SettleWithin bounds one day close: pour retries fetching a file network-sim has not cut without limit.
 	SettleWithin = 3 * time.Minute
+	// MaxProbes bounds a wait for policy to answer a card as expected: policy hears of cards and rule changes through
+	// Kafka, and nothing says it has caught up. At drizzlectl's 250ms poll it is a minute.
+	MaxProbes = 240
 )
 
 // Stack is how the steps reach the services.
@@ -35,10 +41,12 @@ type Stack struct {
 	HTTP          *http.Client
 	NetworkSimURL string
 	AccountsURL   string
+	BankSimURL    string
 	CardAuthAddr  string // card-auth's ISO 8583 port, for the incremental authorization
+	MerchantKey   string // the outside shop's acquirer API key, for the scenarios that set NeedsMerchantKey
 	Pour          closeday.Pour
-	Clock         clock.Clock   // DE7 of the incremental authorization
-	Poll          time.Duration // the wait between batch reads while pour closes a day
+	Clock         clock.Clock   // DE7 of the incremental authorization and the expiries the steps set
+	Poll          time.Duration // the wait between taps while policy catches up, and between reads while a step waits
 }
 
 // Account is the customer whose balance and holds the steps check, with its session.
@@ -60,15 +68,22 @@ type Result struct {
 	Days        []Day
 }
 
-// Scenario is one card scenario: its registry name, the funding its checks assume, and its steps.
+// Scenario is one scenario: its registry name, the funding its checks assume, what else it needs, and its steps.
 type Scenario struct {
 	Name    string
-	Funding int64 // minor units the account holds, nothing held, before the first step
-	Run     func(ctx context.Context, s Stack, a Account, c Card) (Result, error)
+	Funding int64 // minor units the account holds, nothing held, before the first step; zero is an account never funded
+	// NoCard is set when the steps need no card on the main account: they issue sub-account cards or none, so a caller
+	// neither issues nor probes one, and the steps get a zero Card.
+	NoCard bool
+	// NeedsMerchantKey is set when the steps charge through the acquirer API, so a caller without the shop's key can
+	// refuse before any request.
+	NeedsMerchantKey bool
+	Run              func(ctx context.Context, s Stack, a Account, c Card) (Result, error)
 }
 
-// All lists the card scenarios in the order `drizzlectl scenario list` prints them.
-var All = []Scenario{Tip, Incremental, SplitShipment, ForcePost, HoldExpiry, Refund}
+// All lists the scenarios in the order `drizzlectl scenario list` prints them.
+var All = []Scenario{Tip, Incremental, SplitShipment, ForcePost, HoldExpiry, Refund,
+	BankTransferTwice, DayClose, APIClient, SubAccounts, AgentRules, OutsideMerchant}
 
 // CloseDay closes the open business date as an operator does: network-sim cuts the file, pour closes that date, and it
 // returns once the batch is settled, receivable or blocked. Blocked is returned, not failed, so a caller can assert it.
@@ -116,18 +131,98 @@ func (s Stack) call(ctx context.Context, method, url, bearer string, in, out any
 
 // tap authorizes amountMinor at the coffee shop through network-sim and fails unless it is approved.
 func (s Stack) tap(ctx context.Context, c Card, amountMinor int64) (lifecycleID string, err error) {
-	var o struct {
-		LifecycleID  string `json:"lifecycle_id"`
-		ResponseCode string `json:"response_code"`
-	}
-	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": amountMinor, "merchant_id": CoffeeShop}
-	if err := s.call(ctx, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, &o); err != nil {
+	return s.tapAt(ctx, c, amountMinor, CoffeeShop, "00")
+}
+
+// tapAt authorizes amountMinor at a merchant through network-sim and fails unless it is answered want.
+func (s Stack) tapAt(ctx context.Context, c Card, amountMinor int64, merchant, want string) (lifecycleID string, err error) {
+	o, err := s.authorize(ctx, c, amountMinor, merchant)
+	if err != nil {
 		return "", err
 	}
-	if o.ResponseCode != "00" {
-		return "", fmt.Errorf("tap of %d answered %q, want 00", amountMinor, o.ResponseCode)
+	if o.ResponseCode != want {
+		return "", fmt.Errorf("tap of %d at %s answered %q, want %s", amountMinor, merchant, o.ResponseCode, want)
 	}
 	return o.LifecycleID, nil
+}
+
+type outcome struct {
+	LifecycleID  string `json:"lifecycle_id"`
+	ResponseCode string `json:"response_code"`
+}
+
+// authorize sends one 0100 through network-sim on a fresh key, so every tap is a new purchase.
+func (s Stack) authorize(ctx context.Context, c Card, amountMinor int64, merchant string) (outcome, error) {
+	var o outcome
+	body := map[string]any{"pan": c.Number, "expiry": c.Expiry, "amount_minor": amountMinor, "merchant_id": merchant}
+	err := s.call(ctx, http.MethodPost, s.NetworkSimURL+"/v1/authorizations", "", body, &o)
+	return o, err
+}
+
+// Probe taps a card until the issuer answers want, at most MaxProbes times. A probe is over a limit, off a list or on an
+// unfunded card, so one that arrives before policy has caught up is declined and never approved.
+func (s Stack) Probe(ctx context.Context, c Card, amountMinor int64, merchant, want string) error {
+	last := ""
+	for range MaxProbes {
+		o, err := s.authorize(ctx, c, amountMinor, merchant)
+		if err != nil {
+			return err
+		}
+		if last = o.ResponseCode; last == want {
+			return nil
+		}
+		if err := s.pause(ctx); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("policy did not answer %s for the card after %d taps (last answer %q): the events may not be flowing", want, MaxProbes, last)
+}
+
+func (s Stack) pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(s.Poll):
+		return nil
+	}
+}
+
+// await reads until done says so, for at most within.
+func (s Stack) await(ctx context.Context, what string, within time.Duration, done func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	for {
+		ok, err := done(ctx)
+		if err != nil || ok {
+			return err
+		}
+		if err := s.pause(ctx); err != nil {
+			return fmt.Errorf("%s: not within %s", what, within)
+		}
+	}
+}
+
+// useInterchange sets network-sim's interchange mode and returns a func that puts back the mode it found. The mode is
+// process state in network-sim, so the put-back runs even when ctx has ended.
+func (s Stack) useInterchange(ctx context.Context, mode string) (putBack func() error, err error) {
+	var was struct {
+		Mode string `json:"mode"`
+	}
+	if err := s.call(ctx, http.MethodGet, s.NetworkSimURL+"/v1/interchange", "", nil, &was); err != nil {
+		return nil, err
+	}
+	if err := s.setInterchange(ctx, mode); err != nil {
+		return nil, err
+	}
+	return func() error {
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		return s.setInterchange(back, was.Mode)
+	}, nil
+}
+
+func (s Stack) setInterchange(ctx context.Context, mode string) error {
+	return s.call(ctx, http.MethodPut, s.NetworkSimURL+"/v1/interchange", "", map[string]string{"mode": mode}, nil)
 }
 
 // capture queues a purchase record for a lifecycle on the open business date. The control route is not capped at the
@@ -166,17 +261,25 @@ func (s Stack) wantHolds(ctx context.Context, a Account, want ...Hold) error {
 	if err := s.call(ctx, http.MethodGet, s.AccountsURL+"/v1/accounts/"+url.PathEscape(a.ID)+"/transactions", a.Bearer, nil, &page); err != nil {
 		return err
 	}
+	if !sameHolds(page.Holds, want) {
+		return fmt.Errorf("holds %+v, want %+v", page.Holds, want)
+	}
+	return nil
+}
+
+// sameHolds reports whether two hold lists hold the same holds, in any order.
+func sameHolds(got, want []Hold) bool {
 	left := map[Hold]int{}
 	for _, h := range want {
 		left[h]++
 	}
-	for _, h := range page.Holds {
+	for _, h := range got {
 		left[h]--
 	}
 	for _, n := range left {
 		if n != 0 {
-			return fmt.Errorf("holds %+v, want %+v", page.Holds, want)
+			return false
 		}
 	}
-	return nil
+	return true
 }

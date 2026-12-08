@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -17,25 +16,22 @@ import (
 	cardscen "github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 )
 
-const (
-	// maxProbes bounds the wait for policy to learn a card: policy hears of cards and rule changes through Kafka, and
-	// there is nothing to read that says it has caught up. 240 taps at the default 250ms is a minute.
-	maxProbes      = 240
-	casinoMerchant = "SIMCASINO000001" // MCC 7995
-)
+const casinoMerchant = "SIMCASINO000001" // MCC 7995
 
 const (
 	kindCLI  = "cli"  // runs with `drizzlectl scenario NAME`
 	kindMake = "make" // needs a signing key, a chain transfer, a process kill or a trace query: runs with a make target
 )
 
-// scenarioDef is one scenario: how it runs and, for the CLI ones, the money its card needs.
+// scenarioDef is one scenario: how it runs and, for the CLI ones, the money its account needs.
 type scenarioDef struct {
 	Name, Kind string
 	Target     string // the make target, for kindMake
-	Funding    int64  // minor units credited to the card's account, for kindCLI
+	Funding    int64  // minor units credited to the account, for kindCLI; zero credits nothing
 	// Steps, when set, are played here (apps/drizzlectl/scenarios); otherwise network-sim plays the scenario by name.
 	Steps func(context.Context, cardscen.Stack, cardscen.Account, cardscen.Card) (cardscen.Result, error)
+	// NoCard and NeedsMerchantKey are the played scenario's: no card on the main account, and the outside shop's key.
+	NoCard, NeedsMerchantKey bool
 }
 
 // scenarios is the one list of scenarios, in the order `scenario list` prints them. A scenario is named here once.
@@ -57,7 +53,7 @@ var scenarios = slices.Concat([]scenarioDef{
 func playedHere() []scenarioDef {
 	out := make([]scenarioDef, len(cardscen.All))
 	for i, s := range cardscen.All {
-		out[i] = scenarioDef{Name: s.Name, Kind: kindCLI, Funding: s.Funding, Steps: s.Run}
+		out[i] = scenarioDef{Name: s.Name, Kind: kindCLI, Funding: s.Funding, Steps: s.Run, NoCard: s.NoCard, NeedsMerchantKey: s.NeedsMerchantKey}
 	}
 	return out
 }
@@ -105,6 +101,14 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 	if def.Kind == kindMake {
 		return usageError{fmt.Sprintf("scenario: %s is not a command; it runs with `make %s`", name, def.Target)}
 	}
+	var merchantKey string
+	if def.NeedsMerchantKey {
+		key, err := cardscen.OutsideShopKey(a.Getenv(cardscen.MerchantKeysEnv))
+		if err != nil {
+			return fmt.Errorf("scenario %s charges through the acquirer API: %w", name, err)
+		}
+		merchantKey = key
+	}
 	var pour closeday.Pour
 	if def.Steps != nil {
 		p, closePour, err := a.dialPour(ctx)
@@ -119,15 +123,20 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 		return err
 	}
 	a.printf("account_id %s\n", c.account)
-	one, params, err := c.prepare(ctx, name, def.Funding)
-	if err != nil {
-		return err
+	var one card
+	var params map[string]any
+	if !def.NoCard {
+		if one, params, err = c.prepare(ctx, name, def.Funding); err != nil {
+			return err
+		}
 	}
-	if err := a.credit(ctx, "scenario:"+uuid.NewString(), c.account, def.Funding, "scenario setup", a.Operator); err != nil {
-		return err
+	if def.Funding > 0 {
+		if err := a.credit(ctx, "scenario:"+uuid.NewString(), c.account, def.Funding, "scenario setup", a.Operator); err != nil {
+			return err
+		}
 	}
 	if def.Steps != nil {
-		return a.play(ctx, def, pour, c, one)
+		return a.play(ctx, def, pour, merchantKey, c, one)
 	}
 	var played struct {
 		Steps []step `json:"steps"`
@@ -148,10 +157,11 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 	return nil
 }
 
-// play runs a card scenario's steps here, then prints the lifecycle, each day it closed and the account's status. The
-// steps check their own codes and balances; the first miss ends the run with its error.
-func (a *app) play(ctx context.Context, def scenarioDef, pour closeday.Pour, c *customer, one card) error {
-	st := cardscen.Stack{HTTP: a.HTTP, NetworkSimURL: a.simURL, AccountsURL: a.accountsURL, CardAuthAddr: a.cardAuthTarget, Pour: pour, Clock: a.Clock, Poll: a.Poll}
+// play runs a scenario's steps here, then prints the lifecycle, each day it closed and the account's status. The steps
+// check their own codes and balances; the first miss ends the run with its error.
+func (a *app) play(ctx context.Context, def scenarioDef, pour closeday.Pour, merchantKey string, c *customer, one card) error {
+	st := cardscen.Stack{HTTP: a.HTTP, NetworkSimURL: a.simURL, AccountsURL: a.accountsURL, BankSimURL: a.bankSimURL, CardAuthAddr: a.cardAuthTarget,
+		MerchantKey: merchantKey, Pour: pour, Clock: a.Clock, Poll: a.Poll}
 	res, err := def.Steps(ctx, st, cardscen.Account{ID: c.account, Bearer: c.bearer}, cardscen.Card{Number: one.Number, Expiry: one.Expiry})
 	if res.LifecycleID != "" {
 		a.printf("lifecycle_id %s\n", res.LifecycleID)
@@ -285,20 +295,6 @@ func (c *customer) prepare(ctx context.Context, name string, funding int64) (car
 
 // probe taps an unfunded card until the issuer answers want.
 func (a *app) probe(ctx context.Context, c card, amountMinor int64, merchant, want string) error {
-	last := ""
-	for range maxProbes {
-		o, err := a.authorize(ctx, c, amountMinor, merchant)
-		if err != nil {
-			return err
-		}
-		if last = o.ResponseCode; last == want {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(a.Poll):
-		}
-	}
-	return fmt.Errorf("policy did not answer %s for the card after %d taps (last answer %q): the events may not be flowing", want, maxProbes, last)
+	st := cardscen.Stack{HTTP: a.HTTP, NetworkSimURL: a.simURL, Poll: a.Poll}
+	return st.Probe(ctx, cardscen.Card{Number: c.Number, Expiry: c.Expiry}, amountMinor, merchant, want)
 }

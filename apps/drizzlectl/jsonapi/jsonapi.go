@@ -29,17 +29,24 @@ func (r *Refusal) Error() string {
 // Call sends one JSON request and decodes a 2xx reply into out; any other status is a *Refusal. An error never repeats
 // the request body, which may hold a password or a card number. bearer and idemKey are sent when set.
 func Call(ctx context.Context, hc *http.Client, method, url, bearer, idemKey string, in, out any) error {
+	_, err := CallStatus(ctx, hc, method, url, bearer, idemKey, in, out)
+	return err
+}
+
+// CallStatus is Call that also returns a 2xx reply's status, for a caller that tells a new resource (201) from the
+// repeat of one (200).
+func CallStatus(ctx context.Context, hc *http.Client, method, url, bearer, idemKey string, in, out any) (int, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -50,15 +57,20 @@ func Call(ctx context.Context, hc *http.Client, method, url, bearer, idemKey str
 	if idemKey != "" {
 		req.Header.Set("Idempotency-Key", idemKey)
 	}
-	route := method + " " + req.URL.Path
+	return Do(hc, req, out)
+}
+
+// Do sends a request the caller built, such as a form post, and reads the reply as Call does.
+func Do(hc *http.Client, req *http.Request, out any) (int, error) {
+	route := req.Method + " " + req.URL.Path
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", route, err)
+		return 0, fmt.Errorf("%s: %w", route, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if resp.StatusCode/100 != 2 {
 		var refusal struct{ Reason, Error, Message string }
@@ -70,13 +82,13 @@ func Call(ctx context.Context, hc *http.Client, method, url, bearer, idemKey str
 		if code == "" {
 			code = http.StatusText(resp.StatusCode)
 		}
-		return &Refusal{Route: route, Status: resp.StatusCode, Code: code, Message: refusal.Message}
+		return resp.StatusCode, &Refusal{Route: route, Status: resp.StatusCode, Code: code, Message: refusal.Message}
 	}
 	if out == nil {
-		return nil
+		return resp.StatusCode, nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%s: the reply is not the expected JSON", route)
+		return resp.StatusCode, fmt.Errorf("%s: the reply is not the expected JSON", route)
 	}
-	return nil
+	return resp.StatusCode, nil
 }

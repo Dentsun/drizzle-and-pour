@@ -55,6 +55,8 @@ type env struct {
 	balances    [][2]int64                                      // posted and held the account read answers in turn, the last repeating
 	holds       [][]map[string]any                              // the hold lists /transactions answers in turn, the last repeating
 	interchange string                                          // network-sim's interchange mode
+	merchantKey string                                          // the outside shop's acquirer key in DRIZZLE_NETWORK_SIM_MERCHANT_KEYS
+	scripted    map[string][]scriptedReply                      // "METHOD /path" -> its replies in turn, the last repeating; ahead of every other route
 	pour        *closedaytest.Pour
 	pourOps     *pourOpsFake
 	treasury    *treasuryFake
@@ -65,11 +67,37 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), session: uuid.NewString(), password: uuid.NewString(), probeCode: "51",
-		ledger: &fundtest.Ledger{}, dialedOps: map[string]string{}}
+		merchantKey: uuid.NewString(), scripted: map[string][]scriptedReply{}, ledger: &fundtest.Ledger{}, dialedOps: map[string]string{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
-	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL}
+	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL, "DRIZZLE_BANK_SIM_URL": e.srv.URL,
+		"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS": "SIMCOFFEE000001=" + uuid.NewString() + ",SHOP30000000001=" + e.merchantKey}
 	return e
+}
+
+type scriptedReply struct {
+	status int
+	body   any
+}
+
+// on scripts a route's replies, in turn, the last repeating.
+func (e *env) on(route string, replies ...scriptedReply) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.scripted[route] = replies
+}
+
+func (e *env) scriptedFor(route string) (scriptedReply, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	q, ok := e.scripted[route]
+	if !ok {
+		return scriptedReply{}, false
+	}
+	if len(q) > 1 {
+		e.scripted[route] = q[1:]
+	}
+	return q[0], true
 }
 
 func (e *env) serve(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +110,10 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 	reply := func(status int, v any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	if s, ok := e.scriptedFor(r.Method + " " + r.URL.Path); ok {
+		reply(s.status, s.body)
+		return
 	}
 	loggedIn := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == e.session
 	switch {

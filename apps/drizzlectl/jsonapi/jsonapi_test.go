@@ -28,6 +28,26 @@ func TestCall_RefusalKeepsCodeAndMessage(t *testing.T) {
 	}
 }
 
+func TestCallStatus_TellsACreateFromItsRepeat(t *testing.T) {
+	created := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !created {
+			created = true
+			w.WriteHeader(http.StatusCreated)
+		}
+		_, _ = w.Write([]byte(`{"id":"tr-1"}`))
+	}))
+	defer srv.Close()
+
+	for _, want := range []int{http.StatusCreated, http.StatusOK} {
+		var out struct{ ID string }
+		got, err := CallStatus(context.Background(), srv.Client(), http.MethodPost, srv.URL+"/v1/transfers", "", "k1", map[string]int{"a": 1}, &out)
+		if err != nil || got != want || out.ID != "tr-1" {
+			t.Fatalf("got %d, %v, %+v; want %d and tr-1", got, err, out, want)
+		}
+	}
+}
+
 func TestCall_GetSendsNoContentTypeAndDecodes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Content-Type") != "" || r.Header.Get("Authorization") != "Bearer jwt" {
