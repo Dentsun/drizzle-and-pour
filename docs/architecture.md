@@ -40,12 +40,15 @@ Each outbox table has its own Debezium connector (`outbox-accounts`, `outbox-car
 
 ## Hold states (ledger)
 
-A hold reserves funds on an account until it is captured, released or expired. One state is active and three are final, so a hold ends in exactly one final state (INV-6). Increments, partial releases and non-final captures change the amounts but keep the hold active. A tombstone is a release that arrives before any hold: it is stored as a `reversed` hold with zero amount, so a late hold cannot be placed afterwards (ADR 0018, 0036).
+A hold reserves funds on an account until it is captured, released or expired. One state is active and three are final, so a hold ends in exactly one final state (INV-6). Increments, partial releases and non-final captures change the amounts but keep the hold active. A tombstone is a release that arrives before any hold: it is stored as a `reversed` hold with zero amount, so a late hold cannot be placed afterwards (ADR 0018, 0036). An increment void that arrives before any hold leaves a `pending` row instead: it holds nothing and carries the increment's tombstone, so the late base hold still lands on it and the late increment fails.
 
 ```mermaid
 stateDiagram-v2
   [*] --> active: PlaceHold
   [*] --> reversed: ReleaseHold before any hold (tombstone)
+  [*] --> pending: increment void before any hold
+  pending --> active: PlaceHold (late base hold)
+  pending --> reversed: ReleaseHold (base, tombstone)
   active --> active: IncrementHold, partial ReleaseHold, CaptureHold (not final)
   active --> captured: CaptureHold (final)
   active --> reversed: ReleaseHold (full)
