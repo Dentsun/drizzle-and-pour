@@ -113,11 +113,11 @@ The boolean on the account read that is true when available balance is below zer
 _Avoid_: Negative balance, overdraft
 
 **Interchange rules mode**:
-The network-sim mode that prices interchange by agent card, ticket size, merchant category and card presence. It is the default once built in sprint 5.
+The network-sim mode that prices interchange by agent card, ticket size, merchant category and card presence, first match wins. It is the default mode. The other two are flat (one rate) and off (none). The rates are modelled, not real.
 _Avoid_: Interchange table, fee schedule
 
 **Take-back**:
-The part of a purchase's interchange that a refund gives back, in proportion to the refunded amount. It is worked out once, at the day cut, and stored. Once the purchase is fully refunded, its take-backs add up to its interchange.
+The part of a purchase's interchange that a refund gives back, in proportion to the refunded amount. It is worked out once, at the day cut, and stored, so a later change of interchange mode never changes it. It rides on the refund's clearing line, and the file's trailer interchange is the purchases' interchange less the take-backs. Once the purchase is fully refunded, its take-backs add up to its interchange.
 _Avoid_: Clawback, interchange reversal, refund fee
 
 **Agent card**:

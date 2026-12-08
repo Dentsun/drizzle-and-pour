@@ -119,9 +119,9 @@ sequenceDiagram
   O->>PR: CloseDay(business date)
   PR->>N: fetch clearing file
   PR->>P: ResolveCard per record
-  PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund
+  PR->>L: CaptureHold per purchase (tips, partials, force posts), PostTransaction per refund (its interchange take-back posts on the same transaction)
   PR->>L: ExpireHolds (as of the end of the business date)
-  PR->>PR: compute the day's net (purchases - refunds - interchange)
+  PR->>PR: compute the day's net (purchases - refunds - interchange, where the interchange is net of refunds' take-backs)
   PR->>N: fetch the settlement advice, compare its net
   Note over PR: net zero: settled, nothing paid. Negative: receivable. Either way straight to recon
   PR->>T: EnsureLiquidity (liq:date): net plus buffer on chain?
@@ -165,7 +165,8 @@ Boundary rules are in [AGENTS.md](AGENTS.md).
 
 - ISO 8583 authorizations (0100/0110, 0400/0410) over TCP, with holds, duplicate handling and concurrency safety
 - Full card lifecycle: tips, incrementals, partial and multiple clearings, force posts, hold expiry, reversals, refunds
-- Daily net settlement paid in USDC on Base Sepolia, with confirmation tracking
+- Interchange the way an issuer earns it: `network-sim` prices each purchase at the day's cut from a rule table (agent card, small ticket, merchant category, card presence), and a refund takes back its share of its purchase's interchange, to the cent. The rates are modelled, not real. Sub-account cards come from their own number range (`999943`), which is how the network recognises an agent card
+- Daily net settlement paid in USDC on Base Sepolia, with confirmation tracking; the net is purchases less refunds less interchange, and it matches the network's advice to the cent
 - USD account mode: fund by mock ACH or by sending testnet USDC, with just-in-time ramp behind the scenes
 - Daily three-way reconciliation (ledger, clearing, chain) with an exception queue
 - Idempotency and crash safety: no double hold, posting or on-chain transfer
