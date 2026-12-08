@@ -199,6 +199,66 @@ func TestAuth_SameCardBurst_VoidMarkWaitReported(t *testing.T) {
 	t.Logf("void marks: %d; waited longer for a connection than for the statement: %d", marks, connLonger)
 }
 
+// contended names, per call, the statement that takes the row a same-card burst queues on, and how many statements
+// ran after it while the row was held in the B.1 code: policy's ReserveDaily was followed by InsertReservation,
+// InsertDecision and the commit, the ledger's ReserveFunds by the hold.placed outbox insert and the commit. B.1 recorded
+// no timings (its burst runs at the stream's end), so the baseline is that statement count.
+var contended = map[string]struct {
+	statement string
+	b1After   int
+}{
+	"Authorize": {"pg ReserveDailyAndDecide", 3},
+	"PlaceHold": {"pg ReserveFunds", 2},
+}
+
+func TestAuth_SameCardBurst_LockedSectionHalvedAgainstB1(t *testing.T) {
+	b := sameCardBurst(t)
+	held := map[string][]time.Duration{}
+	for _, tt := range b.taps {
+		if tt.spans == nil {
+			continue
+		}
+		for _, k := range callsOf(tt.spans, b.baseline) {
+			c, ok := contended[k.method]
+			if !ok || !k.reached || k.cut {
+				continue
+			}
+			var after []harness.Span
+			var row *harness.Span
+			for i, p := range k.pgs {
+				switch {
+				case p.Name == c.statement:
+					row, after = &k.pgs[i], nil
+				case row != nil && isStatement(p):
+					after = append(after, p)
+				}
+			}
+			if row == nil {
+				continue // refused before the contended row, so it held nothing
+			}
+			names := make([]string, len(after))
+			for i, s := range after {
+				names[i] = s.Name
+			}
+			// A refused hold ends in a rollback, which frees the row as a commit does.
+			ends := slices.Equal(names, []string{"pg commit"}) || slices.Equal(names, []string{"pg rollback"})
+			if !ends || 2*len(after) > c.b1After {
+				t.Errorf("%s %s: %v ran after %s, want the transaction's end alone (B.1 ran %d)", tt.step.Name, k.method, names, c.statement, c.b1After)
+				continue
+			}
+			held[k.method] = append(held[k.method], after[0].End.Sub(row.End))
+		}
+	}
+	for _, method := range sortedKeys(contended) {
+		d := slices.Sorted(slices.Values(held[method]))
+		if len(d) == 0 {
+			t.Errorf("no %s call of the burst reached %s uncut, so nothing was checked", method, contended[method].statement)
+			continue
+		}
+		t.Logf("  %s: row held after its statement p50 %s max %s (n=%d)", method, ms(d[(len(d)-1)/2]), ms(d[len(d)-1]), len(d))
+	}
+}
+
 // readTapTrace returns the spans of a 0100's trace once every call card-auth made shows its server side and the trace
 // has stopped changing. A tap that was voided stops at its first cut call, which may never have reached the server, so
 // its last call alone may lack one; a client span's error cannot tell, as a typed refusal errors it too.
