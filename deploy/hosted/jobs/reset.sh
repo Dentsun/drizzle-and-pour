@@ -12,6 +12,9 @@
 # Every step refuses unless DRIZZLE_DEMO_RESET_CONFIRM equals DRIZZLE_DEMO_RESET_EXPECT, the cluster's ConfigMap value.
 # The demo databases are the ones the Postgres init script creates (DRIZZLE_DEMO_DATABASES_SQL); no other is touched.
 # DRIZZLE_DEMO_PSQL is the psql command, so Compose can pass `docker compose exec -T postgres psql -U drizzle`.
+# DRIZZLE_DEMO_COMPOSE, when set, is the docker compose command of the Compose fallback (deploy/hosted/compose): scale-down
+# and start then stop and start the services with it instead of calling the Kubernetes API, and DRIZZLE_DEMO_TEMPORAL is
+# the temporal command (its admin-tools image runs through Compose too). Unset, the script runs as the CronJob does.
 set -eu
 
 die() { printf 'reset: %s\n' "$*" >&2; exit 1; }
@@ -23,6 +26,7 @@ die() { printf 'reset: %s\n' "$*" >&2; exit 1; }
 connect=${CONNECT_URL:-http://connect:8083}
 deployments=${DRIZZLE_DEMO_DEPLOYMENTS:-ledger policy accounts-api card-auth network-sim bank-sim pour signer treasury recon}
 wait_tries=${DRIZZLE_DEMO_WAIT_TRIES:-300} # two seconds apart
+compose=${DRIZZLE_DEMO_COMPOSE:-}
 
 # until_ok WHAT CMD... reruns CMD every two seconds until it succeeds.
 until_ok() {
@@ -74,8 +78,13 @@ stop)
 scale-down)
 	# Every demo service runs one replica (deploy/k8s), so start brings back one. Counts are not recorded: a retried pod
 	# would record the zeros.
-	for d in $deployments; do scale "$d" 0; done
-	for d in $deployments; do until_ok "$d to stop" no_pods "$d"; done
+	if [ -n "$compose" ]; then
+		# shellcheck disable=SC2086 # the command and the service names are words
+		$compose stop $deployments
+	else
+		for d in $deployments; do scale "$d" 0; done
+		for d in $deployments; do until_ok "$d to stop" no_pods "$d"; done
+	fi
 	echo "reset: scaled down $deployments"
 	;;
 databases)
@@ -94,11 +103,12 @@ databases)
 temporal)
 	# One batch runs at a time per namespace, so a refused start is retried until the namespace is empty.
 	at="--address ${TEMPORAL_ADDRESS:-temporal:7233} --namespace ${DRIZZLE_TEMPORAL_NAMESPACE:-default}"
+	temporal=${DRIZZLE_DEMO_TEMPORAL:-temporal}
 	empty() {
-		# shellcheck disable=SC2086 # $at is two flags
-		[ "$(temporal workflow count $at)" = "Total: 0" ] && return 0
+		# shellcheck disable=SC2086 # $at is two flags, $temporal a command
+		[ "$($temporal workflow count $at)" = "Total: 0" ] && return 0
 		# shellcheck disable=SC2086
-		temporal workflow delete $at --query "WorkflowId != ''" --yes --reason "demo reset" >/dev/null 2>&1 || true
+		$temporal workflow delete $at --query "WorkflowId != ''" --yes --reason "demo reset" >/dev/null 2>&1 || true
 		return 1
 	}
 	until_ok "Temporal to delete every workflow" empty
@@ -109,8 +119,15 @@ start)
 	for c in $names; do
 		until_ok "connector $c to run" status_has "$c" '"tasks": ?\[[^]]*"state": ?"RUNNING"'
 	done
-	for d in $deployments; do scale "$d" 1; done
-	for d in $deployments; do until_ok "$d to be ready" ready "$d"; done
+	if [ -n "$compose" ]; then
+		# Not --no-deps: Compose starts the services in their depends_on order (treasury needs the signer up, and its
+		# restart policy is "no"), and --wait returns when each is healthy.
+		# shellcheck disable=SC2086
+		$compose up -d --wait $deployments
+	else
+		for d in $deployments; do scale "$d" 1; done
+		for d in $deployments; do until_ok "$d to be ready" ready "$d"; done
+	fi
 	echo "reset: $deployments ready"
 	;;
 *) die "unknown step '${1:-}': stop, scale-down, databases, temporal or start" ;;

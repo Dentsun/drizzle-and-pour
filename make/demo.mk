@@ -14,8 +14,8 @@ demo:
 	sh scripts/demo.sh
 
 # The scripts' syntax, and no carriage returns (they break sh at run time): the demo and the nightly jobs that seed it
-# (deploy/hosted/jobs). shellcheck is not in docs/environment.md, so sh -n alone.
-DEMO_SCRIPTS = scripts/demo.sh $(wildcard deploy/hosted/jobs/*.sh)
+# (deploy/hosted/jobs) and the Compose fallback's scripts (deploy/hosted/compose). shellcheck is not in docs/environment.md, so sh -n alone.
+DEMO_SCRIPTS = scripts/demo.sh $(wildcard deploy/hosted/jobs/*.sh deploy/hosted/compose/*.sh)
 demo-check:
 	@for f in $(DEMO_SCRIPTS); do \
 	  sh -n "$$f" || exit 1; \

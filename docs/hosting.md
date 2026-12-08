@@ -96,6 +96,10 @@ Each repo resets its own demo data; none touches another's databases. The times 
 
 Drizzle's reset drops only the databases its Postgres init script creates. Shop3's `shop3` database is not on that list.
 
+## Compose fallback
+
+If k3s does not fit on the VM, the same stack runs on Compose behind Caddy (ADR 0105; `deploy/hosted/compose`). The routes, the basic-auth paths and the host names above hold there too, and `test/k8s` fails unless Caddy's routes equal this table. Only Caddy publishes on a public interface. The nightly jobs run from the host's cron at the same UTC times.
+
 ## The install
 
 `deploy/hosted/install` applies the three overlays in this order: Drizzle's, Allowance's, then Shop3's. It also does what no base does:
@@ -112,6 +116,7 @@ Drizzle's reset drops only the databases its Postgres init script creates. Shop3
 - **acme.json permissions.** Traefik needs mode 0600 on `acme.json` on the chart's persistent volume. The chart's examples set that with an extra init container, which this overlay leaves out.
 - `externalTrafficPolicy: Local` behind the VM's load balancer: whether the client address reaches accounts-api.
 - The `drizzle-chain` Secret against Base Sepolia.
+- The Compose fallback on the VM: Caddy's certificate issuance for the hosted name, `CRON_TZ=UTC` in the host's cron (a cron without it runs the jobs in the host's time zone), and a reboot (the stack does not restart by itself; `install.sh` brings it back).
 - The public rate limits under real traffic.
 - Grafana on the public address.
 - **The reset's seed on the testnet.** `drizzlectl treasury topup` mints only on the local chain. On the VM, the seed's day close needs treasury already funded with testnet USDC above $100.00, or the seed stops.

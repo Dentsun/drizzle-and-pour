@@ -1,4 +1,4 @@
-//go:build k3d
+//go:build k3d || compose
 
 package k8s_test
 
@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The hosted edge from outside the cluster, after `make hosted-secrets` and `make hosted-check`: each public route
+// The hosted edge from outside the cluster (tag k3d), or from outside the Compose fallback (tag compose, through Caddy:
+// make hosted-compose-check), after `make hosted-secrets` and `make hosted-check`: each public route
 // answers without credentials, each control route refuses them, and nothing reaches an ops gRPC. Requests go to the
 // k3d load balancer's host ports with the route's host name. The basic-auth password is read from .secrets and never
 // logged; failures print status codes only.
@@ -80,6 +82,16 @@ type reply struct {
 // redirect.
 func (e edge) do(t *testing.T, c call) reply {
 	t.Helper()
+	resp, err := e.try(t, c)
+	if err != nil {
+		t.Fatalf("%s %s %s: %v", c.method, c.host, c.path, err)
+	}
+	return resp
+}
+
+// try is do, but a transport error comes back, for a host that has no certificate and so no route.
+func (e edge) try(t *testing.T, c call) (reply, error) {
+	t.Helper()
 	addr := e.https
 	if c.scheme == "http" {
 		addr = e.http
@@ -106,14 +118,14 @@ func (e edge) do(t *testing.T, c call) reply {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("%s %s %s: %v", c.method, c.host, c.path, err)
+		return reply{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("%s %s %s: reading the body: %v", c.method, c.host, c.path, err)
 	}
-	return reply{status: resp.StatusCode, header: resp.Header, trailer: resp.Trailer, proto: resp.Proto, body: body}
+	return reply{status: resp.StatusCode, header: resp.Header, trailer: resp.Trailer, proto: resp.Proto, body: body}, nil
 }
 
 func basicChallenge(resp reply) bool {
@@ -260,10 +272,16 @@ func TestK3d_OpsGrpcHasNoRoute(t *testing.T) {
 	frame := []byte{0, 0, 0, 0, 0}
 	hosts := append([]string{"pour.drizzle.localhost", "recon.drizzle.localhost"}, publicHosts...)
 	for _, host := range hosts {
-		resp := e.do(t, call{
+		resp, err := e.try(t, call{
 			scheme: "https", method: "POST", host: host, path: "/grpc.health.v1.Health/Check", body: frame,
 			header: http.Header{"Content-Type": {"application/grpc"}, "Te": {"trailers"}},
 		})
+		if err != nil {
+			if slices.Contains(publicHosts, host) {
+				t.Fatalf("POST %s: %v", host, err)
+			}
+			continue // Caddy has no certificate for a host it does not serve: no route
+		}
 		if resp.header.Get("Grpc-Status") == "0" || resp.trailer.Get("Grpc-Status") == "0" {
 			t.Errorf("%s answered a gRPC health check (HTTP %d, %s)", host, resp.status, resp.proto)
 		}
