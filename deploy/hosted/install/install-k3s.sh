@@ -64,9 +64,6 @@ fi
 : "${DOMAIN:?DOMAIN is not set}" "${DRIZZLE_REF:?DRIZZLE_REF is not set}" "${ALLOWANCE_REF:?ALLOWANCE_REF is not set}" "${SHOP3_REF:?SHOP3_REF is not set}"
 case $DOMAIN in *[!a-z0-9.-]* | .* | *. | "") die "DOMAIN must be a lower-case host name" ;; esac
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
 step_preflight() {
 	[ "$(id -u)" = 0 ] || die "run as root (deploy.sh uses sudo)"
 	[ -r "$OS_RELEASE" ] || die "no $OS_RELEASE: this is not Ubuntu"
@@ -84,6 +81,10 @@ step_preflight() {
 }
 
 step_k3s_download() {
+	# Under $DEMO_HOME, not /tmp: the saved images (step import) are several GB.
+	mkdir -p "$DEMO_HOME"
+	work=$(mktemp -d "$DEMO_HOME/work.XXXXXX")
+	trap 'rm -rf "$work"' EXIT
 	tag=$(printf '%s' "$K3S_VERSION" | sed 's/+/%2B/')
 	curl -fsSL -o "$work/$K3S_ASSET" "$K3S_RELEASES/$tag/$K3S_ASSET"
 }
