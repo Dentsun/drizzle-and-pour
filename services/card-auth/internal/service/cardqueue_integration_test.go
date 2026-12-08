@@ -145,7 +145,7 @@ func TestAuth_SameCardBurst_OneApprovalAtProductionBudgets(t *testing.T) {
 func TestAuth_SameCardTwoInstances_DatabaseRefusesSecondApproval(t *testing.T) {
 	e := newEnv(t, 500, roomyOptions())
 	e.ledger.SetDelay(10*time.Millisecond, false)
-	other, err := New(e.db.AppPool(2), clock.System(), e.policyClient, e.ledgerClient, e.opts)
+	other, err := New(e.db.AppPool(2), e.db.AppPool(2), clock.System(), e.policyClient, e.ledgerClient, e.opts)
 	if err != nil {
 		t.Fatal(err)
 	}

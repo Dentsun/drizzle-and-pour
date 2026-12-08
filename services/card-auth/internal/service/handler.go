@@ -61,21 +61,23 @@ type Options struct {
 // Handler answers 0100, 0400 and 0800 messages. It is safe for concurrent use and any number of replicas can share a
 // database: the dedupe row is the only coordination.
 type Handler struct {
-	pool    *pgxpool.Pool
-	clock   clock.Clock
-	policy  policyv1.PolicyServiceClient
-	ledger  ledgerv1.LedgerServiceClient
-	opts    Options
-	metrics *metrics
-	cards   *cardQueue
+	pool     *pgxpool.Pool
+	markPool *pgxpool.Pool
+	clock    clock.Clock
+	policy   policyv1.PolicyServiceClient
+	ledger   ledgerv1.LedgerServiceClient
+	opts     Options
+	metrics  *metrics
+	cards    *cardQueue
 
 	mu      sync.RWMutex
 	closing bool
 	wg      sync.WaitGroup
 }
 
-// New builds a Handler. pool must connect as card_auth_app.
-func New(pool *pgxpool.Pool, clk clock.Clock, policy policyv1.PolicyServiceClient, ledger ledgerv1.LedgerServiceClient, opts Options) (*Handler, error) {
+// New builds a Handler. Both pools must connect as card_auth_app. markPool serves only the void mark, so a burst that
+// takes every connection of pool cannot keep a 91 from being recorded and sent.
+func New(pool, markPool *pgxpool.Pool, clk clock.Clock, policy policyv1.PolicyServiceClient, ledger ledgerv1.LedgerServiceClient, opts Options) (*Handler, error) {
 	if opts.CardQueueDepth < 1 {
 		return nil, fmt.Errorf("card queue depth %d: want at least 1", opts.CardQueueDepth)
 	}
@@ -83,7 +85,7 @@ func New(pool *pgxpool.Pool, clk clock.Clock, policy policyv1.PolicyServiceClien
 	if err != nil {
 		return nil, err
 	}
-	return &Handler{pool: pool, clock: clk, policy: policy, ledger: ledger, opts: opts, metrics: m, cards: newCardQueue(opts.CardQueueDepth)}, nil
+	return &Handler{pool: pool, markPool: markPool, clock: clk, policy: policy, ledger: ledger, opts: opts, metrics: m, cards: newCardQueue(opts.CardQueueDepth)}, nil
 }
 
 // Handle is the iso8583.Handler. A nil return sends no reply, which is what a message does when the service cannot

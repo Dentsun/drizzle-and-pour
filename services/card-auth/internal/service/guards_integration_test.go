@@ -180,7 +180,7 @@ func TestVoid_PanicInRelease_RowStaysPendingAndLoopSurvives(t *testing.T) {
 	logs := captureLogs(t)
 	e := newEnv(t, 1_000_000, roomyOptions())
 	// A nil ledger client panics on its first call: a programming error that must not take the process down.
-	broken, err := New(e.db.AppPool(2), clock.System(), e.policyClient, nil, e.opts)
+	broken, err := New(e.db.AppPool(2), e.db.AppPool(2), clock.System(), e.policyClient, nil, e.opts)
 	if err != nil {
 		t.Fatal(err)
 	}

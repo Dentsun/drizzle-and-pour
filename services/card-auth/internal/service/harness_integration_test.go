@@ -81,7 +81,7 @@ func newEnvAt(t *testing.T, funds int64, opts Options, clk clock.Clock) *env {
 	database := cardauthtest.New(t)
 	policy, policyClient := cardauthtest.StartFakePolicy(t)
 	ledger, ledgerClient := cardauthtest.StartFakeLedger(t, funds)
-	h, err := New(database.AppPool(2), clk, policyClient, ledgerClient, opts)
+	h, err := New(database.AppPool(2), database.AppPool(2), clk, policyClient, ledgerClient, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
