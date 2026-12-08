@@ -14,7 +14,7 @@ func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", MinPANKeyBytes))
 	for _, v := range append([]string{
 		"DRIZZLE_CARD_AUTH_ADDR", "DRIZZLE_CARD_AUTH_PG_USER", "DRIZZLE_CARD_AUTH_PG_PASSWORD", "DRIZZLE_CARD_AUTH_PG_DATABASE",
-		"DRIZZLE_POLICY_TARGET", "DRIZZLE_LEDGER_TARGET",
+		"DRIZZLE_POLICY_TARGET", "DRIZZLE_LEDGER_TARGET", "DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH",
 	}, durationVars...) {
 		t.Setenv(v, "")
 	}
@@ -28,6 +28,23 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.Deadline != 80*time.Millisecond || cfg.PolicyBudget != 20*time.Millisecond || cfg.LedgerBudget != 30*time.Millisecond || cfg.VoidInterval != 250*time.Millisecond || cfg.MarkBudget != 20*time.Millisecond {
 		t.Fatalf("duration defaults: %+v", cfg)
+	}
+	if cfg.CardQueueDepth != 32 {
+		t.Fatalf("card queue depth %d, want 32", cfg.CardQueueDepth)
+	}
+}
+
+func TestLoad_CardQueueDepth_PositiveInteger(t *testing.T) {
+	t.Setenv("DRIZZLE_PAN_HMAC_KEY", strings.Repeat("p", MinPANKeyBytes))
+	for _, bad := range []string{"0", "-1", "deep", "1.5"} {
+		t.Setenv("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH", "5")
+	if cfg, err := Load(); err != nil || cfg.CardQueueDepth != 5 {
+		t.Fatalf("depth 5: got %d, %v", cfg.CardQueueDepth, err)
 	}
 }
 

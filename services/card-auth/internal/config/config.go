@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -33,6 +34,9 @@ type Config struct {
 	VoidInterval time.Duration
 	// MarkBudget bounds the void_pending write that precedes a 91 (DRIZZLE_CARD_AUTH_MARK_BUDGET, default 20ms).
 	MarkBudget time.Duration
+	// CardQueueDepth bounds the taps of one card waiting in line, the one calling included; a tap past it is answered 91
+	// at once (DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH, default 32).
+	CardQueueDepth int
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -76,6 +80,11 @@ func Load() (Config, error) {
 		}
 		*d.dst = v
 	}
+	depth, err := strconv.Atoi(env("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH", "32"))
+	if err != nil || depth < 1 {
+		return Config{}, fmt.Errorf("config: DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH must be a positive integer, got %q", os.Getenv("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH"))
+	}
+	cfg.CardQueueDepth = depth
 	return cfg, nil
 }
 
