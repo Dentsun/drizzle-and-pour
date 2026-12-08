@@ -45,6 +45,40 @@ func (q *Queries) ActivateSubaccount(ctx context.Context, id uuid.UUID) (Subacco
 	return i, err
 }
 
+const countSubaccountsForAccount = `-- name: CountSubaccountsForAccount :one
+select count(*)::bigint as total,
+       (count(*) filter (where status = 'active'))::bigint as active,
+       (count(*) filter (where status = 'frozen'))::bigint as frozen,
+       (count(*) filter (where ($1::text = '' or status = $1::text) and ($2::text = '' or strpos(lower(name), lower($2::text)) > 0)))::bigint as matched
+  from subaccounts where account_id = $3
+`
+
+type CountSubaccountsForAccountParams struct {
+	Status    string
+	Q         string
+	AccountID uuid.UUID
+}
+
+type CountSubaccountsForAccountRow struct {
+	Total   int64
+	Active  int64
+	Frozen  int64
+	Matched int64
+}
+
+// The account's sub-accounts by status, and how many of them @status and @q match (both empty: all).
+func (q *Queries) CountSubaccountsForAccount(ctx context.Context, arg CountSubaccountsForAccountParams) (CountSubaccountsForAccountRow, error) {
+	row := q.db.QueryRow(ctx, countSubaccountsForAccount, arg.Status, arg.Q, arg.AccountID)
+	var i CountSubaccountsForAccountRow
+	err := row.Scan(
+		&i.Total,
+		&i.Active,
+		&i.Frozen,
+		&i.Matched,
+	)
+	return i, err
+}
+
 const finishClosingSubaccount = `-- name: FinishClosingSubaccount :one
 update subaccounts set status = 'closed', version = version + 1, updated_at = now() where id = $1 and status = 'closing'
 returning id, account_id, name, reference, ledger_account_id, status, per_txn_limit_minor, daily_limit_minor, blocked_mccs, allowed_merchants, expires_at, version, create_fingerprint, opening_allocation_minor, opening_allocation_status, created_at, updated_at, created_by_client_id
@@ -256,19 +290,30 @@ func (q *Queries) ListClosingSubaccountIDs(ctx context.Context, arg ListClosingS
 }
 
 const listSubaccountsForAccount = `-- name: ListSubaccountsForAccount :many
-select sa.id, sa.account_id, sa.name, sa.reference, sa.ledger_account_id, sa.status, sa.per_txn_limit_minor, sa.daily_limit_minor, sa.blocked_mccs, sa.allowed_merchants, sa.expires_at, sa.version, sa.create_fingerprint, sa.opening_allocation_minor, sa.opening_allocation_status, sa.created_at, sa.updated_at, sa.created_by_client_id, c.last4 as card_last4, c.status as card_status, latest.last_used_at,
-       (select coalesce(sum(a.transactions), 0)::bigint from subaccount_activity a where a.subaccount_id = sa.id and a.day >= $1::date) as transactions_7d
+select sa.id, sa.account_id, sa.name, sa.reference, sa.ledger_account_id, sa.status, sa.per_txn_limit_minor, sa.daily_limit_minor, sa.blocked_mccs, sa.allowed_merchants, sa.expires_at, sa.version, sa.create_fingerprint, sa.opening_allocation_minor, sa.opening_allocation_status, sa.created_at, sa.updated_at, sa.created_by_client_id, c.last4 as card_last4, c.status as card_status, latest.last_used_at, act.transactions_7d
   from subaccounts sa
   left join cards c on c.subaccount_id = sa.id and c.status <> 'closed'
   left join subaccount_activity latest on latest.subaccount_id = sa.id and latest.day = (select max(a.day) from subaccount_activity a where a.subaccount_id = sa.id)
- where sa.account_id = $2 and ($3::uuid is null or sa.id < $3::uuid)
- order by sa.id desc limit $4
+ cross join lateral (select coalesce(sum(a.transactions), 0)::bigint as transactions_7d from subaccount_activity a where a.subaccount_id = sa.id and a.day >= $1::date) act
+ cross join lateral (select case when $2::text = 'recent' then coalesce(latest.last_used_at, '-infinity'::timestamptz) else '-infinity'::timestamptz end as t,
+                            case when $2::text = 'active' then act.transactions_7d else 0::bigint end as n) k
+ where sa.account_id = $3
+   and ($4::text = '' or sa.status = $4::text)
+   and ($5::text = '' or strpos(lower(sa.name), lower($5::text)) > 0)
+   and ($6::boolean = false or (k.t, k.n, sa.id) < (coalesce($7::timestamptz, '-infinity'::timestamptz), $8::bigint, $9::uuid))
+ order by k.t desc, k.n desc, sa.id desc limit $10
 `
 
 type ListSubaccountsForAccountParams struct {
 	Since     pgtype.Date
+	Sort      string
 	AccountID uuid.UUID
-	After     *uuid.UUID
+	Status    string
+	Q         string
+	HasAfter  bool
+	AfterT    *time.Time
+	AfterN    int64
+	AfterID   uuid.UUID
 	Max       int32
 }
 
@@ -280,15 +325,26 @@ type ListSubaccountsForAccountRow struct {
 	Transactions7d int64
 }
 
-// Newest first by ID (a UUIDv7, so by creation time). The caller asks for one more row than a page to know whether a
-// next page exists. The open card and the activity come in the same query; only last4 and status are read from the card,
-// never the number's hash. @since is the first of the seven UTC days the count covers. A day row's last_used_at lies on
-// that day, so the newest day's row holds the latest use.
+// One page, newest first by ID (a UUIDv7, so by creation time) unless @sort is 'recent' (latest card use) or 'active'
+// (transactions in the seven days). The caller asks for one more row than a page to know whether a next page exists. The
+// open card and the activity come in the same query; only last4 and status are read from the card, never the number's hash.
+// @since is the first of the seven UTC days the count covers. A day row's last_used_at lies on that day, so the newest
+// day's row holds the latest use.
+// The keyset is (k.t, k.n, id), descending: k.t is the latest use when sorting by recent and k.n the week's count when
+// sorting by active, each a constant otherwise, so one comparison serves every sort. A never-used sub-account has
+// -infinity as k.t, which sorts it last; a cursor that holds no time means -infinity. @status and @q are empty for no
+// filter; @q matches inside the name, ignoring case, with no wildcard characters.
 func (q *Queries) ListSubaccountsForAccount(ctx context.Context, arg ListSubaccountsForAccountParams) ([]ListSubaccountsForAccountRow, error) {
 	rows, err := q.db.Query(ctx, listSubaccountsForAccount,
 		arg.Since,
+		arg.Sort,
 		arg.AccountID,
-		arg.After,
+		arg.Status,
+		arg.Q,
+		arg.HasAfter,
+		arg.AfterT,
+		arg.AfterN,
+		arg.AfterID,
 		arg.Max,
 	)
 	if err != nil {

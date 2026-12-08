@@ -352,8 +352,11 @@ paths:
           $ref: '#/components/responses/Error'
     get:
       operationId: listSubaccounts
-      summary: The account's sub-accounts with their balances, newest first, with cursor paging.
-      description: Open to a client token with the sub-accounts scope.
+      summary: The account's sub-accounts with their balances, with filter, search, sort and cursor paging.
+      description: >-
+        Open to a client token with the sub-accounts scope. Newest first unless sort says otherwise. The filter, search and
+        sort run on the sub-accounts and their card activity, which this service owns; balances come from the ledger, so
+        there is no sort by balance. A cursor is valid for the sort that issued it.
       parameters:
         - $ref: '#/components/parameters/AccountId'
         - name: limit
@@ -367,9 +370,34 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The next_cursor of the previous page.
+          description: >-
+            The next_cursor of the previous page. A bare sub-account ID, the cursor older versions issued, is still
+            accepted with the default sort.
           schema:
             type: string
+        - name: status
+          in: query
+          required: false
+          description: Only sub-accounts in this status. Absent for all.
+          schema:
+            type: string
+            enum: [pending, active, frozen, closing, closed]
+        - name: q
+          in: query
+          required: false
+          description: Only sub-accounts whose name contains this text, ignoring case. At most 100 characters.
+          schema:
+            type: string
+            maxLength: 100
+        - name: sort
+          in: query
+          required: false
+          description: >-
+            newest (default): newest created first. recent: most recently used card first, never used last. active: most
+            card transactions in the last seven days first. Ties break newest first.
+          schema:
+            type: string
+            enum: [newest, recent, active]
       responses:
         '200':
           description: One page.
@@ -1423,7 +1451,7 @@ components:
           description: The client's scopes, separated by spaces.
     SubaccountList:
       type: object
-      required: [subaccounts]
+      required: [subaccounts, matched, counts]
       properties:
         subaccounts:
           type: array
@@ -1431,7 +1459,23 @@ components:
             $ref: '#/components/schemas/Subaccount'
         next_cursor:
           type: string
-          description: Absent on the last page.
+          description: Absent on the last page. Opaque, so send it back unchanged with the same status, q and sort.
+        matched:
+          type: integer
+          description: How many sub-accounts the status and q match, over all pages.
+        counts:
+          $ref: '#/components/schemas/SubaccountCounts'
+    SubaccountCounts:
+      type: object
+      description: The account's sub-accounts by status, whatever status and q the request carried.
+      required: [total, active, frozen]
+      properties:
+        total:
+          type: integer
+        active:
+          type: integer
+        frozen:
+          type: integer
     SubaccountMovementRequest:
       type: object
       required: [amount_minor]

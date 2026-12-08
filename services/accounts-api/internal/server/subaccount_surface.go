@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,41 +20,117 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/db"
 )
 
-const maxSubaccountPageLimit = 100
+const (
+	maxSubaccountPageLimit = 100
+	maxSubaccountSearch    = 100 // characters, as the name column allows
+)
 
-// ListSubaccounts lists the account's sub-accounts with their balances, card summaries and activity, newest first, one page at a time.
+// subaccountCursor is what next_cursor encodes: the sort it belongs to and the last row's keyset (latest use for recent, the
+// week's count for active, always the ID). A bare UUID, which older versions issued, is a cursor for the newest sort.
+type subaccountCursor struct {
+	Sort string     `json:"s"`
+	T    *time.Time `json:"t,omitempty"`
+	N    int64      `json:"n,omitempty"`
+	ID   uuid.UUID  `json:"id"`
+}
+
+func (c subaccountCursor) encode() string {
+	b, _ := json.Marshal(c) // a string, a time, an integer and a UUID always marshal
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// parseSubaccountCursor reads a cursor and reports whether it is one this API issued for sort.
+func parseSubaccountCursor(raw string, sort api.ListSubaccountsParamsSort) (subaccountCursor, bool) {
+	if id, err := uuid.Parse(raw); err == nil {
+		return subaccountCursor{Sort: string(api.ListSubaccountsParamsSortNewest), ID: id}, sort == api.ListSubaccountsParamsSortNewest
+	}
+	var c subaccountCursor
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || json.Unmarshal(b, &c) != nil {
+		return c, false
+	}
+	return c, c.Sort == string(sort) && c.ID != uuid.Nil
+}
+
+// ListSubaccounts lists the account's sub-accounts with their balances, card summaries and activity, one page at a time:
+// newest first unless sort says otherwise, filtered by status and a name search. Balances are the ledger's, so there is no sort
+// by balance.
 func (s *Server) ListSubaccounts(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListSubaccountsParams) {
 	limit := defaultPageLimit
 	if params.Limit != nil {
 		limit = *params.Limit
 	}
-	var after *uuid.UUID
-	if params.Cursor != nil {
-		c, err := uuid.Parse(*params.Cursor)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued")
-			return
-		}
-		after = &c
-	}
 	if limit < 1 || limit > maxSubaccountPageLimit {
 		writeError(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 100")
 		return
+	}
+	sort, status, q := api.ListSubaccountsParamsSortNewest, "", ""
+	if params.Sort != nil {
+		sort = *params.Sort
+	}
+	if !sort.Valid() {
+		writeError(w, http.StatusBadRequest, "invalid_request", "sort must be newest, recent or active")
+		return
+	}
+	if params.Status != nil {
+		if !params.Status.Valid() {
+			writeError(w, http.StatusBadRequest, "invalid_request", "status must be pending, active, frozen, closing or closed")
+			return
+		}
+		status = string(*params.Status)
+	}
+	if params.Q != nil {
+		if utf8.RuneCountInString(*params.Q) > maxSubaccountSearch {
+			writeError(w, http.StatusBadRequest, "invalid_request", "q must be at most 100 characters")
+			return
+		}
+		q = *params.Q
+	}
+	list := db.ListSubaccountsForAccountParams{Sort: string(sort), Status: status, Q: q, Since: s.activitySince(), Max: int32(limit + 1)} //nolint:gosec // limit is 1 to 100
+	if params.Cursor != nil {
+		c, ok := parseSubaccountCursor(*params.Cursor, sort)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued for this sort")
+			return
+		}
+		list.HasAfter, list.AfterID = true, c.ID
+		if sort == api.ListSubaccountsParamsSortRecent {
+			list.AfterT = c.T
+		}
+		if sort == api.ListSubaccountsParamsSortActive {
+			list.AfterN = c.N
+		}
 	}
 	account, ok := s.ownAccount(w, r, id)
 	if !ok {
 		return
 	}
-	rows, err := db.New(s.pool).ListSubaccountsForAccount(r.Context(), db.ListSubaccountsForAccountParams{AccountID: account.ID, After: after, Since: s.activitySince(), Max: int32(limit + 1)}) //nolint:gosec // limit is 1 to 100
+	list.AccountID = account.ID
+	queries := db.New(s.pool)
+	counts, err := queries.CountSubaccountsForAccount(r.Context(), db.CountSubaccountsForAccountParams{AccountID: account.ID, Status: status, Q: q})
+	if err != nil {
+		internalFailure("count sub-accounts", err).write(w)
+		return
+	}
+	rows, err := queries.ListSubaccountsForAccount(r.Context(), list)
 	if err != nil {
 		internalFailure("list sub-accounts", err).write(w)
 		return
 	}
-	page := api.SubaccountList{Subaccounts: []api.Subaccount{}}
+	page := api.SubaccountList{Subaccounts: []api.Subaccount{}, Matched: int(counts.Matched), Counts: api.SubaccountCounts{Total: int(counts.Total), Active: int(counts.Active), Frozen: int(counts.Frozen)}}
 	if len(rows) > limit {
 		rows = rows[:limit]
-		next := rows[limit-1].Subaccount.ID.String()
-		page.NextCursor = &next
+		last := rows[limit-1]
+		cursor := last.Subaccount.ID.String() // newest keeps the form every client already handles
+		// shortcut: a card use or the end of a day between two page reads moves a row in the recent and active orders, so a
+		// walk can skip or repeat it then; refetch from the first page when the order must be exact.
+		switch sort {
+		case api.ListSubaccountsParamsSortRecent:
+			cursor = subaccountCursor{Sort: string(sort), T: last.LastUsedAt, ID: last.Subaccount.ID}.encode()
+		case api.ListSubaccountsParamsSortActive:
+			cursor = subaccountCursor{Sort: string(sort), N: last.Transactions7d, ID: last.Subaccount.ID}.encode()
+		}
+		page.NextCursor = &cursor
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()

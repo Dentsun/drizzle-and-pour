@@ -260,6 +260,54 @@ func (e SubaccountPatchStatus) Valid() bool {
 	}
 }
 
+// Defines values for ListSubaccountsParamsStatus.
+const (
+	ListSubaccountsParamsStatusActive  ListSubaccountsParamsStatus = "active"
+	ListSubaccountsParamsStatusClosed  ListSubaccountsParamsStatus = "closed"
+	ListSubaccountsParamsStatusClosing ListSubaccountsParamsStatus = "closing"
+	ListSubaccountsParamsStatusFrozen  ListSubaccountsParamsStatus = "frozen"
+	ListSubaccountsParamsStatusPending ListSubaccountsParamsStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the ListSubaccountsParamsStatus enum.
+func (e ListSubaccountsParamsStatus) Valid() bool {
+	switch e {
+	case ListSubaccountsParamsStatusActive:
+		return true
+	case ListSubaccountsParamsStatusClosed:
+		return true
+	case ListSubaccountsParamsStatusClosing:
+		return true
+	case ListSubaccountsParamsStatusFrozen:
+		return true
+	case ListSubaccountsParamsStatusPending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListSubaccountsParamsSort.
+const (
+	ListSubaccountsParamsSortActive ListSubaccountsParamsSort = "active"
+	ListSubaccountsParamsSortNewest ListSubaccountsParamsSort = "newest"
+	ListSubaccountsParamsSortRecent ListSubaccountsParamsSort = "recent"
+)
+
+// Valid indicates whether the value is a known member of the ListSubaccountsParamsSort enum.
+func (e ListSubaccountsParamsSort) Valid() bool {
+	switch e {
+	case ListSubaccountsParamsSortActive:
+		return true
+	case ListSubaccountsParamsSortNewest:
+		return true
+	case ListSubaccountsParamsSortRecent:
+		return true
+	default:
+		return false
+	}
+}
+
 // Account defines model for Account.
 type Account struct {
 	// AvailableMinor Can be negative after an ACH return, as clearing can also leave it.
@@ -530,9 +578,22 @@ type Subaccount struct {
 // SubaccountStatus defines model for Subaccount.Status.
 type SubaccountStatus string
 
+// SubaccountCounts The account's sub-accounts by status, whatever status and q the request carried.
+type SubaccountCounts struct {
+	Active int `json:"active"`
+	Frozen int `json:"frozen"`
+	Total  int `json:"total"`
+}
+
 // SubaccountList defines model for SubaccountList.
 type SubaccountList struct {
-	// NextCursor Absent on the last page.
+	// Counts The account's sub-accounts by status, whatever status and q the request carried.
+	Counts SubaccountCounts `json:"counts"`
+
+	// Matched How many sub-accounts the status and q match, over all pages.
+	Matched int `json:"matched"`
+
+	// NextCursor Absent on the last page. Opaque, so send it back unchanged with the same status, q and sort.
 	NextCursor  *string      `json:"next_cursor,omitempty"`
 	Subaccounts []Subaccount `json:"subaccounts"`
 }
@@ -650,9 +711,24 @@ type ListSubaccountsParams struct {
 	// Limit Sub-accounts per page, 1 to 100, default 50.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 
-	// Cursor The next_cursor of the previous page.
+	// Cursor The next_cursor of the previous page. A bare sub-account ID, the cursor older versions issued, is still accepted with the default sort.
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Status Only sub-accounts in this status. Absent for all.
+	Status *ListSubaccountsParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Q Only sub-accounts whose name contains this text, ignoring case. At most 100 characters.
+	Q *string `form:"q,omitempty" json:"q,omitempty"`
+
+	// Sort newest (default): newest created first. recent: most recently used card first, never used last. active: most card transactions in the last seven days first. Ties break newest first.
+	Sort *ListSubaccountsParamsSort `form:"sort,omitempty" json:"sort,omitempty"`
 }
+
+// ListSubaccountsParamsStatus defines parameters for ListSubaccounts.
+type ListSubaccountsParamsStatus string
+
+// ListSubaccountsParamsSort defines parameters for ListSubaccounts.
+type ListSubaccountsParamsSort string
 
 // ListAccountTransactionsParams defines parameters for ListAccountTransactions.
 type ListAccountTransactionsParams struct {
@@ -742,7 +818,7 @@ type ServerInterface interface {
 	// GetDepositAddress The account's USDC deposit address, in usdc_visible mode only.
 	// (GET /v1/accounts/{id}/deposit-address)
 	GetDepositAddress(w http.ResponseWriter, r *http.Request, id AccountId)
-	// ListSubaccounts The account's sub-accounts with their balances, newest first, with cursor paging.
+	// ListSubaccounts The account's sub-accounts with their balances, with filter, search, sort and cursor paging.
 	// (GET /v1/accounts/{id}/sub-accounts)
 	ListSubaccounts(w http.ResponseWriter, r *http.Request, id AccountId, params ListSubaccountsParams)
 	// CreateSubaccount Create a sub-account with its ledger account, spender record and card.
@@ -828,7 +904,7 @@ func (_ Unimplemented) GetDepositAddress(w http.ResponseWriter, r *http.Request,
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// ListSubaccounts The account's sub-accounts with their balances, newest first, with cursor paging.
+// ListSubaccounts The account's sub-accounts with their balances, with filter, search, sort and cursor paging.
 // (GET /v1/accounts/{id}/sub-accounts)
 func (_ Unimplemented) ListSubaccounts(w http.ResponseWriter, r *http.Request, id AccountId, params ListSubaccountsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
@@ -1123,6 +1199,45 @@ func (siw *ServerInterfaceWrapper) ListSubaccounts(w http.ResponseWriter, r *htt
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "q" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "q", r.URL.Query(), &params.Q, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "q"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "q", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", r.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "sort"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "sort", Err: err})
 		}
 		return
 	}
