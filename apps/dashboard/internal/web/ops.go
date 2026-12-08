@@ -374,42 +374,129 @@ func (o *opsServer) money(ctx context.Context, _ url.Values) (templ.Component, e
 	return moneyBody(p), nil
 }
 
-// timelineRow is one card payment: its hold and the stage it has reached.
-type timelineRow struct {
-	Lifecycle, Account, Stage, Authorized, Captured, Started, Changed string
+// stage is one step of a card payment's life and whether it has been reached.
+type stage struct {
+	Name string
+	Done bool
 }
 
-// timeline lists the newest card payments from the ledger's holds, newest first.
-//
-// shortcut: built from ledger holds (authorized, then captured, reversed or expired), not from a payment timeline fed
-// by events, which the dashboard does not keep; clearing and settlement stages show on the days page instead.
+// timelineRow is one card payment: its hold, the stage it has reached and all five stages.
+type timelineRow struct {
+	Lifecycle, Account, Stage, Authorized, Captured, Started, Changed string
+	Stages                                                            []stage
+}
+
+// timeline lists the newest card payments from the ledger's holds, newest first, each with five stages: authorized
+// and captured from the hold, cleared from pour's posted clearing record, settled from the record's day batch, and
+// reconciled from recon's run for that day with no open exception naming the payment. Each comes from the service
+// that owns it. A payment that has not cleared shows the later stages as pending.
 func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component, error) {
 	res, err := o.Ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{Limit: timelineShown, NewestFirst: true})
 	if err != nil {
 		return nil, from("ledger", err)
 	}
 	now := o.now()
+	days := dayStages{o: o, batches: map[string]bool{}, runs: map[string]bool{}}
 	rows := make([]timelineRow, 0, len(res.GetHolds()))
 	for _, h := range res.GetHolds() {
+		stages, err := days.stages(ctx, h)
+		if err != nil {
+			return nil, err
+		}
 		rows = append(rows, timelineRow{
-			Lifecycle: h.GetLifecycleId(), Account: h.GetAccountId(), Stage: holdStage(h.GetStatus()),
+			Lifecycle: h.GetLifecycleId(), Account: h.GetAccountId(), Stage: stageName(h.GetStatus(), stages),
 			Authorized: FormatMoney(h.GetAuthorizedMinor(), "USD"), Captured: FormatMoney(h.GetCapturedMinor(), "USD"),
-			Started: when(h.GetCreatedAt().AsTime(), now), Changed: when(h.GetUpdatedAt().AsTime(), now),
+			Started: when(h.GetCreatedAt().AsTime(), now), Changed: when(h.GetUpdatedAt().AsTime(), now), Stages: stages,
 		})
 	}
 	return timelineBody(rows, timelineShown), nil
 }
 
-func holdStage(s ledgerv1.HoldStatus) string {
+// dayStages reads the later stages of payments, keeping what a business date says so a page asks pour and recon once
+// per date, not once per payment.
+type dayStages struct {
+	o             *opsServer
+	batches, runs map[string]bool // settled, and has a run, by business date
+}
+
+func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error) {
+	captured := h.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED
+	out := []stage{{"Authorized", true}, {"Captured", captured}, {"Cleared", false}, {"Settled", false}, {"Reconciled", false}}
+	if !captured { // only a captured payment can have cleared
+		return out, nil
+	}
+	recs, err := d.o.Pour.ListClearingRecords(ctx, &pourv1.ListClearingRecordsRequest{LifecycleId: h.GetLifecycleId()})
+	if err != nil {
+		return nil, from("pour", err)
+	}
+	date := ""
+	for _, r := range recs.GetRecords() {
+		if r.GetStatus() == "posted" {
+			date = r.GetBusinessDate() // the first day the payment cleared
+			break
+		}
+	}
+	if date == "" {
+		return out, nil
+	}
+	out[2].Done = true
+	if out[3].Done, err = d.settled(ctx, date); err != nil {
+		return nil, err
+	}
+	if out[4].Done, err = d.reconciled(ctx, date, h.GetLifecycleId()); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (d dayStages) settled(ctx context.Context, date string) (bool, error) {
+	if done, ok := d.batches[date]; ok {
+		return done, nil
+	}
+	res, err := d.o.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
+	if err != nil && status.Code(err) != codes.NotFound {
+		return false, from("pour", err)
+	}
+	d.batches[date] = res.GetBatch().GetStatus() == "settled"
+	return d.batches[date], nil
+}
+
+func (d dayStages) reconciled(ctx context.Context, date, lifecycle string) (bool, error) {
+	ran, ok := d.runs[date]
+	if !ok {
+		_, err := d.o.Recon.GetRun(ctx, &reconv1.GetRunRequest{BusinessDate: date})
+		if err != nil && status.Code(err) != codes.NotFound {
+			return false, from("recon", err)
+		}
+		ran = err == nil
+		d.runs[date] = ran
+	}
+	if !ran {
+		return false, nil
+	}
+	open, err := d.o.Recon.ListExceptions(ctx, &reconv1.ListExceptionsRequest{BusinessDate: date, Status: "open", LifecycleId: lifecycle})
+	if err != nil {
+		return false, from("recon", err)
+	}
+	return len(open.GetExceptions()) == 0, nil
+}
+
+// stageName is the payment's state in one word: its hold's end if the hold was reversed or expired, else the last
+// stage it reached.
+func stageName(s ledgerv1.HoldStatus, stages []stage) string {
 	switch s {
-	case ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED:
-		return "Captured"
 	case ledgerv1.HoldStatus_HOLD_STATUS_REVERSED:
 		return "Reversed"
 	case ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED:
 		return "Expired"
 	}
-	return "Authorized"
+	name := ""
+	for _, st := range stages {
+		if st.Done {
+			name = st.Name
+		}
+	}
+	return name
 }
 
 type exceptionRow struct {

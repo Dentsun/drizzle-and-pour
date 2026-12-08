@@ -175,7 +175,7 @@ templ timelineBody(rows []timelineRow, shown int) {
 			<h1 class="t-title">Timeline</h1>
 		</div>
 		<section class="panel">
-			@band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", from the ledger's holds. Times in UTC.")
+			@band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.")
 			if len(rows) == 0 {
 				<p class="empty">No card payment yet.</p>
 			}
@@ -185,6 +185,17 @@ templ timelineBody(rows []timelineRow, shown int) {
 						<span class="name">{ r.Stage }</span>
 						<span class="caption">{ "Authorized " + r.Started + " · last change " + r.Changed }</span>
 						<span class="ref">{ r.Lifecycle + " · account " + r.Account }</span>
+						<ol class="chips stages" aria-label="Stages reached">
+							for _, s := range r.Stages {
+								<li class="chip" data-done={ strconv.FormatBool(s.Done) }>
+									if s.Done {
+										{ "✓ " + s.Name }
+									} else {
+										{ s.Name }
+									}
+								</li>
+							}
+						</ol>
 					</div>
 					<div class="row-side">
 						<span class="amount">{ r.Authorized }</span>
