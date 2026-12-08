@@ -84,7 +84,7 @@ func runBurst(t *testing.T, b *burstRun) {
 		if o.ResponseCode != tap.want {
 			t.Fatalf("baseline tap of %d answered %q, want %s", tap.amount, o.ResponseCode, tap.want)
 		}
-		base = append(base, readTapTrace(t, o.LifecycleID))
+		base = append(base, readTapTrace(t, o.LifecycleID, false))
 	}
 	b.baseline = baselineOf(t, base...)
 
@@ -96,7 +96,7 @@ func runBurst(t *testing.T, b *burstRun) {
 	for _, st := range res.Steps {
 		tt := tapTrace{step: st}
 		if time.Now().Before(deadline) {
-			tt.spans = readTapTrace(t, st.LifecycleID)
+			tt.spans = readTapTrace(t, st.LifecycleID, codeOf(st) == "91" || codeOf(st) == "empty")
 		}
 		b.taps = append(b.taps, tt)
 		t.Log(tapLine(tt, b.baseline))
@@ -199,9 +199,10 @@ func TestAuth_SameCardBurst_VoidMarkWaitReported(t *testing.T) {
 	t.Logf("void marks: %d; waited longer for a connection than for the statement: %d", marks, connLonger)
 }
 
-// readTapTrace returns the spans of a 0100's trace once every call card-auth made shows its server side or errored, and
-// the trace has stopped changing: an errored call may never have reached the server, so only stability ends that wait.
-func readTapTrace(t *testing.T, lifecycleID string) []harness.Span {
+// readTapTrace returns the spans of a 0100's trace once every call card-auth made shows its server side and the trace
+// has stopped changing. A tap that was voided stops at its first cut call, which may never have reached the server, so
+// its last call alone may lack one; a client span's error cannot tell, as a typed refusal errors it too.
+func readTapTrace(t *testing.T, lifecycleID string, voided bool) []harness.Span {
 	t.Helper()
 	n, since := -1, time.Time{}
 	return stack.TraceSpans(t, stack.FindAuthTrace(t, lifecycleID), func(spans []harness.Span) bool {
@@ -212,8 +213,17 @@ func readTapTrace(t *testing.T, lifecycleID string) []harness.Span {
 		if !ok {
 			return false
 		}
+		var clients []harness.Span
 		for _, c := range childrenOf(spans, root.ID) {
-			if isClient(c) && !c.Error && !hasServer(spans, c) {
+			if isClient(c) {
+				clients = append(clients, c)
+			}
+		}
+		if voided && len(clients) > 0 {
+			clients = clients[:len(clients)-1]
+		}
+		for _, c := range clients {
+			if !hasServer(spans, c) {
 				return false
 			}
 		}
