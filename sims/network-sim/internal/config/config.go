@@ -38,8 +38,8 @@ type Config struct {
 	// (DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS, `ID=origin,ID=origin`, an ID may repeat). Start-up makes them the only
 	// allowed origins. The default is Shop3's local page, http://localhost:8082.
 	MerchantOrigins map[string][]string
-	// Interchange is the starting value of the interchange switch: "off" or "flat" (DRIZZLE_NETWORK_SIM_INTERCHANGE,
-	// default off). The control API flips it at run time.
+	// Interchange is the starting value of the interchange switch: "rules", "flat" or "off"
+	// (DRIZZLE_NETWORK_SIM_INTERCHANGE, default rules). The control API sets it at run time.
 	Interchange string
 	// ChainID and SettlementAddress are where the settlement advice says to pay USDC (DRIZZLE_NETWORK_SIM_CHAIN_ID,
 	// default 31337, local Anvil; DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS, default a development wallet, Anvil's account 4).
@@ -77,8 +77,10 @@ func Load() (Config, error) {
 	if cfg.MerchantOrigins, err = parseMerchantOrigins(env("DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS", defaultMerchantOrigins)); err != nil {
 		return Config{}, err
 	}
-	if cfg.Interchange = env("DRIZZLE_NETWORK_SIM_INTERCHANGE", "off"); cfg.Interchange != "off" && cfg.Interchange != "flat" {
-		return Config{}, fmt.Errorf(`config: DRIZZLE_NETWORK_SIM_INTERCHANGE must be "off" or "flat", got %q`, cfg.Interchange)
+	switch cfg.Interchange = env("DRIZZLE_NETWORK_SIM_INTERCHANGE", "rules"); cfg.Interchange {
+	case "rules", "flat", "off":
+	default:
+		return Config{}, fmt.Errorf(`config: DRIZZLE_NETWORK_SIM_INTERCHANGE must be "rules", "flat" or "off", got %q`, cfg.Interchange)
 	}
 	if cfg.ChainID, err = strconv.ParseInt(env("DRIZZLE_NETWORK_SIM_CHAIN_ID", "31337"), 10, 64); err != nil || cfg.ChainID < 1 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_CHAIN_ID must be a positive integer, got %q", os.Getenv("DRIZZLE_NETWORK_SIM_CHAIN_ID"))

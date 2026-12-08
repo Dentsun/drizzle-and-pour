@@ -4,6 +4,7 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,7 +52,7 @@ type Options struct {
 	// RetryPause is how long a reversal waits before it is sent again after the connection to the issuer closed, so a
 	// restarted issuer can be reached. Zero means one second.
 	RetryPause time.Duration
-	// Interchange is the starting value of the interchange switch, "off" (the default) or "flat".
+	// Interchange is the starting value of the interchange switch: "rules" (the default), "flat" or "off".
 	Interchange string
 	// ChainID, SettlementAddress: where the settlement advice says to pay. The asset is USDC.
 	ChainID           int64
@@ -80,7 +81,7 @@ type Sim struct {
 	issuer Issuer
 	opts   Options
 	faults atomic.Pointer[Faults]
-	flat   atomic.Bool
+	mode   atomic.Pointer[string]
 }
 
 // New builds a Sim over pool (the network_sim_app role) and an issuer.
@@ -94,7 +95,7 @@ func New(pool *pgxpool.Pool, clk clock.Clock, issuer Issuer, opts Options) (*Sim
 	s := &Sim{pool: pool, q: db.New(pool), clock: clk, issuer: issuer, opts: opts}
 	s.faults.Store(&Faults{})
 	if opts.Interchange == "" {
-		opts.Interchange = "off"
+		opts.Interchange = "rules"
 	}
 	if err := s.SetInterchange(opts.Interchange); err != nil {
 		return nil, fmt.Errorf("sim: Interchange: %w", err)
@@ -120,6 +121,8 @@ type AuthRequest struct {
 	MerchantID string `json:"merchant_id"`
 	// AuthType is FIN or EST. Empty means FIN.
 	AuthType string `json:"auth_type"`
+	// Presence is the DE22 entry mode, set by the route that took the request and never by its body. Empty is a tap.
+	Presence string `json:"-"`
 }
 
 // ReverseRequest asks for a reversal of one lifecycle.
@@ -224,7 +227,7 @@ func (s *Sim) insertAuthorization(ctx context.Context, q *db.Queries, in AuthReq
 	p := db.InsertAuthorizationParams{
 		LifecycleID: fmt.Sprintf("%015d", lifecycle), Pan: in.PAN, Expiry: in.Expiry, MerchantID: m.MerchantID,
 		AmountMinor: in.AmountMinor, Currency: currency, AuthType: authType, AcquirerID: s.opts.AcquirerID,
-		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), BusinessDate: date, Now: now,
+		Stan: fmt.Sprintf("%06d", stan), TransmittedAt: de7(now), BusinessDate: date, Presence: cmp.Or(in.Presence, entryModeTap), Now: now,
 	}
 	// The row is stored before the send, so a crash after it leaves a record of what may be in flight.
 	if err := q.InsertAuthorization(ctx, p); err != nil {

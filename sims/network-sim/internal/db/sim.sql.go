@@ -177,7 +177,7 @@ func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Me
 }
 
 const getAuthorization = `-- name: GetAuthorization :one
-select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date from authorizations where lifecycle_id = $1
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence from authorizations where lifecycle_id = $1
 `
 
 func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Authorization, error) {
@@ -200,6 +200,7 @@ func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Aut
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BusinessDate,
+		&i.Presence,
 	)
 	return i, err
 }
@@ -368,9 +369,9 @@ func (q *Queries) GetSettlementStatus(ctx context.Context, businessDate time.Tim
 
 const insertAuthorization = `-- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
-                            transmitted_at, business_date, status, created_at, updated_at)
+                            transmitted_at, business_date, presence, status, created_at, updated_at)
 values ($1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, 'sent', $12, $12)
+        $10, $11, $12, 'sent', $13, $13)
 `
 
 type InsertAuthorizationParams struct {
@@ -385,6 +386,7 @@ type InsertAuthorizationParams struct {
 	Stan          string
 	TransmittedAt string
 	BusinessDate  time.Time
+	Presence      string
 	Now           time.Time
 }
 
@@ -401,6 +403,7 @@ func (q *Queries) InsertAuthorization(ctx context.Context, arg InsertAuthorizati
 		arg.Stan,
 		arg.TransmittedAt,
 		arg.BusinessDate,
+		arg.Presence,
 		arg.Now,
 	)
 	return err
@@ -603,18 +606,39 @@ func (q *Queries) LifecycleTotals(ctx context.Context, lifecycleID string) (Life
 }
 
 const listRecordsForDate = `-- name: ListRecordsForDate :many
-select id, business_date, seq, source, lifecycle_id, kind, pan, amount_minor, currency, final, mcc, merchant, approval_code, created_at from clearing_records where business_date = $1 order by seq
+select r.id, r.business_date, r.seq, r.source, r.lifecycle_id, r.kind, r.pan, r.amount_minor, r.currency, r.final, r.mcc, r.merchant, r.approval_code, r.created_at, coalesce(a.presence, '071')::text as presence
+from clearing_records r left join authorizations a on a.lifecycle_id = r.lifecycle_id
+where r.business_date = $1 order by r.seq
 `
 
-func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time) ([]ClearingRecord, error) {
+type ListRecordsForDateRow struct {
+	ID           int64
+	BusinessDate time.Time
+	Seq          int32
+	Source       string
+	LifecycleID  string
+	Kind         string
+	Pan          string
+	AmountMinor  int64
+	Currency     string
+	Final        bool
+	Mcc          string
+	Merchant     string
+	ApprovalCode *string
+	CreatedAt    time.Time
+	Presence     string
+}
+
+// Each record with its authorization's entry mode. A force post has no authorization and is priced as card present.
+func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time) ([]ListRecordsForDateRow, error) {
 	rows, err := q.db.Query(ctx, listRecordsForDate, businessDate)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ClearingRecord
+	var items []ListRecordsForDateRow
 	for rows.Next() {
-		var i ClearingRecord
+		var i ListRecordsForDateRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.BusinessDate,
@@ -630,6 +654,7 @@ func (q *Queries) ListRecordsForDate(ctx context.Context, businessDate time.Time
 			&i.Merchant,
 			&i.ApprovalCode,
 			&i.CreatedAt,
+			&i.Presence,
 		); err != nil {
 			return nil, err
 		}

@@ -33,39 +33,7 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency conflict")
 )
 
-const (
-	dateLayout = "2006-01-02"
-	// The interchange flat rate: 1.5% plus 5 cents, rounded half up to the cent.
-	interchangeRatePermille = 15
-	interchangeFlatMinor    = 5
-)
-
-// interchange is the fee the issuer earns on a purchase of amount minor units: zero when the switch is off, otherwise
-// 1.5% plus 5 cents rounded half up, and never above the amount (the ledger refuses more).
-func interchange(amount int64, on bool) int64 {
-	if !on {
-		return 0
-	}
-	return min((amount*interchangeRatePermille+500)/1000+interchangeFlatMinor, amount)
-}
-
-// Interchange returns the switch: "off" or "flat".
-func (s *Sim) Interchange() string {
-	if s.flat.Load() {
-		return "flat"
-	}
-	return "off"
-}
-
-// SetInterchange flips the switch. It is process state: a restart returns to the configured start value.
-func (s *Sim) SetInterchange(mode string) error {
-	switch mode {
-	case "off", "flat":
-		s.flat.Store(mode == "flat")
-		return nil
-	}
-	return fmt.Errorf(`%w: mode must be "off" or "flat"`, ErrInvalid)
-}
+const dateLayout = "2006-01-02"
 
 // openDate returns the open business date, seeding it from the clock on first use.
 func (s *Sim) openDate(ctx context.Context, q *db.Queries) (time.Time, error) {
@@ -402,12 +370,12 @@ func (s *Sim) CloseDay(ctx context.Context, source string, expected *time.Time) 
 	if err != nil {
 		return Closed{}, err
 	}
-	on := s.flat.Load()
+	mode := s.Interchange()
 	lines := make([]fileRecord, len(records))
 	for i, r := range records {
 		fee := int64(0)
 		if r.Kind == "purchase" { // a refund carries none: the trailer has one interchange total
-			fee = interchange(r.AmountMinor, on)
+			fee = purchaseInterchange(mode, r.AmountMinor, r.Mcc, r.Presence, r.Pan)
 		}
 		lines[i] = fileRecord{
 			Seq: r.Seq, LifecycleID: r.LifecycleID, Kind: r.Kind, PAN: r.Pan, AmountMinor: r.AmountMinor, Currency: r.Currency,
