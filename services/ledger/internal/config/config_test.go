@@ -86,3 +86,29 @@ func TestLoadRejectsBadInvariantInterval(t *testing.T) {
 		}
 	}
 }
+
+// The crash point is a chaos-test hook: off when empty, refused when unknown or without its marker, so a typo never
+// starts a ledger that crashes, nor one that silently does not.
+func TestCrashHook_OffUnlessConfigured(t *testing.T) {
+	t.Setenv("DRIZZLE_LEDGER_CRASH_POINT", "")
+	t.Setenv("DRIZZLE_LEDGER_CRASH_MARKER", "")
+	got, err := Load()
+	if err != nil || got.CrashPoint != "" || got.CrashMarker != "" {
+		t.Fatalf("crash point %q marker %q err %v, want off by default", got.CrashPoint, got.CrashMarker, err)
+	}
+
+	t.Setenv("DRIZZLE_LEDGER_CRASH_POINT", "after_commit")
+	t.Setenv("DRIZZLE_LEDGER_CRASH_MARKER", "/tmp/ledger-crashed")
+	if _, err := Load(); err == nil {
+		t.Fatal("an unknown crash point was accepted")
+	}
+
+	t.Setenv("DRIZZLE_LEDGER_CRASH_POINT", CrashAfterCommitBeforeReply)
+	if got, err = Load(); err != nil || got.CrashPoint != "after_commit_before_reply" || got.CrashMarker != "/tmp/ledger-crashed" {
+		t.Fatalf("crash point %q marker %q err %v, want after_commit_before_reply and the marker", got.CrashPoint, got.CrashMarker, err)
+	}
+	t.Setenv("DRIZZLE_LEDGER_CRASH_MARKER", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("a crash point without a marker was accepted")
+	}
+}
