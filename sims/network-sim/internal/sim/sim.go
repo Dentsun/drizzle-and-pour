@@ -71,7 +71,17 @@ type Faults struct {
 	// AdviceOffsetMinor is added to net_minor in the settlement advice as it is served, and changes nothing else: the stored
 	// file, its trailer and the day's own net stay true.
 	AdviceOffsetMinor int64 `json:"advice_offset_minor"`
+	// SlowRepliesMS holds each 0110 this long after it arrived and was stored, before the caller gets it. The wait is not
+	// part of the reply timeout, so it changes latency and never the outcome. 0 to MaxSlowRepliesMS.
+	SlowRepliesMS int64 `json:"slow_replies_ms"`
+	// DuplicateMessages sends every 0100 a second time, byte for byte, once its first reply is in. The caller gets the
+	// first reply. No copy follows a 0100 that timed out.
+	DuplicateMessages bool `json:"duplicate_messages"`
 }
+
+// MaxSlowRepliesMS keeps a slow reply well inside the five minutes after which a retry takes over the request's claim
+// and would send a second 0100 on a new lifecycle.
+const MaxSlowRepliesMS = 60_000
 
 // Sim is the simulator. It is safe for concurrent use.
 type Sim struct {
@@ -244,6 +254,7 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 		return Outcome{}, err
 	}
 	out := Outcome{LifecycleID: a.LifecycleID, STAN: a.Stan}
+	faults := s.Faults()
 	var reply *moov.Message
 	if lose {
 		// The send still goes out and its answer is ignored, so the reversal below races the 0100 as it would after a
@@ -267,6 +278,9 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 	code, _ := reply.GetString(39)
 	approval, _ := reply.GetString(38)
 	out.ResponseCode, out.ApprovalCode = code, approval
+	if faults.DuplicateMessages {
+		s.sendCopy(ctx, req, a.LifecycleID, code, approval)
+	}
 	var approvalPtr *string
 	if approval != "" {
 		approvalPtr = &approval
@@ -276,7 +290,28 @@ func (s *Sim) deliver(ctx context.Context, a db.Authorization, m db.Merchant, lo
 	}); err != nil {
 		slog.Error("could not record the issuer's answer", "lifecycle_id", a.LifecycleID, "err", err)
 	}
+	if faults.SlowRepliesMS > 0 {
+		select {
+		case <-time.After(time.Duration(faults.SlowRepliesMS) * time.Millisecond):
+		case <-ctx.Done():
+		}
+	}
 	return out, nil
+}
+
+// sendCopy sends the answered 0100 again, as a network that duplicates a message would. Only after the first reply: two
+// identical messages in flight on one connection would share a waiter. The first reply stands whatever the copy gets.
+func (s *Sim) sendCopy(ctx context.Context, req *moov.Message, lifecycleID, code, approval string) {
+	reply, err := s.send(ctx, req, s.opts.ReplyTimeout)
+	if err != nil {
+		slog.Warn("duplicate 0100 not answered", "lifecycle_id", lifecycleID, "err", err)
+		return
+	}
+	again, _ := reply.GetString(39)
+	againApproval, _ := reply.GetString(38)
+	if again != code || againApproval != approval {
+		slog.Error("duplicate 0100 answered differently", "lifecycle_id", lifecycleID, "first", code, "copy", again)
+	}
 }
 
 // afterTimeout sends the timeout reversal. Its failures are logged, not returned: the 0100 has gone out, so the timeout

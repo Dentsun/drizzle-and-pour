@@ -57,6 +57,7 @@ type env struct {
 	interchange string                                          // network-sim's interchange mode
 	merchantKey string                                          // the outside shop's acquirer key in DRIZZLE_NETWORK_SIM_MERCHANT_KEYS
 	scripted    map[string][]scriptedReply                      // "METHOD /path" -> its replies in turn, the last repeating; ahead of every other route
+	faults      map[string]any                                  // network-sim's fault switches
 	pour        *closedaytest.Pour
 	pourOps     *pourOpsFake
 	treasury    *treasuryFake
@@ -208,6 +209,13 @@ func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]a
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"mode": e.interchange})
+	case r.URL.Path == "/v1/faults":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if r.Method == "PUT" {
+			e.faults = body
+		}
+		_ = json.NewEncoder(w).Encode(e.faults)
 	case strings.HasPrefix(r.URL.Path, "/v1/settlement-advice/"):
 		date := strings.TrimPrefix(r.URL.Path, "/v1/settlement-advice/")
 		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "net_minor": e.net(date)})
