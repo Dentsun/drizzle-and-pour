@@ -490,3 +490,26 @@ func TestValidateFile_Twice_SameOutcome(t *testing.T) {
 		}
 	})
 }
+
+// The file is all or nothing before anything posts: a file whose bad record sits past the crash point is rejected
+// whole, so no record is stored, the ledger hears nothing and the crash point never fires.
+func TestIngest_CrashBeforeAnyPost_NothingPosted(t *testing.T) {
+	e := newEnv(t)
+	recs := records(t)
+	recs[len(recs)-1].Currency = "EUR"
+	e.cards(t, recs)
+	fired := 0
+	e.a.Crash, e.a.CrashAfter = func(string) { fired++ }, 1
+	e.sim.Serve(day, pourtest.File(t, day, recs, nil))
+	ref := e.mustFetch(t, day)
+	requireBadFile(t, e.validate(ref))
+	if err := e.post(ref); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `select count(*) from clearing_records`); n != 0 {
+		t.Fatalf("%d records stored from a rejected file", n)
+	}
+	if n := len(e.ledger.Captures()) + len(e.ledger.Posts()) + len(e.ledger.Balances()); n != 0 || fired != 0 {
+		t.Fatalf("%d ledger calls and %d crashes for a rejected file, want none", n, fired)
+	}
+}

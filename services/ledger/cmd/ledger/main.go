@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
@@ -65,7 +66,12 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
 	srv := grpcx.NewServer()
-	ledgerv1.RegisterLedgerServiceServer(srv.Server, service.New(pool))
+	ledger := service.New(pool)
+	if cfg.CrashPoint == config.CrashAfterCommitBeforeReply {
+		slog.Warn("ledger: crash point set, the first hold placed exits the process before its reply", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)
+		ledger.AfterPlaceHold = crashpoint.Once(cfg.CrashPoint, cfg.CrashMarker, os.Exit)
+	}
+	ledgerv1.RegisterLedgerServiceServer(srv.Server, ledger)
 
 	// NOT_SERVING until Postgres answers, and again whenever it stops answering.
 	srv.SetServing(ledgerv1.LedgerService_ServiceDesc.ServiceName, false)
