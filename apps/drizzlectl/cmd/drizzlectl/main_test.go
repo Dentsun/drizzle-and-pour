@@ -30,7 +30,12 @@ func TestOpsAuth_DialOpsSendsTheCredentialsFromTheEnvironment(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx, lis) }()
-	t.Cleanup(func() { cancel(); <-done })
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
 
 	check := func() codes.Code {
 		conn, err := dialOps(lis.Addr().String())
