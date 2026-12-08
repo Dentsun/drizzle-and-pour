@@ -2,8 +2,9 @@
 #   make hosted-secrets  the Secret values, written once into deploy/hosted/.secrets/ (Git ignores it); prints the
 #                        basic-auth password once, in the run that generates it
 #   make hosted-render   the VM overlay, rendered offline
-#   make hosted-check    the edge on a k3d cluster: a server dry run, the real apply, then every pod ready
+#   make hosted-check    the edge on a k3d cluster: apply.sh (Secrets, a server dry run, the real apply), then every pod ready
 #   make hosted-down     removes that cluster
+#   make hosted-images   the images the VM install builds (deploy/hosted/install)
 # Read before k8s.mk (the Makefile includes make/*.mk in order), so k8s.mk's variables appear here only inside recipes
 # and recursive (=) variables. No recipe prints a value: lines that touch one start with @.
 HOSTED_SECRETS_DIR ?= deploy/hosted/.secrets
@@ -45,21 +46,27 @@ hosted-secrets:
 hosted-render:
 	kubectl kustomize deploy/hosted
 
-# One k3d cluster at a time: stop the local `drizzle` cluster (make k3d-down) and any Compose stack first. Traefik's
-# CRDs appear a little after the cluster, from a k3s Helm job, so the dry run waits for them. Applying the
-# HelmChartConfig redeploys Traefik, so its rollout is checked last.
+# One k3d cluster at a time: stop the local `drizzle` cluster (make k3d-down) and any Compose stack first. The Secrets,
+# the apply and the wait for every pod are deploy/hosted/install/apply.sh, the script the VM install runs too. It waits
+# for Traefik's CRDs, which appear a little after the cluster, from a k3s Helm job. Applying the HelmChartConfig
+# redeploys Traefik, so its rollout is checked last.
 hosted-check:
 	@for f in pg app edge; do [ -f "$(HOSTED_SECRETS_DIR)/$$f.env" ] || { echo "hosted-check: no $(HOSTED_SECRETS_DIR)/$$f.env; run make hosted-secrets first" >&2; exit 1; }; done
 	$(MAKE) k3d-up K8S_CLUSTER=$(HOSTED_CLUSTER) K3D_CREATE_ARGS='-p 127.0.0.1:$(HOSTED_HTTP_PORT):80@loadbalancer -p 127.0.0.1:$(HOSTED_HTTPS_PORT):443@loadbalancer'
-	$(HOSTED_KUBECTL) wait --for=create --timeout=180s crd/ingressroutes.traefik.io crd/middlewares.traefik.io crd/helmchartconfigs.helm.cattle.io
-	$(HOSTED_KUBECTL) wait --for condition=established --timeout=180s crd/ingressroutes.traefik.io crd/middlewares.traefik.io crd/helmchartconfigs.helm.cattle.io
-	$(MAKE) k8s-secrets K8S_CLUSTER=$(HOSTED_CLUSTER) K8S_PG_ENV=$(HOSTED_SECRETS_DIR)/pg.env K8S_APP_ENV=$(HOSTED_SECRETS_DIR)/app.env
-	$(HOSTED_KUBECTL) -n $(K8S_NS) create secret generic drizzle-edge-auth --from-env-file=$(HOSTED_SECRETS_DIR)/edge.env --dry-run=client -o yaml | $(HOSTED_KUBECTL) apply -f -
-	$(HOSTED_KUBECTL) apply --dry-run=server -k deploy/hosted/k3d
-	$(HOSTED_KUBECTL) -n $(K8S_NS) delete job --all --ignore-not-found
-	$(HOSTED_KUBECTL) apply -k deploy/hosted/k3d
-	$(MAKE) k8s-check K8S_CLUSTER=$(HOSTED_CLUSTER)
+	$(MAKE) certs
+	KUBECTL='$(HOSTED_KUBECTL)' OVERLAY=deploy/hosted/k3d SECRETS_DIR=$(HOSTED_SECRETS_DIR) CERTS_DIR=$(CERTS_DIR) sh deploy/hosted/install/apply.sh
 	$(HOSTED_KUBECTL) -n kube-system rollout status deploy/traefik --timeout=300s
+
+# What the VM install builds and imports (deploy/hosted/install/install-k3s.sh): the images k3d-up builds, less
+# token-deploy, which is Anvil's and has no place in the hosted overlay. Compose only needs the two keys set to read
+# its files, so they are placeholders, as in `make down`; the images hold no key.
+HOSTED_IMAGES = $(filter-out %-token-deploy:latest,$(K8S_IMAGES))
+.PHONY: hosted-images hosted-image-names
+hosted-images:
+	DRIZZLE_PAN_HMAC_KEY=unused DRIZZLE_ACCOUNTS_JWT_KEY=unused docker compose -p drizzle-and-pour $(K8S_BUILD_FILES) build $(patsubst drizzle-and-pour-%:latest,%,$(HOSTED_IMAGES))
+
+hosted-image-names:
+	@echo $(HOSTED_IMAGES)
 
 hosted-down:
 	$(MAKE) k3d-down K8S_CLUSTER=$(HOSTED_CLUSTER)

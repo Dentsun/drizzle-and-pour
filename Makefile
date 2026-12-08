@@ -33,7 +33,7 @@ TEST_TIMEOUT ?= 5m
 .PHONY: help tools lint test
 
 help:
-	@echo "targets: tools lint test certs up down connector connectors demo demo-check gen check-gen test-int test-e2e test-chaos load chain-down signer-image signer-image-arm64 test-int-signer-arm64 test-ui k3d-up k8s-secrets k8s-apply k8s-check k3d-down hosted-secrets hosted-render hosted-check hosted-down"
+	@echo "targets: tools lint test certs up down connector connectors demo demo-check gen check-gen test-int test-e2e test-chaos load chain-down signer-image signer-image-arm64 test-int-signer-arm64 test-ui k3d-up k8s-secrets k8s-apply k8s-check k3d-down hosted-secrets hosted-render hosted-check hosted-down hosted-images"
 
 # buf, sqlc, goose and oapi-codegen need Go 1.26 or newer; go install downloads it unless GOTOOLCHAIN=local.
 tools:
