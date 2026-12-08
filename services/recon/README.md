@@ -58,7 +58,7 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 - `recon_runs`: one row per run, unique on the idempotency key and on (date, run_no), with the block it used and how many exceptions it opened.
 - `pending_items`: the in-flight items each run listed.
 - `exceptions`: unique on (business_date, type, ref), `open` or `resolved` with the operator's note and the resolving key. The detail carries the amounts, for `bank_mismatch` and `backing_shortfall` both sides. Types from recon's checks are in the table above; from events: the `clearing.exception` types (ref `<file_id>:<seq>` for a record, the file ID for `bad_file`), `advice_mismatch`, `liquidity_shortfall`, `network_unconfirmed` (ref empty) and `transfer_failed` (ref the intent key).
-- `inbox`, `outbox`.
+- `inbox`, `outbox`: a daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_RECON_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement, and inbox rows older than `DRIZZLE_RECON_PRUNE_INBOX_AFTER` (default 336h, past any Kafka redelivery, so a redelivered event still finds its row and applies once).
 
 ## Failure modes
 
@@ -79,6 +79,7 @@ INV-8 sums the credit balances of every `customer:` account, sub-accounts includ
 | `DRIZZLE_TREASURY_TARGET` | `localhost:9131` | Treasury gRPC |
 | `DRIZZLE_NETWORK_SIM_URL` | `http://127.0.0.1:8091` | The settlement advice |
 | `DRIZZLE_RECON_BANK_SIM_TARGET` | empty | bank-sim's URL for the bank leg; empty runs without it (INV-8 still runs) |
+| `DRIZZLE_RECON_PRUNE_OUTBOX_AFTER`, `DRIZZLE_RECON_PRUNE_INBOX_AFTER` | `168h`, `336h` | How long outbox and inbox rows are kept before the daily prune deletes them |
 | `DRIZZLE_OPS_USER`, `DRIZZLE_OPS_PASSWORD` | empty (off) | Basic auth on recon's gRPC (`platform/opsauth`, ADR 0104), also sent on the calls to pour. Both or neither; the password is 32 bytes or more. Without them every RPC, health included, answers `Unauthenticated` |
 | `DRIZZLE_OPS_AUTH_REQUIRED` | empty | `1`: recon refuses to start while the ops credentials are unset |
 

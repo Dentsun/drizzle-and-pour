@@ -79,6 +79,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 | `DRIZZLE_POUR_RECON_TARGET` | `localhost:9151` | Recon gRPC, for the day's reconciliation |
 | `DRIZZLE_POUR_NETWORK_CONFIRM_TIMEOUT` | `10m` | A Go duration: how long the close waits for network-sim to confirm the payment |
 | `DRIZZLE_POUR_CLOSE_SCHEDULE` | empty (off) | Cron spec of the `daily-close` Temporal schedule |
+| `DRIZZLE_POUR_PRUNE_OUTBOX_AFTER` | `168h` | How long outbox rows are kept before the daily prune deletes them |
 | `DRIZZLE_POUR_CRASH_POINT`, `_MARKER`, `_AFTER` | empty (off) | Chaos tests only: see Failure modes |
 | `DRIZZLE_OPS_USER`, `DRIZZLE_OPS_PASSWORD` | empty (off) | Basic auth on pour's gRPC (`platform/opsauth`, ADR 0104), also sent on the calls to recon. Both or neither; the password is 32 bytes or more. Without them every RPC, health included, answers `Unauthenticated` |
 | `DRIZZLE_OPS_AUTH_REQUIRED` | empty | `1`: pour refuses to start while the ops credentials are unset |
@@ -88,7 +89,7 @@ The day close clears the day in five steps (ADRs 0064, 0065 and 0066), then sett
 - `clearing_files`: one row per distinct body per date (`unique (business_date, sha256)`), status `received`, `validated`, `rejected` or `processed`; a partial unique index allows one accepted file per date.
 - `clearing_records`: the accepted file's records, unique on `(file_id, seq)`, with `pan_hmac` instead of the card number. `status` is `pending`, `posted` or `unknown_card`; `match_kind` is `matched`, `late`, `force_post` or NULL; `ledger_tx_id` is set once posted.
 - `settlement_batches`: one row per date, with the Temporal run that last wrote it (`run_id`). The money columns (`purchases_minor`, `refunds_minor`, `interchange_minor`, `net_minor`) stay 0 until the net is computed. `advice_net_minor` is the advice's net, `block_reason` is set only while blocked, and `transfer_intent_key` and `tx_hash`, once set, are never cleared, not even by a new run (INV-7). The one exception is an operator's retry: the key moves to the next intent and the old intent's hash is cleared, since treasury keeps it under the old key.
-- `outbox`: events for Debezium.
+- `outbox`: events for Debezium; a daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_POUR_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement.
 
 ## Failure modes
 

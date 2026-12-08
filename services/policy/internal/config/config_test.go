@@ -61,3 +61,26 @@ func TestLoad_AddrAndStuckAfterFromEnv(t *testing.T) {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }
+
+// Retention defaults to ADR 0114's windows; a zero or malformed value is refused.
+func TestLoad_PruneRetention(t *testing.T) {
+	t.Setenv("DRIZZLE_POLICY_PRUNE_INBOX_AFTER", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PruneInboxAfter != 336*time.Hour {
+		t.Errorf("PruneInboxAfter = %v, want 336h", cfg.PruneInboxAfter)
+	}
+	t.Setenv("DRIZZLE_POLICY_PRUNE_INBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneInboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_POLICY_PRUNE_INBOX_AFTER=48h: %v, %v", cfg.PruneInboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_POLICY_PRUNE_INBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_POLICY_PRUNE_INBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_POLICY_PRUNE_INBOX_AFTER", "")
+}

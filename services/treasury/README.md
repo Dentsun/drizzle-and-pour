@@ -24,7 +24,7 @@ One address per customer tells us whose money it is; the sweep is signed by the 
 - `chain_cursor`: the scanner's last block and its hash, per chain.
 - `ramp_orders`: one Ramp order per liquidity key, keyed by `ramp:liq:<date>`, with its fixed `amount_minor`, `status`, counted failures (`attempts`), the operator resume count that last re-armed it (`rearms`), and the provider transfer's nonce and mined hash. The provider transfer itself is a `transfers` row of kind `ramp` under the same key.
 
-The service connects as `treasury_app`, which may update only status, hash, signature, confirmation and block columns, and never deletes a transfer, an attempt or a deposit.
+The service connects as `treasury_app`, which may update only status, hash, signature, confirmation and block columns, and never deletes a transfer, an attempt or a deposit. Its only delete is the outbox prune: a daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement.
 
 ## Transfer flow
 
@@ -105,6 +105,7 @@ A provider transfer that mined and reverted, or ended `unverified`, has used or 
 | `DRIZZLE_TREASURY_EIP712_NAME`, `_VERSION` | `USDC`, `2` | the token's EIP-712 domain; treasury refuses to start when the token reports another |
 | `DRIZZLE_TREASURY_RAMP_PROVIDER_ADDRESS` | empty (ramp off) | the local mock ramp provider, an account Anvil holds unlocked (Compose: account 5, `0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc`); chain 31337 only, never a capital source or the treasury address |
 | `DRIZZLE_TREASURY_RAMP_BANK_SIM_URL` | `http://127.0.0.1:9161` | bank-sim's base URL, debited for each Ramp order (10 s timeout) |
+| `DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER` | `168h` | how long outbox rows are kept before the daily prune deletes them |
 | `DRIZZLE_TREASURY_CRASH_POINT`, `_CRASH_MARKER` | empty | test hook, unset everywhere but `make test-chaos`: `after_submit` exits the process once, after a settlement's transaction reaches the node and before it is recorded as sent; the marker file, required with it, is created first so a restart runs on |
 
 A malformed value stops the service at startup.

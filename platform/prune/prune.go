@@ -35,7 +35,9 @@ type Table struct {
 }
 
 // Outbox prunes the outbox rows created more than after ago.
-func Outbox(after time.Duration) Table { return Table{name: "outbox", after: after, prune: outbox.Prune} }
+func Outbox(after time.Duration) Table {
+	return Table{name: "outbox", after: after, prune: outbox.Prune}
+}
 
 // Inbox prunes the inbox rows handled more than after ago.
 func Inbox(after time.Duration) Table { return Table{name: "inbox", after: after, prune: inbox.Prune} }

@@ -34,6 +34,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/metrics"
@@ -192,6 +193,7 @@ func run(ctx context.Context) error {
 		TaskQueue: transfer.TaskQueue, Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
 		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer, Ramp: rampOn,
 	}))
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter))
 	slog.Info("treasury listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
 		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "ledger", cfg.LedgerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
 	return srv.Serve(ctx, lis)

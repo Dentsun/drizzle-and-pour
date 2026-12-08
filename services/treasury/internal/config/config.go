@@ -13,6 +13,7 @@ import (
 
 	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 )
 
@@ -70,6 +71,9 @@ type Config struct {
 	// RampBankSimURL is bank-sim's base URL, debited for each Ramp order (DRIZZLE_TREASURY_RAMP_BANK_SIM_URL, default
 	// http://127.0.0.1:9161).
 	RampBankSimURL string
+	// PruneOutboxAfter is how long outbox rows are kept before the daily prune deletes them
+	// (DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER, a Go duration, default 168h).
+	PruneOutboxAfter time.Duration
 }
 
 // SignerTLS names treasury's client certificate and key (DRIZZLE_TREASURY_TLS_CERT and _KEY) and the CA the signer's
@@ -135,6 +139,9 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("DRIZZLE_TREASURY_CAPITAL_SOURCES: %q is not a hex address", a)
 		}
 		cfg.CapitalSources = append(cfg.CapitalSources, common.HexToAddress(a))
+	}
+	if cfg.PruneOutboxAfter, err = prune.After("DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER", prune.OutboxAfter); err != nil {
+		return Config{}, err
 	}
 	if cfg.CrashPoint, cfg.CrashMarker, err = crashpoint.Load("DRIZZLE_TREASURY", CrashAfterSubmit); err != nil {
 		return Config{}, err
