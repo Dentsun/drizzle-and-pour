@@ -289,7 +289,7 @@ func TestInstallScript_RunsEveryStepInOrder(t *testing.T) {
 	sb := installSandbox(t, installTools...)
 	// The "download" is a stub kubectl, so the installed k3s answers the apply step's calls too.
 	sha := sb.dir + "/sha.txt"
-	cmd := exec.Command("sha256sum", sb.dir+"/download")
+	cmd := exec.Command("sha256sum", sb.dir+"/download") //nolint:gosec // the test's own stub file
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Skipf("sha256sum: %v", err)
