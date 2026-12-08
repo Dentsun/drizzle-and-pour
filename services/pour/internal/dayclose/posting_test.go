@@ -2,6 +2,8 @@ package dayclose
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -68,16 +70,36 @@ func TestCardNotFound_OnlyThePolicyReason(t *testing.T) {
 	}
 }
 
-func TestRefundEntries_DebitNetworkPayableCreditCustomer(t *testing.T) {
-	got := refundEntries("customer:a:agent:b", 540)
-	if len(got) != 2 {
-		t.Fatalf("%d entries, want 2", len(got))
-	}
-	d, c := got[0], got[1]
-	if d.GetAccountCode() != "network_payable" || d.GetDirection() != ledgerv1.Direction_DIRECTION_DEBIT || d.GetAmountMinor() != 540 {
-		t.Fatalf("debit = %v, want network_payable 540", d)
-	}
-	if c.GetAccountCode() != "customer:a:agent:b" || c.GetDirection() != ledgerv1.Direction_DIRECTION_CREDIT || c.GetAmountMinor() != 540 {
-		t.Fatalf("credit = %v, want customer:a:agent:b 540", c)
+func TestRefundEntries_BalanceWithAndWithoutTakeBack(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		amount, takeBack int64
+		want             []string
+	}{
+		{"no take-back", 100, 0, []string{"DIRECTION_DEBIT network_payable 100", "DIRECTION_CREDIT customer:a:agent:b 100"}},
+		{"part take-back", 100, 2, []string{"DIRECTION_DEBIT network_payable 98", "DIRECTION_DEBIT interchange_revenue 2", "DIRECTION_CREDIT customer:a:agent:b 100"}},
+		{"whole take-back", 1, 1, []string{"DIRECTION_DEBIT interchange_revenue 1", "DIRECTION_CREDIT customer:a:agent:b 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			var debits, credits int64
+			for _, e := range refundEntries("customer:a:agent:b", tc.amount, tc.takeBack) {
+				if e.GetAmountMinor() <= 0 {
+					t.Fatalf("entry %v: the ledger refuses an amount that is not positive", e)
+				}
+				if e.GetDirection() == ledgerv1.Direction_DIRECTION_DEBIT {
+					debits += e.GetAmountMinor()
+				} else {
+					credits += e.GetAmountMinor()
+				}
+				got = append(got, fmt.Sprintf("%s %s %d", e.GetDirection(), e.GetAccountCode(), e.GetAmountMinor()))
+			}
+			if debits != credits {
+				t.Fatalf("INV-1: debits %d, credits %d", debits, credits)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("entries %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

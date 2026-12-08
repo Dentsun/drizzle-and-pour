@@ -31,7 +31,7 @@ Then it checks (`internal/match`, pure functions):
 
 | Check | Exception type, ref |
 | --- | --- |
-| Every posted clearing record has its ledger transaction, whose `network_payable` leg is the amount less interchange (credit) for a purchase, the amount (debit) for a refund | `unmatched_clearing`, `<file_id>:<seq>` |
+| Every posted clearing record has its ledger transaction, whose `network_payable` leg is the amount less interchange (credit) for a purchase, the amount less its take-back (debit) for a refund | `unmatched_clearing`, `<file_id>:<seq>` |
 | Once the net is computed, it equals the advice's net | `advice_mismatch`, empty |
 | A settled day with a positive net has one confirmed transfer, under the batch's intent key, of `net * 10_000` base units to the advice's address | `batch_transfer_mismatch`, the batch's intent key (`settlement:<date>` when it has none) |
 | Assets in base units (INV-9): `chain - ledger` equals what is in flight, where `ledger = (treasury_usdc + deposit_usdc) * 10_000 + dust_base` and `chain = treasury_base + deposit_addresses_base` | `asset_break`, empty |

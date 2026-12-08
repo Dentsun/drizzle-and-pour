@@ -140,7 +140,7 @@ func validate(stored []byte, bodySHA *string, businessDate string) (records []fi
 	if len(body) != tr.RecordCount {
 		return nil, detailRecordCount
 	}
-	var purchases, refunds, interchange int64
+	var purchases, refunds, purchaseIC, takeBacks int64
 	seen := make(map[int32]bool, len(body))
 	records = make([]fileRecord, 0, len(body))
 	for _, line := range body {
@@ -151,32 +151,25 @@ func validate(stored []byte, bodySHA *string, businessDate string) (records []fi
 			return nil, detailRecord
 		}
 		seen[r.Seq] = true
-		// The sums come from an outside file, so each add is checked before it is made.
+		// The sums come from an outside file, so each add is checked before it is made. A refund's interchange is its
+		// take-back (ADR 0099).
+		var ok bool
 		switch r.Kind {
 		case "purchase":
-			if !addChecked(&purchases, r.AmountMinor) {
-				return nil, detailTotals
-			}
+			ok = addChecked(&purchases, r.AmountMinor) && addChecked(&purchaseIC, r.InterchangeMinor)
 		case "refund":
-			if r.InterchangeMinor != 0 {
-				return nil, detailRecord
-			}
-			if !addChecked(&refunds, r.AmountMinor) {
-				return nil, detailTotals
-			}
+			ok = addChecked(&refunds, r.AmountMinor) && addChecked(&takeBacks, r.InterchangeMinor)
 		default:
 			return nil, detailRecord
 		}
-		if !addChecked(&interchange, r.InterchangeMinor) {
+		if !ok {
 			return nil, detailTotals
 		}
 		records = append(records, r)
 	}
-	net := purchases - refunds // both are >= 0, so this cannot overflow
-	if net < math.MinInt64+interchange {
-		return nil, detailTotals
-	}
-	net -= interchange
+	// Every interchange is at most its amount, so each bracket is in [0, MaxInt64] and neither line can overflow.
+	interchange := purchaseIC - takeBacks
+	net := (purchases - purchaseIC) - (refunds - takeBacks)
 	if purchases != tr.PurchasesMinor || refunds != tr.RefundsMinor || interchange != tr.InterchangeMinor || net != tr.NetMinor {
 		return nil, detailTotals
 	}

@@ -267,7 +267,7 @@ func TestPostRecords_Refund_CreditsCustomer(t *testing.T) {
 	e.policy.AddCard(pan.Hash(e.secret, number), "main-account", ledgerID)
 	e.ledger.AddAccount(ledgerID, "customer:a:agent:b")
 	ref := e.accept(t, day, []pourtest.Record{{Seq: 1, LifecycleID: "L-r", Kind: "refund", PAN: number, AmountMinor: 540,
-		Currency: "USD", MCC: "5814", Merchant: "Coffee & Co"}})
+		Currency: "USD", InterchangeMinor: 2, MCC: "5814", Merchant: "Coffee & Co"}})
 	if err := e.post(ref); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestPostRecords_Refund_CreditsCustomer(t *testing.T) {
 	for _, en := range p[0].GetEntries() {
 		entries = append(entries, fmt.Sprintf("%s %s %d", en.GetDirection(), en.GetAccountCode(), en.GetAmountMinor()))
 	}
-	if want := []string{"DIRECTION_DEBIT network_payable 540", "DIRECTION_CREDIT customer:a:agent:b 540"}; !slices.Equal(entries, want) {
+	if want := []string{"DIRECTION_DEBIT network_payable 538", "DIRECTION_DEBIT interchange_revenue 2", "DIRECTION_CREDIT customer:a:agent:b 540"}; !slices.Equal(entries, want) {
 		t.Fatalf("entries %q, want %q", entries, want)
 	}
 	var recordID string
