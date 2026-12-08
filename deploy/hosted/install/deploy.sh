@@ -96,5 +96,6 @@ put "$here/install-k3s.sh" "$DEMO_HOME/bootstrap/install-k3s.sh" 0700
 put "$here/k3s-sha256sum-arm64.txt" "$DEMO_HOME/bootstrap/k3s-sha256sum-arm64.txt" 0644
 
 printf 'step 6/6 install\n'
-ssh_cmd "sudo env DEMO_HOME=$DEMO_HOME DOMAIN=$domain DRIZZLE_REF=$drizzle_ref ALLOWANCE_REF=$allowance_ref SHOP3_REF=$shop3_ref sh $DEMO_HOME/bootstrap/install-k3s.sh" </dev/null
+# A systemd unit, so a dropped connection leaves the install running; --pipe --wait still stream its output here.
+ssh_cmd "sudo systemd-run --quiet --collect --wait --pipe --unit drizzle-install env DEMO_HOME=$DEMO_HOME DOMAIN=$domain DRIZZLE_REF=$drizzle_ref ALLOWANCE_REF=$allowance_ref SHOP3_REF=$shop3_ref sh $DEMO_HOME/bootstrap/install-k3s.sh" </dev/null
 printf 'deploy: done. Public hosts: https://drizzle.%s, https://allowance.%s, https://shop.%s\n' "$domain" "$domain" "$domain"

@@ -32,8 +32,11 @@ case " $* " in
 esac
 case "$*" in
 *"get secret "*)
-	case " $STUB_EXISTING " in *" $last "*) exit 0 ;; esac
-	exit 1 ;;
+	[ -z "$STUB_API_ERROR" ] || { echo "error: the server is not reachable" >&2; exit 1; }
+	sec=""; prev=""
+	for a in "$@"; do [ "$prev" = secret ] && sec=$a; prev=$a; done
+	case " $STUB_EXISTING " in *" $sec "*) echo "secret/$sec" ;; esac
+	exit 0 ;;
 *"create secret"*) echo "kind: Secret # from a stub" ;;
 *"apply -f -"* | *"exec -i"*) sed 's/^/IN: /' >>"$STUB_LOG" ;;
 esac
@@ -312,7 +315,7 @@ func TestInstallScript_RunsEveryStepInOrder(t *testing.T) {
 		t.Errorf("ran steps %q, want %q", got, want)
 	}
 	inOrder(t, calls,
-		"CALL curl ", "CALL systemctl enable --now k3s", "CALL apt-get install", "CALL systemctl enable --now docker", "CALL git -C "+sb.dir+"/home/repos/drizzle-and-pour fetch",
+		"CALL curl ", "CALL systemctl restart k3s", "CALL apt-get -o DPkg::Lock::Timeout=600 install", "CALL systemctl enable --now docker", "CALL git -C "+sb.dir+"/home/repos/drizzle-and-pour fetch",
 		"CALL make -C "+sb.dir+"/home/repos/drizzle-and-pour hosted-images", "CALL make -C "+sb.dir+"/home/repos/allowance images", "CALL make -C "+sb.dir+"/home/repos/shop3 image",
 		"CALL docker save -o ", "CALL k3s ctr -n k8s.io images import ", "CALL k3s kubectl wait --for=create", "CALL k3s kubectl apply --dry-run=server", "CALL k3s kubectl -n drizzle rollout restart deployment/shop3")
 	for _, want := range []string{"fetch -q --depth 1 origin v1", "fetch -q --depth 1 origin v2", "fetch -q --depth 1 origin v3",
@@ -598,6 +601,37 @@ func TestApplyScript_AllowanceSecretIsTheFileOrGeneratedOnce(t *testing.T) {
 	}
 }
 
+// A kubectl error on the existence check is not "the Secret is missing": generating a new master key would orphan every
+// sealed wallet key.
+func TestApplyScript_APIErrorIsNotAMissingSecret(t *testing.T) {
+	for _, app := range []string{"allowance", "shop3"} {
+		sb := applySandbox(t)
+		sb.setEnv("STUB_API_ERROR=1")
+		out, calls, err := sb.run(installDir+"/apply.sh", []string{"APPS=" + app})
+		if err == nil {
+			t.Errorf("%s: apply.sh passed although `get secret` failed:\n%s", app, out)
+		}
+		if strings.Contains(calls, "create secret generic allowance-secrets") || strings.Contains(calls, "create secret generic shop3-app") || strings.Contains(calls, "exec -i") {
+			t.Errorf("%s: a Secret or role was generated after an API error:\n%s", app, calls)
+		}
+	}
+}
+
+// A pod that cannot start for a missing Secret key shows as CreateContainerConfigError; a failed pod list is a failure too.
+func TestApplyScript_ReadyStepFailsOnConfigErrorsAndListErrors(t *testing.T) {
+	sb := applySandbox(t)
+	sb.write(sb.stubs+"/kubectl", strings.Replace(stubScript, "case \" $* \" in\n", "case \"$*\" in\n*\"get pods -A\"*) echo \"drizzle  pour-1  0/1  CreateContainerConfigError  0  1m\"; exit 0 ;; esac\ncase \" $* \" in\n", 1), 0o755)
+	out, _, err := sb.run(installDir+"/apply.sh", nil)
+	if err == nil || !strings.Contains(out, "CreateContainerConfigError") {
+		t.Errorf("a CreateContainerConfigError pod passed: %v\n%s", err, out)
+	}
+	sb = applySandbox(t)
+	sb.write(sb.stubs+"/kubectl", strings.Replace(stubScript, "case \" $* \" in\n", "case \"$*\" in\n*\"get pods -A\"*) exit 1 ;; esac\ncase \" $* \" in\n", 1), 0o755)
+	if out, _, err = sb.run(installDir+"/apply.sh", nil); err == nil {
+		t.Errorf("a failed pod list passed:\n%s", out)
+	}
+}
+
 // --- deploy.sh ---
 
 func deploySandbox(t *testing.T) (*sandbox, []string) {
@@ -643,7 +677,7 @@ func TestDeployScript_CopiesSecretsOnStdinWithMode0600(t *testing.T) {
 		}
 	}
 	inOrder(t, calls, "CALL make -C ", "CALL ssh -i key-path ubuntu@vm sudo install -d -m 0700", "CALL ssh -i key-path ubuntu@vm sudo sh -c 'umask 077; cat > /opt/drizzle-demo/secrets/pg.env",
-		"CALL ssh -i key-path ubuntu@vm sudo sh -c 'umask 077; cat > /opt/drizzle-demo/bootstrap/install-k3s.sh", "CALL ssh -i key-path ubuntu@vm sudo env DEMO_HOME=/opt/drizzle-demo DOMAIN=example.test DRIZZLE_REF=v1 ALLOWANCE_REF=v2 SHOP3_REF=v3 sh /opt/drizzle-demo/bootstrap/install-k3s.sh")
+		"CALL ssh -i key-path ubuntu@vm sudo sh -c 'umask 077; cat > /opt/drizzle-demo/bootstrap/install-k3s.sh", "CALL ssh -i key-path ubuntu@vm sudo systemd-run --quiet --collect --wait --pipe --unit drizzle-install env DEMO_HOME=/opt/drizzle-demo DOMAIN=example.test DRIZZLE_REF=v1 ALLOWANCE_REF=v2 SHOP3_REF=v3 sh /opt/drizzle-demo/bootstrap/install-k3s.sh")
 }
 
 func TestDeployScript_RefusesWhatItCannotUse(t *testing.T) {

@@ -65,7 +65,8 @@ umask 077
 # secret NAMESPACE NAME ENVFILE creates or updates a Secret from an env file; no value reaches argv or the terminal.
 secret() { k -n "$1" create secret generic "$2" "--from-env-file=$3" --dry-run=client -o yaml | k apply -f - >/dev/null; }
 need() { [ -f "$1" ] || die "no $1: run make hosted-secrets (and make certs) first"; }
-exists() { k -n "$1" get secret "$2" >/dev/null 2>&1; }
+# A kubectl error stops the script (set -e is off inside `if !`, so the die is explicit); only an empty answer means missing.
+exists() { found=$(k -n "$1" get secret "$2" -o name --ignore-not-found) || die "cannot ask the cluster whether Secret $2 exists"; [ -n "$found" ]; }
 
 # render DIR prints the kustomization with the host suffix replaced. Only `.localhost` changes, never a bare
 # `localhost`, which the base uses for Kafka's quorum and the probes. A placeholder that survives stops the apply.
@@ -206,7 +207,9 @@ YAML
 }
 
 step_ready() {
-	if k get pods -A --no-headers | grep -E 'CrashLoopBackOff|ImagePullBackOff|ErrImagePull'; then die "pods above are failing"; fi
+	# A file, not a pipe: a failed pod list must stop the script, and sh has no pipefail.
+	k get pods -A --no-headers >"$work/pods"
+	if grep -E 'CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|Error' "$work/pods"; then die "pods above are failing"; fi
 }
 
 check_inputs

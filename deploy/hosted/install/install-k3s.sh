@@ -6,7 +6,7 @@
 # that only apply.sh reads. Run by Denton only; agents test it with DRY_RUN=1 and stubs.
 set -eu
 
-# Pinned versions. K3S_VERSION is the version k3d runs locally; the binary's sha256 is the k3s-arm64 line of that
+# Pinned versions. K3S_VERSION is the version last checked against k3d (make hosted-check); the binary's sha256 is the k3s-arm64 line of that
 # release's sha256sum-arm64.txt, kept beside this script. Docker is the Ubuntu package (docker.io), not Docker's own
 # repository: its version moves with the distro, and the build only needs the CLI, compose and buildx.
 K3S_VERSION=${K3S_VERSION:-v1.35.5+k3s1}
@@ -129,7 +129,9 @@ ExecStart=$BIN_DIR/k3s server
 WantedBy=multi-user.target
 EOF
 	systemctl daemon-reload
-	systemctl enable --now k3s
+	# enable --now leaves a running k3s on its old binary; KillMode=process keeps the pods up through the restart.
+	systemctl enable k3s
+	systemctl restart k3s
 	tries=0
 	until "$BIN_DIR/k3s" kubectl wait --for=condition=Ready node --all --timeout=10s >/dev/null 2>&1; do
 		tries=$((tries + 1))
@@ -139,9 +141,10 @@ EOF
 }
 
 step_docker() {
-	DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null
+	# A fresh cloud VM runs unattended-upgrades for the first minutes and holds the dpkg lock; wait for it.
+	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update -qq </dev/null
 	# shellcheck disable=SC2086
-	DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $APT_PACKAGES </dev/null
+	DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -qq $APT_PACKAGES </dev/null
 	systemctl enable --now docker
 	docker compose version >/dev/null || die "docker compose is missing: the package docker-compose-v2 did not give it"
 	docker buildx version >/dev/null || die "docker buildx is missing: the package docker-buildx did not give it"
@@ -168,6 +171,9 @@ step_repos() {
 
 # The VM is arm64 and builds natively. IMAGE_PLATFORM is given so Allowance's Makefile never needs Go on the VM.
 step_images() {
+	# This script comes from the operator's tree and the Makefile from DRIZZLE_REF; a ref older than this change lacks the targets.
+	make -n -C "$DRIZZLE_DIR" hosted-image-names >/dev/null 2>&1 ||
+		die "drizzle-and-pour $DRIZZLE_REF has no hosted-image-names target: use a ref that contains the hosted install (ADR 0103)"
 	make -C "$DRIZZLE_DIR" hosted-images
 	make -C "$ALLOWANCE_DIR" images IMAGE_TAG=latest IMAGE_PLATFORM=linux/arm64
 	make -C "$SHOP3_DIR" image

@@ -42,7 +42,7 @@ deploy/hosted/install/deploy.sh           --drizzle-ref <ref> --allowance-ref <r
 8. `import`: `docker save` to one file, then `k3s ctr -n k8s.io images import`. There is no registry and no registry token.
 9. `apply`: `apply.sh`, below.
 
-`apply.sh` is the step `make hosted-check` runs on k3d too, so what k3d proves is what the VM runs. `DRY_RUN=1 sh apply.sh` lists its steps. On the VM it gets `HOSTED_DOMAIN` and both apps; on k3d it gets neither.
+`apply.sh` is the step `make hosted-check` runs on k3d too, so what k3d proves about the manifests and this script is what the VM runs. The install runs as the systemd unit `drizzle-install`, so a dropped SSH connection does not stop it: `journalctl -u drizzle-install` shows its output, and a re-run starts it again. `DRIZZLE_REF` must contain the `hosted-images` and `hosted-image-names` targets; the images step stops with a message if it does not. A kubectl error while `apply.sh` checks for an existing Secret stops it; it never reads that as "missing". `DRY_RUN=1 sh apply.sh` lists its steps. On the VM it gets `HOSTED_DOMAIN` and both apps; on k3d it gets neither.
 
 1. `crds`: waits for Traefik's CRDs, which k3s installs a little after it starts.
 2. `secrets`: Secrets `drizzle-pg`, `drizzle-app`, `drizzle-edge-auth`, `drizzle-chain` and `mtls-certs`, each created from its file with `create --dry-run=client | apply`.
@@ -55,7 +55,7 @@ The host names in every manifest end in the placeholder suffix `.localhost`. `ap
 
 ## The pin
 
-`K3S_VERSION` at the top of `install-k3s.sh` is `v1.35.5+k3s1`, the version k3d runs locally. `k3s-sha256sum-arm64.txt` is the `k3s-arm64` line of that release's `sha256sum-arm64.txt`, copied, not typed. To check it, download that file from the release page and compare the line. To change the pin, change both together. The script never runs `get.k3s.io`, whose installer is not pinned, so it writes the systemd unit itself, modelled on the one that installer writes.
+`K3S_VERSION` at the top of `install-k3s.sh` is `v1.35.5+k3s1`, the version last checked against k3d (`make hosted-check` runs the k3s that k3d defaults to, so k3d proves the manifests and `apply.sh`, not the k3s version). `k3s-sha256sum-arm64.txt` is the `k3s-arm64` line of that release's `sha256sum-arm64.txt`, copied, not typed. To check it, download that file from the release page and compare the line. To change the pin, change both together. The script never runs `get.k3s.io`, whose installer is not pinned, so it writes the systemd unit itself, modelled on the one that installer writes.
 
 ## Tests
 
