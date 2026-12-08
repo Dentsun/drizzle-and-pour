@@ -7,11 +7,9 @@ package chaos
 
 import (
 	"context"
-	"errors"
 	"math/big"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,31 +38,9 @@ const (
 // treasury, of net*10_000 base units, whose hash is the one treasury and pour name (INV-7). The trial balance is zero
 // and recon finds nothing.
 func TestChaos_TreasuryKilledAfterSubmit_OneTransfer(t *testing.T) {
-	if os.Getenv(harness.ExternalEnv) == "1" {
-		t.Skip("host mode only: the harness must own treasury's process to kill and restart it")
-	}
-	marker := filepath.Join(t.TempDir(), "treasury-crashed")
-	// Every host process inherits these; only treasury reads them.
-	t.Setenv("DRIZZLE_TREASURY_CRASH_POINT", "after_submit")
-	t.Setenv("DRIZZLE_TREASURY_CRASH_MARKER", marker)
-
+	s, marker := startCrashing(t, "DRIZZLE_TREASURY", "after_submit")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	s, err := harness.Start(ctx)
-	cancel()
-	switch {
-	case errors.Is(err, harness.ErrInfraDown) && os.Getenv("CI") == "":
-		t.Skip(err)
-	case err != nil:
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Stop)
-	t.Cleanup(func() {
-		if t.Failed() {
-			s.Dump(os.Stderr)
-		}
-	})
-	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Minute)
-	err = s.FundTreasury(ctx, floatCents)
+	err := s.FundTreasury(ctx, floatCents)
 	cancel()
 	if err != nil {
 		t.Fatal(err)

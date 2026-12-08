@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -50,7 +49,7 @@ func TestChaos_LedgerKilledAfterCommit_RetryReturnsStoredHold(t *testing.T) {
 			}
 		}
 	}
-	k.checkBooks(t)
+	checkBooks(t, k.s)
 }
 
 // The same burst on one card: after the crash, the restart and every retry, the card's account holds exactly the
@@ -68,7 +67,7 @@ func TestChaos_LedgerKilledAfterCommit_NoDuplicateHoldOnTheCard(t *testing.T) {
 		}
 	}
 	k.wantHeldExactlyApproved(t, c, "after the retries")
-	k.checkBooks(t)
+	checkBooks(t, k.s)
 }
 
 type tap struct {
@@ -90,29 +89,7 @@ type ledgerKill struct {
 // and waits until card-auth's void loop has released every hold the network was not told about.
 func ledgerKillBurst(t *testing.T, cards, tapsPerCard int) *ledgerKill {
 	t.Helper()
-	if os.Getenv(harness.ExternalEnv) == "1" {
-		t.Skip("host mode only: the harness must own the ledger's process to kill and restart it")
-	}
-	marker := filepath.Join(t.TempDir(), "ledger-crashed")
-	// Every host process inherits these; only the ledger reads them.
-	t.Setenv("DRIZZLE_LEDGER_CRASH_POINT", "after_commit_before_reply")
-	t.Setenv("DRIZZLE_LEDGER_CRASH_MARKER", marker)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	s, err := harness.Start(ctx)
-	cancel()
-	switch {
-	case errors.Is(err, harness.ErrInfraDown) && os.Getenv("CI") == "":
-		t.Skip(err)
-	case err != nil:
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Stop)
-	t.Cleanup(func() {
-		if t.Failed() {
-			s.Dump(os.Stderr)
-		}
-	})
+	s, marker := startCrashing(t, "DRIZZLE_LEDGER", "after_commit_before_reply")
 	k := &ledgerKill{s: s}
 
 	// An unfunded card answers 51 only once the ledger itself refused it: the probe for card-auth's way to the ledger.
@@ -148,7 +125,7 @@ func ledgerKillBurst(t *testing.T, cards, tapsPerCard int) *ledgerKill {
 		t.Fatalf("the crashed tap %s was approved: the ledger replied after the crash point", k.crashed)
 	}
 
-	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	err = s.Restart(ctx, "ledger")
 	cancel()
 	if err != nil {
@@ -273,16 +250,16 @@ func (k *ledgerKill) wantHeldExactlyApproved(t *testing.T, c harness.Customer, w
 	}
 }
 
-// checkBooks, called after the last write, wants the trial balance at zero and the restarted ledger's own invariant
-// check, one that began after every tap and retry, to pass (INV-1 to INV-4).
-func (k *ledgerKill) checkBooks(t *testing.T) {
+// checkBooks, called after the last write, wants the trial balance at zero and the ledger's own invariant check, one
+// that began after every write, to pass (INV-1 to INV-4).
+func checkBooks(t *testing.T, s *harness.Stack) {
 	t.Helper()
-	if tb := k.s.TrialBalance(t); !tb.GetBalanced() {
+	if tb := s.TrialBalance(t); !tb.GetBalanced() {
 		t.Error("the trial balance is not zero (INV-2)")
 	}
 	// The job checks every interval, so one starts within an interval from now; the margin lets it finish.
 	time.Sleep(harness.InvariantInterval + 15*time.Second)
-	if inv, checked := load.ParseInvariants(k.s.LedgerMetrics(t)); !checked || !inv.OK || inv.Failures != 0 {
+	if inv, checked := load.ParseInvariants(s.LedgerMetrics(t)); !checked || !inv.OK || inv.Failures != 0 {
 		t.Errorf("the ledger's invariants %+v (checked %v), want ledger_invariant_ok 1 and no failed check", inv, checked)
 	}
 }
