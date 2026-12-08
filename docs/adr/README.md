@@ -151,7 +151,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0113 CI shape: a fast job on dev, Docker suites on main (supersedes the trigger rule of 0026)
 - 0114 Prune retention for outbox and inbox rows
 - 0115 Fault switches: slow replies, duplicate messages and the mock ramp (builds on 0048)
-- 0116 Reservation tombstone for a release that arrives before its authorize (builds on 0037)
+- 0116 Reservation tombstone for a release that arrives before its authorize (builds on 0037; closes the ADR 0045 known gap)
 - 0117 Dev key files are owner-only
 - 0118 Acquirer token retry resends the stored 0100 (builds on 0050 and 0106)
 - 0119 Same-card burst: the race test splits at the production budgets (supersedes 0109's production-budget race assertion)

@@ -29,7 +29,7 @@ const listAccountHoldsAfter = `-- name: ListAccountHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = $1 and id > $2
-   and ($3::text is null or status = $3)
+   and ($3::text is null and status <> 'pending' or status = $3)
  order by id limit $4::int
 `
 
@@ -81,7 +81,7 @@ const listAccountHoldsBefore = `-- name: ListAccountHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = $1 and id < $2
-   and ($3::text is null or status = $3)
+   and ($3::text is null and status <> 'pending' or status = $3)
  order by id desc limit $4::int
 `
 
@@ -366,7 +366,7 @@ const listHoldsAfter = `-- name: ListHoldsAfter :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > $1
-   and ($2::text is null or status = $2)
+   and ($2::text is null and status <> 'pending' or status = $2)
  order by id limit $3::int
 `
 
@@ -376,6 +376,7 @@ type ListHoldsAfterParams struct {
 	PageSize int32
 }
 
+// The hold listings leave out pending rows: no hold has landed for them yet.
 func (q *Queries) ListHoldsAfter(ctx context.Context, arg ListHoldsAfterParams) ([]Hold, error) {
 	rows, err := q.db.Query(ctx, listHoldsAfter, arg.After, arg.Status, arg.PageSize)
 	if err != nil {
@@ -411,7 +412,7 @@ const listHoldsBefore = `-- name: ListHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < $1
-   and ($2::text is null or status = $2)
+   and ($2::text is null and status <> 'pending' or status = $2)
  order by id desc limit $3::int
 `
 

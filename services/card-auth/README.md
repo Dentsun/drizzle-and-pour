@@ -21,7 +21,7 @@ The ISO 8583 endpoint. Turns 0100 (authorizations and incrementals), 0400 and 08
 ## Responses
 
 - Format error (a missing required field, an unknown DE48, an unparseable frame): 30. No row, no event.
-- Policy declines: 14 unknown card, 62 inactive, 54 expired, 12 currency, 57 category or merchant, 61 limit. Declined before policy: DE3 other than `000000` is 12, a zero amount is 13. A request policy calls invalid, or a reason with no code, is 96.
+- Policy declines: 14 unknown card, 62 inactive, 54 expired, 12 currency, 57 category or merchant, 61 limit, 05 when the void of a timed-out tap reached policy before that tap's authorize (`LIFECYCLE_REVERSED`). Declined before policy: DE3 other than `000000` is 12, a zero amount is 13. A request policy calls invalid, or a reason with no code, is 96.
 - Ledger refusals: 51 no funds; 05 for a reversed lifecycle, a missing hold or an ended hold; 96 for anything else. The reservation is given back first.
 - 05 without a row, event or call to policy or the ledger: a second base 0100 on a lifecycle that already has a base authorization. A declined first attempt does not block a retry with a new STAN; a first attempt that is in flight, `void_pending`, `voided` or approved does, so a retry after a 91 must reuse its STAN.
 - 05 for an incremental from another card than the lifecycle's, or on a lifecycle with no approved base. The reservation is given back and `IncrementHold` is not called.
@@ -48,7 +48,7 @@ At the production budgets the line does not yet fit a 20-tap burst inside the de
 - Crash after the hold but before the reply: a network retry or a reversal (through the stale takeover) resolves it, because both paths are keyed by lifecycle ID and STAN; the void loop handles only rows already marked `void_pending`.
 - Panic in a handler: logged (type and stack only), no reply, the connection survives.
 - Shutdown: new messages are dropped, handlers in flight get up to 5 s, then the server closes and the void loop stops. Handler goroutines are unbounded and connections have no read idle timeout (both inherited from `platform/iso8583`, ADR 0046).
-- Known leaks: a stale `in_flight` row with no retry is not swept, and a `policy.Release` that overtakes its `Authorize` leaves a reservation counted (ADR 0045).
+- Known leak: a stale `in_flight` row with no retry is not swept. (A `policy.Release` that overtakes its `Authorize` no longer leaves a reservation counted: closed by ADR 0116.)
 - Nothing logs, returns in an error or puts on a span the card number, its hash or a raw message.
 
 ## Run it

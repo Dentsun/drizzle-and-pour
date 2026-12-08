@@ -184,19 +184,21 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 
 ## Holds
 
-A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the two voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, and a void with no hold writes nothing); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
+A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, on a `pending` row when there is no hold yet); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
 
-A hold is `active` or has ended in one of three final states: `reversed` (a full release, or a tombstone left by a release that arrived first), `captured` (a final capture) or `expired` (`ExpireHolds`). A hold starts active, or reversed when it is a tombstone; only an active hold changes, and every transition says `where status = 'active'` under the hold's row lock (INV-6). Active goes to a final state exactly once; a final hold never changes again, whatever calls follow.
+A hold is `active` or has ended in one of three final states: `reversed` (a full release, or a tombstone left by a release that arrived first), `captured` (a final capture) or `expired` (`ExpireHolds`). A hold starts active, or reversed when it is a tombstone; only an active hold changes, and every transition says `where status = 'active'` under the hold's row lock (INV-6), except the two that end a `pending` row (below). Active goes to a final state exactly once; a final hold never changes again, whatever calls follow.
+
+A `pending` row is not a hold yet: an increment void that arrived before any hold leaves one (zero amounts, the borrowed `suspense` account) to carry the increment's `tombstone`. The late `PlaceHold` takes it over (`where status = 'pending'`: real account, amount, expiry, status `active`), keeping the tombstone, so the late increment fails; a base release turns it into an ordinary `reversed` tombstone. Every other call treats it as no hold: `IncrementHold` answers `HOLD_NOT_FOUND`, `CaptureHold` force-posts, `ReleaseHold` names no hold in its reply, and `ListHolds` leaves it out.
 
 A partial release and a void of one increment lower `authorized_minor` and `held_minor` together. A full release leaves `authorized_minor` as it was and sets `held_minor` to 0.
 
 | Call | Key | Effect |
 | --- | --- | --- |
-| `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold, then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
+| `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold (or takes over a `pending` row), then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
 | `IncrementHold` | `inc:<lifecycle_id>:<DE11>` | Same conditional update, then `authorized` and `held` rise by the amount. A `tombstone` event under the key means `LIFECYCLE_REVERSED`; on a hold that is not active (including a whole-lifecycle tombstone) the answer is `HOLD_NOT_ACTIVE`. |
 | `ReleaseHold`, no `increment_key` | any | Amount 0 or at least the remaining held: full release, status `reversed`. Otherwise partial: `authorized` and `held` fall, the hold stays active. An over-large amount is clamped. |
 | `ReleaseHold`, `increment_key` set | any | Releases only that increment's stored amount (the request's `amount_minor` is ignored), clamped to what remains held; the hold stays active. An increment is voided once per hold (ADR 0037): the first void's `reverse` row carries `voids_key` = the increment key, and a later void of it under another release key releases nothing, changes nothing and returns the hold as it is, also when the hold has ended. If the increment never landed, nothing is released, a `tombstone` event under the increment's key makes a late `IncrementHold` fail, and this holds even when the hold has ended. The void's own key is always recorded as a `reverse` event (amount 0 when nothing is released), so reusing it for a plain release replays the void. |
-| `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: nothing is written and the call succeeds with no `hold` in the response, so a base authorization still on its way is not blocked (ADR 0018). |
+| `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: a `pending` row (zero amounts) with the void's `reverse` row (`voids_key` set) and the increment's `tombstone`; the call succeeds with no `hold` in the response, and a repeat answers the same. A base authorization still on its way is not blocked (ADR 0018): it takes the row over, and the late increment then fails `LIFECYCLE_REVERSED`. The `holds.lifecycle_id` unique index orders this void against a racing `PlaceHold` or base release, as it does the base tombstone. |
 
 How the calls stay correct:
 
@@ -243,8 +245,7 @@ Both lock the hold row first; the second one waits and then sees the first one's
 
 Shortcuts (holds):
 
-- A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
-- `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
+- `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone or `pending` row borrows the seeded `suspense` account. Neither is active, so it counts in no balance. Its `expires_at` is database time and means nothing until a `PlaceHold` takes a `pending` row over.
 
 The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the hold properties reuse it.
 
@@ -268,6 +269,7 @@ Both are funds-checked like an `adjustment` (the debited account's `posted - hel
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
 - `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
 - One void per increment: migration `db/migrations/00002_one_void_per_increment.sql` adds `hold_events.voids_key` and a unique index on `(hold_id, voids_key)`, so voiding an increment twice under two release keys releases its money once (ADR 0037).
+- A void that overtakes both the base hold and its increment: migration `db/migrations/00004_pending_hold.sql` adds the `pending` hold status, so the late increment holds nothing and the late base hold still lands (`TestReleaseHold_IncrementVoidBeforeHold_LateIncrementHoldsNothing`, `_RepeatIsIdempotent`, `TestReleaseHold_IncrementVoidRacesIncrement_OneOutcome`).
 - Five events through the outbox, written in the same transaction as the change.
 - `TrialBalance`, `GetBalance(as_of)` and keyset-paged `ListTransactions` and `ListHolds`.
 - `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the seven property tests.
