@@ -199,8 +199,8 @@ func TestAuth_SameCardBurst_VoidMarkWaitReported(t *testing.T) {
 	t.Logf("void marks: %d; waited longer for a connection than for the statement: %d", marks, connLonger)
 }
 
-// readTapTrace returns the spans of a 0100's trace once every call card-auth made shows its server side, or was cut,
-// and the trace has stopped changing.
+// readTapTrace returns the spans of a 0100's trace once every call card-auth made shows its server side or errored, and
+// the trace has stopped changing: an errored call may never have reached the server, so only stability ends that wait.
 func readTapTrace(t *testing.T, lifecycleID string) []harness.Span {
 	t.Helper()
 	n, since := -1, time.Time{}
