@@ -44,9 +44,16 @@ func (q *cardQueue) enter(ctx context.Context, card string) (leave func(), err e
 	l.n++
 	q.mu.Unlock()
 
+	leave = func() { <-l.turn; q.out(card, l) }
+	// A free turn is taken even when ctx has ended, so the head of a line never loses a coin toss with ctx.Done.
 	select {
 	case l.turn <- struct{}{}:
-		return func() { <-l.turn; q.out(card, l) }, nil
+		return leave, nil
+	default:
+	}
+	select {
+	case l.turn <- struct{}{}:
+		return leave, nil
 	case <-ctx.Done():
 		q.out(card, l)
 		return nil, ctx.Err()

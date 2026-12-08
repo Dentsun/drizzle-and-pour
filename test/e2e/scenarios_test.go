@@ -156,6 +156,9 @@ func TestScenario_RaceLastFunds_AtMostOneApprovalAtProductionBudgets(t *testing.
 	requireProductionBudgets(t)
 	cust, steps, counts := raceLastFunds(t)
 	t.Logf("codes at production budgets: %v", counts)
+	if counts["00"] == 0 {
+		t.Log("WARNING: no tap approved; the card's leader itself ran out of deadline")
+	}
 	if steps != 20 || counts["00"] > 1 || counts["00"]+counts["51"]+counts["91"] != 20 {
 		t.Errorf("%d taps with codes %v, want at most one 00 and every other tap 51 or 91", steps, counts)
 	}

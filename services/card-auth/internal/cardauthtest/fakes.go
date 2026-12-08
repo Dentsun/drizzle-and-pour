@@ -180,6 +180,8 @@ type FakeLedger struct {
 	placeHolds []*ledgerv1.PlaceHoldRequest
 	increments []*ledgerv1.IncrementHoldRequest
 	releases   []*ledgerv1.ReleaseHoldRequest
+
+	placing, peakPlacing int // PlaceHold calls in flight, and the most at once
 }
 
 // StartFakeLedger serves a FakeLedger with the given available funds in minor units.
@@ -240,6 +242,9 @@ func (f *FakeLedger) PlaceHolds() []*ledgerv1.PlaceHoldRequest {
 	return append([]*ledgerv1.PlaceHoldRequest(nil), f.placeHolds...)
 }
 
+// PeakPlaceHolds is the most PlaceHold calls that were in flight at once.
+func (f *FakeLedger) PeakPlaceHolds() int { f.mu.Lock(); defer f.mu.Unlock(); return f.peakPlacing }
+
 func (f *FakeLedger) Increments() []*ledgerv1.IncrementHoldRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -273,7 +278,10 @@ func (f *FakeLedger) enter(ctx context.Context, method string) (after time.Durat
 func (f *FakeLedger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
 	f.mu.Lock()
 	f.placeHolds = append(f.placeHolds, req)
+	f.placing++
+	f.peakPlacing = max(f.peakPlacing, f.placing)
 	f.mu.Unlock()
+	defer func() { f.mu.Lock(); f.placing--; f.mu.Unlock() }()
 	after, err := f.enter(ctx, "PlaceHold")
 	if err != nil {
 		return nil, err

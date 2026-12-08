@@ -35,8 +35,10 @@ func tally(codes []string) map[string]int {
 func TestAuth_SameCardBurst_WaitersStayOutOfPolicy(t *testing.T) {
 	e := newEnv(t, 500, roomyOptions())
 	release := make(chan struct{})
-	var calls atomic.Int32
+	var calls, inPolicy, peak atomic.Int32
 	e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
+		storeMax(&peak, inPolicy.Add(1))
+		defer inPolicy.Add(-1)
 		if calls.Add(1) == 1 {
 			<-release
 		}
@@ -47,15 +49,78 @@ func TestAuth_SameCardBurst_WaitersStayOutOfPolicy(t *testing.T) {
 
 	eventually(t, "every tap claimed", func() bool { return e.rowCount() == 20 })
 	eventually(t, "the first tap in policy", func() bool { return calls.Load() >= 1 })
-	time.Sleep(50 * time.Millisecond) // time for any tap not held back to reach policy
-	inPolicy := len(e.policy.AuthorizeRequests())
 	close(release)
+	counts := tally(<-done)
 
-	if inPolicy != 1 {
-		t.Errorf("%d taps reached policy while the first was in it, want 1", inPolicy)
+	if p := peak.Load(); p != 1 {
+		t.Errorf("%d taps in policy at once, want 1", p)
 	}
-	if counts := tally(<-done); counts["00"] != 1 || counts["51"] != 19 {
+	if counts["00"] != 1 || counts["51"] != 19 {
 		t.Errorf("reply codes %v, want one 00 and nineteen 51", counts)
+	}
+}
+
+func storeMax(peak *atomic.Int32, n int32) {
+	for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+	}
+}
+
+// A tap whose turn would come with less than a policy budget left cannot finish its calls: it is answered 91 when
+// that time comes, without calling policy.
+func TestAuth_SameCardBurst_TapOutOfTimeInLineMakesNoCall(t *testing.T) {
+	opts := roomyOptions()
+	opts.Deadline, opts.PolicyBudget, opts.LedgerBudget = 300*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
+	e := newEnv(t, 1_000_000, opts)
+	e.policy.SetDelay(time.Second) // the leader holds the line until its policy budget ends
+	leader, follower := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}, tap{lifecycle: lc(2), stan: stanOf(2), amount: 450}
+
+	led := make(chan string, 1)
+	go func() {
+		r, err := trySend(e.client(), leader.msg(), 5*time.Second)
+		c, _ := replyCodes(r, err)
+		led <- c
+	}()
+	eventually(t, "the leader to reach policy", func() bool { return len(e.policy.AuthorizeRequests()) == 1 })
+
+	if c := code(e.send(e.client(), follower.msg())); c != "91" {
+		t.Errorf("tap out of time in line: code %s, want 91", c)
+	}
+	<-led
+	if got := len(e.policy.AuthorizeRequests()); got != 1 {
+		t.Errorf("%d Authorize calls, want only the leader's", got)
+	}
+}
+
+// A tap refused by a rule that needs no call does not wait behind the card's leader.
+func TestAuth_SameCardBurst_RuleRefusalSkipsTheLine(t *testing.T) {
+	e := newEnv(t, 1_000_000, roomyOptions())
+	release := make(chan struct{})
+	e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
+		<-release
+		return &policyv1.AuthorizeResponse{Approved: true, AccountId: "acct-1", LedgerAccountId: "ledger-1", DecisionId: "dec-1"}, nil
+	})
+	leader := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}
+	led := make(chan string, 1)
+	go func() {
+		r, err := trySend(e.client(), leader.msg(), 5*time.Second)
+		c, _ := replyCodes(r, err)
+		led <- c
+	}()
+	eventually(t, "the leader to reach policy", func() bool { return len(e.policy.AuthorizeRequests()) == 1 })
+
+	wrongKind := tap{lifecycle: lc(2), stan: stanOf(2), amount: 450, procCode: "200000"}
+	zero := tap{lifecycle: lc(3), stan: stanOf(3)}
+	for _, p := range []struct {
+		tap  tap
+		want string
+	}{{wrongKind, "12"}, {zero, "13"}} {
+		if c := code(e.send(e.client(), p.tap.msg())); c != p.want {
+			t.Errorf("lifecycle %s behind a leader in policy: code %s, want %s at once", p.tap.lifecycle, c, p.want)
+		}
+	}
+	close(release)
+	if c := <-led; c != "00" {
+		t.Errorf("leader code %s, want 00", c)
 	}
 }
 
@@ -116,6 +181,9 @@ func TestAuth_SameCardTwoInstances_DatabaseRefusesSecondApproval(t *testing.T) {
 	}
 	if a := len(e.outbox("card.authorized")); a != 1 {
 		t.Errorf("%d card.authorized events, want 1", a)
+	}
+	if p := e.ledger.PeakPlaceHolds(); p < 2 {
+		t.Errorf("at most %d PlaceHold calls at once, want 2: each instance's leader in the ledger together", p)
 	}
 }
 
