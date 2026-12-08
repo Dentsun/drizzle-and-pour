@@ -194,16 +194,7 @@ Running it again is safe. Sign-up replays by email, the bank transfer, the coffe
 
 `docs/hosting.md` is the convention; `deploy/hosted` is the overlay (see its [README](deploy/hosted/README.md)). One command takes a bare Ubuntu arm64 VM to Drizzle, Allowance and Shop3 on one k3s node: `deploy/hosted/install/deploy.sh` ([install README](deploy/hosted/install/README.md)), after `make hosted-secrets` writes the Secrets and prints the basic-auth password once. A host where k3s does not fit runs the same stack on Compose behind Caddy (`deploy/hosted/compose/install.sh`).
 
-What is reachable from outside:
-
-| Path | Access |
-| --- | --- |
-| The dashboard, `accounts-api`, and the acquirer API on `network-sim` (`/v1/acquirer/`) | Public. The acquirer API wants a merchant's API key; sign-up and log-in are rate limited |
-| Grafana | Public and read-only: visitors are anonymous Viewers, with no log-in. The dashboards are at `https://grafana.drizzle.<domain>` |
-| The Temporal UI, the rest of `network-sim` (its control API), and the dashboard's `/ops` | Basic auth, one password |
-| `pour` and `recon` (ops gRPC), `ledger`, `policy`, `card-auth`, `signer`, `treasury`, `bank-sim`, Postgres, Kafka | No route. The ops gRPC checks basic auth inside the service |
-
-The table in `docs/hosting.md` is the only list of exposed paths, and `test/k8s` fails when the manifests and that table differ. A nightly job resets the demo databases and seeds Ada's story, and a second one sends load. The k3d check, the VM install, Let's Encrypt and the Base Sepolia settlement have not been run, and `docs/hosting.md` lists what else.
+Public: the dashboard, `accounts-api`, the acquirer API on `network-sim` and read-only Grafana. Behind one basic-auth password: the Temporal UI, the rest of `network-sim` and the dashboard's `/ops`. No route: everything else, with the ops gRPC of `pour` and `recon` checking basic auth inside the service. The table in `docs/hosting.md` is the only list of exposed paths (read it for the detail), and `test/k8s` fails when the manifests and that table differ. A nightly job resets the demo databases and seeds Ada's story, and a second one sends load. The k3d check, the VM install, Let's Encrypt and the Base Sepolia settlement have not been run, and `docs/hosting.md` lists what else.
 
 ## Stack
 
@@ -211,7 +202,7 @@ Go monorepo, PostgreSQL, gRPC, Kafka with a transactional outbox, Temporal workf
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, sub-accounts and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `make test-chaos` runs the crash tests on a fresh stack: it kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second) and checks that the money still moves once. `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and names only tests that exist. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)); run them locally before every pull request into `dev`. Locally: `make tools` once, then `make check-gen` (generated code is current), `make lint`, `make test`. `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`. The Drizzle services run as containers with `make up STACKS="postgres kafka temporal obs services"` (opt-in; see [deploy/compose](deploy/compose/README.md)), and `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios (cards, sub-accounts and clearing) against them. `make test-e2e` alone starts the services itself, with Postgres, Kafka, Temporal and the observability stack in Compose. `make test-chaos` runs the crash tests on a fresh stack: it kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second) and checks that the money still moves once. `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist. `drizzlectl close-day` closes a business day by hand: it cuts the clearing file at network-sim and has `pour` post it.
 
 ## Roadmap
 

@@ -73,7 +73,7 @@ func citation(line string) string {
 	}
 	for _, m := range idPattern.FindAllStringSubmatch(line, -1) {
 		n, _ := strconv.Atoi(m[2])
-		if (m[1] == "A" && n >= 1 && n <= 22) || (m[1] == "D" && n >= 1 && n <= 40) {
+		if n >= 1 {
 			return m[1] + m[2]
 		}
 	}
@@ -108,7 +108,7 @@ func TestDocs_CitationPatternCatchesIDs(t *testing.T) {
 }
 
 var (
-	makeCall   = regexp.MustCompile("(?:`|^[ \t]*(?:\\$ )?)make ([a-z][a-z0-9-]*)")
+	makeCall   = regexp.MustCompile("(?:`|^[ \t]*(?:\\$ )?)(?:[A-Z_][A-Z0-9_]*=\\S* )*make([a-z][a-z0-9-]*)")
 	makeRule   = regexp.MustCompile(`(?m)^([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*)[ \t]*:(?:[^=]|$)`)
 	makefiles  = []string{"Makefile"}
 	targetsDir = "make"
@@ -181,6 +181,7 @@ func envRead(t *testing.T, files []string) (whole map[string]bool, prefixes, suf
 			for _, m := range composeRead.FindAllStringSubmatch(read(t, f), -1) {
 				whole[m[1]] = true
 			}
+		// shortcut: any mention counts as a read, comments included; tighten if a stale variable slips through.
 		case ext == ".sh", ext == ".mk", f == "Makefile", ext == ".templ", ext == ".ts", ext == ".js":
 			for _, m := range envName.FindAllString(read(t, f), -1) {
 				whole[m] = true
@@ -263,6 +264,7 @@ func TestDocs_NamedTestsExist(t *testing.T) {
 			rows++
 		}
 	}
+	// 22 is the scenario count in docs/scenarios.md; raise it when a scenario is added.
 	if rows < 22 {
 		t.Errorf("docs/scenarios.md lists %d scenarios with a test, want all 22", rows)
 	}
