@@ -64,10 +64,10 @@ func TestDevCA_KeyFilesAreOwnerOnly(t *testing.T) {
 	t.Cleanup(func() { chmod = restore })
 
 	dir := filepath.Join(t.TempDir(), "dev")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// A leaf left by an interrupted run of the world-readable version: it must be tightened too.
+	// A directory and a leaf left by an older or interrupted run: both must be tightened too.
 	if err := os.WriteFile(filepath.Join(dir, "signer-key.pem"), []byte("stale"), 0o644); err != nil { //nolint:gosec // the stale file under test
 		t.Fatal(err)
 	}
