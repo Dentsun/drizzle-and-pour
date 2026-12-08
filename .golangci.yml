@@ -6,6 +6,7 @@ run:
     - integration
     - e2e
     - chaos
+    - k3d
 
 linters:
   default: none
