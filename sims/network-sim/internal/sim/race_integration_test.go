@@ -32,6 +32,7 @@ func TestCaptureRacingReversal_NeverBothRecorded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t, 2*time.Second)
 			e.issuer.Handle = networksimtest.Decline("00")
+			held, release := tc.pause(t, e) // before the first send: the issuer reads Handle unguarded by the test
 			id := e.auth(t, 450).LifecycleID
 			final := true
 			capture := func() error {
@@ -44,7 +45,6 @@ func TestCaptureRacingReversal_NeverBothRecorded(t *testing.T) {
 				first, second = capture, reverse
 			}
 
-			held, release := tc.pause(t, e)
 			firstCall := start(first)
 			waitUntil(t, held, nil)
 			waiting := lockWaiters(t, e)
