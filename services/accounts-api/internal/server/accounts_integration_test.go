@@ -130,6 +130,75 @@ func TestAccountTransactions_NewestFirstWithActiveHoldsOnFirstPage(t *testing.T)
 	}
 }
 
+func TestAccountTransactions_DateFilterPassesThrough(t *testing.T) {
+	e := newEnv(t)
+	alice := e.signUp(t, "ka", "alice@example.com")
+	bearer := e.login(t, "alice@example.com")
+	code := "customer:" + alice.AccountId.String()
+	byDate := map[string]string{}
+	for _, d := range []string{"2026-12-01", "2026-12-03", "2026-12-04", "2026-12-06"} {
+		byDate[d] = e.ledger.FundOn(t, code, 100, d).Id
+		time.Sleep(2 * time.Millisecond) // uuidv7 orders by millisecond
+	}
+	read := func(query string) api.ActivityPage {
+		t.Helper()
+		var p api.ActivityPage
+		path := "/v1/accounts/" + alice.AccountId.String() + "/transactions" + query
+		if err := json.Unmarshal([]byte(e.mustDo(t, http.StatusOK, "GET", path, bearer, "", "")), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dates := func(p api.ActivityPage) []string {
+		var out []string
+		for _, tx := range p.Transactions {
+			out = append(out, tx.BusinessDate)
+		}
+		return out
+	}
+	if got := dates(read("?from=2026-12-03&to=2026-12-04")); fmt.Sprint(got) != "[2026-12-04 2026-12-03]" {
+		t.Fatalf("from and to: %v, want the 4th and the 3rd, both included", got)
+	}
+	if got := dates(read("?from=2026-12-04")); fmt.Sprint(got) != "[2026-12-06 2026-12-04]" {
+		t.Fatalf("from only: %v", got)
+	}
+	if got := dates(read("?to=2026-12-01")); fmt.Sprint(got) != "[2026-12-01]" {
+		t.Fatalf("to only: %v", got)
+	}
+	// The cursor continues inside the range: the next page holds the rest of it, and no cursor ends it.
+	first := read("?from=2026-12-03&limit=2")
+	if first.NextCursor == nil || len(first.Transactions) != 2 || first.Transactions[0].Id.String() != byDate["2026-12-06"] {
+		t.Fatalf("first page %+v, want the 6th and the 4th and a cursor", first)
+	}
+	second := read("?from=2026-12-03&limit=2&cursor=" + *first.NextCursor)
+	if second.NextCursor != nil || fmt.Sprint(dates(second)) != "[2026-12-03]" {
+		t.Fatalf("second page %v cursor %v, want only the 3rd and no cursor", dates(second), second.NextCursor)
+	}
+	if got := read("?from=2026-12-07"); len(got.Transactions) != 0 {
+		t.Fatalf("a range after every posting listed %v", dates(got))
+	}
+	for _, q := range []string{"?from=2026-12-05&to=2026-12-01", "?from=yesterday", "?to=2026-13-01", "?from=2026-12-05T00:00:00Z"} {
+		e.mustDo(t, http.StatusBadRequest, "GET", fmt.Sprintf("/v1/accounts/%s/transactions%s", alice.AccountId, q), bearer, "", "")
+	}
+}
+
+func TestSubaccountTransactions_DateFilterPassesThrough(t *testing.T) {
+	e := newEnv(t)
+	c, a := e.botFor(t, "alice")
+	e.postClearing(t, subCode(c, a), "000000000000061", 100) // business date 2026-12-05, like the sub-account's funding
+	path := subaccountPath(a) + "/transactions"
+	all, _ := e.activity(t, c, path)
+	if len(all.Transactions) < 2 {
+		t.Fatalf("%d transactions before filtering, want the funding and the clearing", len(all.Transactions))
+	}
+	for query, want := range map[string]int{"?from=2026-12-05&to=2026-12-05": len(all.Transactions), "?to=2026-12-04": 0, "?from=2026-12-06": 0} {
+		if page, _ := e.activity(t, c, path+query); len(page.Transactions) != want {
+			t.Errorf("%s: %d transactions, want %d", query, len(page.Transactions), want)
+		}
+	}
+	e.mustDo(t, http.StatusBadRequest, "GET", path+"?from=2026-12-06&to=2026-12-05", c.Token, "", "")
+}
+
 func TestAccountTransactions_RefusesBadLimitAndCursor(t *testing.T) {
 	e := newEnv(t)
 	c := e.signUp(t, "k", "x@example.com")

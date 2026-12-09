@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Event is one outbox row. ID is the consumer's dedupe key, AggregateType picks the topic
@@ -55,4 +57,27 @@ func Insert(ctx context.Context, tx pgx.Tx, e Event) error {
 		return fmt.Errorf("outbox: insert %s: %w", e.ID, err)
 	}
 	return nil
+}
+
+// Prune deletes the rows created before before, at most batch rows per statement, each statement its own transaction,
+// so no long lock is held. It returns how many rows it deleted. The connector reads only the write-ahead log, so a
+// delete publishes nothing (ADR 0114).
+func Prune(ctx context.Context, pool *pgxpool.Pool, before time.Time, batch int) (int64, error) {
+	if batch < 1 {
+		return 0, fmt.Errorf("outbox: prune batch %d, want at least 1", batch)
+	}
+	var total int64
+	for {
+		// shortcut: no index on created_at, so each batch rescans the rows earlier batches deleted and a run costs about the
+		// square of its rows; add an index or a keyset on the primary key when a day's prune deletes millions.
+		tag, err := pool.Exec(ctx,
+			`delete from outbox where id in (select id from outbox where created_at < $1 limit $2)`, before, batch)
+		if err != nil {
+			return total, fmt.Errorf("outbox: prune: %w", err)
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < int64(batch) {
+			return total, nil
+		}
+	}
 }

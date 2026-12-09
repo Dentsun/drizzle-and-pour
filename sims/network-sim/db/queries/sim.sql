@@ -79,6 +79,13 @@ update payment_tokens set used_at = @now
    and checkout_session_id = @checkout_session_id and currency = @currency and max_amount_minor >= @amount_minor
 returning pan, expiry;
 
+-- name: StoreTokenRequest :exec
+update authorizations set request = @request, token_hash = @token_hash, call_hash = @call_hash
+ where lifecycle_id = @lifecycle_id;
+
+-- name: GetTokenAuthorization :one
+select * from authorizations where token_hash = @token_hash and call_hash = @call_hash;
+
 -- name: GetPaymentToken :one
 select * from payment_tokens where token_hash = @token_hash;
 
@@ -138,8 +145,10 @@ update clearing_records r set interchange_minor = u.fee
 from (select unnest(@ids::bigint[]) as id, unnest(@fees::bigint[]) as fee) u
 where r.id = u.id and r.interchange_minor is null;
 
--- name: AnsweredReversals :many
-select new_total_minor from reversals where lifecycle_id = @lifecycle_id and status = 'answered' and response_code = '00';
+-- name: StandingReversals :many
+-- Approved reversals, and those still on the wire: the issuer may approve one after a capture has checked.
+select new_total_minor from reversals
+where lifecycle_id = @lifecycle_id and (status = 'sent' or (status = 'answered' and response_code = '00'));
 
 -- name: InsertClearingFile :exec
 insert into clearing_files (business_date, source, bytes, sha256, record_count, purchases_minor, refunds_minor, interchange_minor, net_minor, created_at)

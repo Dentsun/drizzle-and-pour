@@ -1,4 +1,4 @@
-// Package metrics exports the settlement figures the Grafana dashboards and alerts read, from pour's own batches. Names
+// Package metrics exports the settlement and clearing figures the Grafana dashboards and alerts read, from pour's own tables. Names
 // carry no unit option, so the Collector keeps them as written.
 package metrics
 
@@ -32,11 +32,35 @@ type Source interface {
 	RecentNets(ctx context.Context, limit int) ([]Net, error)
 	// OldestUnsettled is when the oldest batch that is not settled was created; false when every batch is settled.
 	OldestUnsettled(ctx context.Context) (time.Time, bool, error)
+	// ClearingByMatchKind counts the clearing records of a business date (YYYY-MM-DD) by the ledger's match kind; a
+	// record with none (a refund, an unknown card, one not yet posted) counts under "none". A kind with no record is absent.
+	ClearingByMatchKind(ctx context.Context, date string) (map[string]int64, error)
 }
 
-// Register exports drizzle_settlement_net_minor{business_date} and drizzle_settlement_pending_seconds. A read that
-// fails reports nothing, never a zero: zero would say every day is settled.
+// matchKinds is the fixed label set of drizzle_clearing_records, so the series count never grows with the data.
+var matchKinds = []string{"matched", "late", "force_post", "none"}
+
+// Register exports drizzle_settlement_net_minor{business_date}, drizzle_settlement_pending_seconds and
+// drizzle_clearing_records{match_kind}. A read that fails reports nothing, never a zero: zero would say every day is
+// settled.
 func Register(meter metric.Meter, src Source, clk clock.Clock) error {
+	if _, err := meter.Int64ObservableGauge("drizzle_clearing_records",
+		metric.WithDescription("Clearing records of the current business date by match kind; none covers refunds, unknown cards and records not yet posted."),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			ctx, cancel := context.WithTimeout(ctx, readTimeout)
+			defer cancel()
+			counts, err := src.ClearingByMatchKind(ctx, clk.Now().Format(time.DateOnly))
+			if err != nil {
+				slog.Warn("clearing records metric", "err", err)
+				return nil
+			}
+			for _, k := range matchKinds {
+				o.Observe(counts[k], metric.WithAttributes(attribute.String("match_kind", k)))
+			}
+			return nil
+		})); err != nil {
+		return err
+	}
 	if _, err := meter.Int64ObservableGauge("drizzle_settlement_net_minor",
 		metric.WithDescription("Net the network is paid for each of the last business dates, in cents."),
 		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
@@ -79,6 +103,26 @@ type Store struct{ pool *pgxpool.Pool }
 
 // NewStore returns a Source over pour's database.
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+
+// ClearingByMatchKind implements Source. Records exist only for an accepted file, so a date whose file was rejected
+// or never arrived counts nothing.
+func (s *Store) ClearingByMatchKind(ctx context.Context, date string) (map[string]int64, error) {
+	rows, err := s.pool.Query(ctx, `select coalesce(r.match_kind, 'none'), count(*) from clearing_records r join clearing_files f on f.id = r.file_id where f.business_date = $1 group by 1`, date)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var kind string
+		var n int64
+		if err := rows.Scan(&kind, &n); err != nil {
+			return nil, err
+		}
+		out[kind] = n
+	}
+	return out, rows.Err()
+}
 
 // RecentNets implements Source.
 func (s *Store) RecentNets(ctx context.Context, limit int) ([]Net, error) {

@@ -30,6 +30,11 @@ spec:
                 secretKeyRef:
                   name: drizzle-pg
                   key: DRIZZLE_RECON_PG_PASSWORD
+            - name: DRIZZLE_RECON_METRICS_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: drizzle-pg
+                  key: DRIZZLE_RECON_METRICS_PG_PASSWORD
             - name: DRIZZLE_KAFKA_BROKERS
               value: kafka:9092
             - name: DRIZZLE_LEDGER_TARGET

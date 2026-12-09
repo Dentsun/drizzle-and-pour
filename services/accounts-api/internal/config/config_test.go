@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // setRequired sets every required variable to a valid value; a test then overrides the one it checks.
@@ -124,4 +125,43 @@ func TestLoad_IPBurst(t *testing.T) {
 	if cfg, err := Load(); err != nil || cfg.IPBurst != 500 {
 		t.Fatalf("IPBurst = %d (%v), want 500", cfg.IPBurst, err)
 	}
+}
+
+// Retention defaults to ADR 0114's windows; a zero or malformed value is refused.
+func TestLoad_PruneRetention(t *testing.T) {
+	setRequired(t)
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER", "")
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PruneOutboxAfter != 168*time.Hour {
+		t.Errorf("PruneOutboxAfter = %v, want 168h", cfg.PruneOutboxAfter)
+	}
+	if cfg.PruneInboxAfter != 336*time.Hour {
+		t.Errorf("PruneInboxAfter = %v, want 336h", cfg.PruneInboxAfter)
+	}
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneOutboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER=48h: %v, %v", cfg.PruneOutboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER", "")
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER", "48h")
+	if cfg, err := Load(); err != nil || cfg.PruneInboxAfter != 48*time.Hour {
+		t.Errorf("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER=48h: %v, %v", cfg.PruneInboxAfter, err)
+	}
+	for _, bad := range []string{"0s", "168"} {
+		t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER=%q was accepted", bad)
+		}
+	}
+	t.Setenv("DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER", "")
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/mtls"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/chain"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/treasury/internal/metrics"
@@ -149,12 +150,13 @@ func run(ctx context.Context) error {
 		Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
 	})
 	rampOn := cfg.RampProvider != (common.Address{})
+	var mock *ramp.Mock
 	if rampOn {
 		if err := checkRamp(callCtx, eth, cfg.RampProvider, treasury); err != nil {
 			return err
 		}
 		acts.Unlocked = evm
-		mock, err := ramp.NewMock(cfg.ChainID, pool, evm, acts, cfg.RampProvider, cfg.USDC, treasury, clk)
+		mock, err = ramp.NewMock(cfg.ChainID, pool, evm, acts, cfg.RampProvider, cfg.USDC, treasury, clk)
 		if err != nil {
 			return err
 		}
@@ -190,8 +192,9 @@ func run(ctx context.Context) error {
 	srv := grpcx.NewServer()
 	treasuryv1.RegisterTreasuryServiceServer(srv.Server, service.New(pool, evm, tc, service.Options{
 		TaskQueue: transfer.TaskQueue, Treasury: treasury, Token: cfg.USDC, Confirmations: cfg.Confirmations,
-		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer, Ramp: rampOn,
+		BufferMinor: cfg.BufferMinor, Clock: clk, Signer: signer, Ramp: rampOn, RampMock: mock,
 	}))
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter))
 	slog.Info("treasury listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User,
 		"temporal", cfg.TemporalTarget, "signer", cfg.SignerTarget, "ledger", cfg.LedgerTarget, "chain_id", cfg.ChainID, "treasury", treasury.Hex())
 	return srv.Serve(ctx, lis)

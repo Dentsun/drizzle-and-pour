@@ -23,6 +23,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/activity"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/server"
@@ -83,8 +84,9 @@ func run(ctx context.Context) error {
 	}
 	defer func() { _ = treasuryConn.Close() }()
 
+	clk := clock.System()
 	srv, err := server.New(pool, ledgerv1.NewLedgerServiceClient(conn), treasuryv1.NewTreasuryServiceClient(treasuryConn),
-		cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clock.System(), server.Edge{TrustedProxies: cfg.TrustedProxies, IPBurst: cfg.IPBurst})
+		cfg.JWTKey, cfg.PANKey, cfg.BankWebhookSecret, clk, server.Edge{TrustedProxies: cfg.TrustedProxies, IPBurst: cfg.IPBurst})
 	if err != nil {
 		return err
 	}
@@ -132,6 +134,7 @@ func run(ctx context.Context) error {
 		stopped <- err
 	}()
 	go func() { stopped <- kafka.Run(ctx, in, activity.New(pool).Handle) }()
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter), prune.Inbox(cfg.PruneInboxAfter))
 	first := <-stopped
 	cancel()
 	if second := <-stopped; first == nil {

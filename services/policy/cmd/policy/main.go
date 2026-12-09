@@ -21,6 +21,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/consumer"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/service"
@@ -69,7 +70,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Addr, err)
 	}
-	policy := service.New(pool, clock.System())
+	clk := clock.System()
+	policy := service.New(pool, clk)
 	if err := policy.RegisterStuckGauge(gootel.Meter("services/policy"), cfg.StuckAfter); err != nil {
 		return err
 	}
@@ -82,6 +84,7 @@ func run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go reportHealth(ctx, srv, pool)
+	go prune.Daily(ctx, pool, clk, prune.Inbox(cfg.PruneInboxAfter))
 	slog.Info("policy listening", "addr", lis.Addr().String(), "topics", consumer.Topics, "group", consumer.Name, "database", cfg.PG.Database, "user", cfg.PG.User)
 	stopped := make(chan error, 2)
 	go func() { stopped <- srv.Serve(ctx, lis) }()

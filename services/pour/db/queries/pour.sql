@@ -69,10 +69,13 @@ update clearing_records set status = 'unknown_card', updated_at = @now
 where id = @id and status = 'pending';
 
 -- name: ListAcceptedRecords :many
-select r.* from clearing_records r
+-- The date and the lifecycle each narrow the records when given; the service requires at least one of them.
+select r.*, f.business_date from clearing_records r
 join clearing_files f on f.id = r.file_id
-where f.business_date = @business_date and f.status in ('validated', 'processed')
-order by r.seq;
+where f.status in ('validated', 'processed')
+  and (sqlc.narg('business_date')::date is null or f.business_date = sqlc.narg('business_date'))
+  and (sqlc.narg('lifecycle_id')::text is null or r.lifecycle_id = sqlc.narg('lifecycle_id'))
+order by f.business_date, r.seq;
 
 -- name: SumRecords :one
 -- The day's money from the records that reached the ledger, and how many records are not settled yet. The interchange

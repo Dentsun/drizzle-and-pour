@@ -83,7 +83,7 @@ flowchart LR
 
 Only the main calls are drawn. Left out to keep the picture readable: `accounts-api` asks `treasury` for deposit addresses, `treasury` posts to the ledger and uses `bank-sim` for the ramp, `pour` calls `policy`, `recon` reads from `treasury`, and the apps also call `pour` and fund accounts in the ledger as an operator.
 
-Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim`, the dashboard sends its Add funds transfers to `bank-sim` and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
+Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim` and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
 
 ## Drizzle: one tap
 
@@ -95,6 +95,7 @@ sequenceDiagram
   participant L as ledger
   N->>C: 0100 authorization request
   C->>C: claim the dedupe row (DE32, DE11, DE7)
+  C->>C: wait in the card's line until its earlier taps are done
   C->>P: Authorize (card, limits, category)
   P-->>C: approved, ledger account
   C->>L: PlaceHold (funds checked in the same statement)
@@ -199,7 +200,7 @@ Go monorepo, PostgreSQL 18, gRPC with Buf, Kafka with a transactional outbox and
 
 ## Checks
 
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)). Run them locally before every pull request into `dev`:
+CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) gives a pull request into `dev` the fast jobs: generated code, lint and unit tests. A release pull request into `main`, and a manual run (`workflow_dispatch`), adds the Docker integration suite. `buf breaking` runs against `main` only and never blocks ([ADR 0113](docs/adr/0113-ci-fast-job-on-dev-docker-suites-on-main.md), which amends [ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)). Run all of them locally before every pull request into `dev`:
 
 - `make tools` once, then `make check-gen` (generated code is current), `make lint` and `make test`.
 - `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.

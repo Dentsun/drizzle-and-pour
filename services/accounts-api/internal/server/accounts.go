@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -112,7 +113,7 @@ func (s *Server) writeAccount(w http.ResponseWriter, r *http.Request, account db
 
 // ListAccountTransactions returns the account's active holds (first page only) and its posted transactions, newest first.
 func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListAccountTransactionsParams) {
-	limit, cursor, ok := activityPaging(w, params.Limit, params.Cursor)
+	page, ok := readActivityPaging(w, params.Limit, params.Cursor, params.From, params.To)
 	if !ok {
 		return
 	}
@@ -120,27 +121,45 @@ func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	s.writeActivity(w, r, account.LedgerAccountID, ledgerCode(account.ID), limit, cursor, account.Mode != usdcVisible)
+	s.writeActivity(w, r, account.LedgerAccountID, ledgerCode(account.ID), page, account.Mode != usdcVisible)
 }
 
-// activityPaging reads and checks the limit and cursor of an activity list.
-func activityPaging(w http.ResponseWriter, limitParam *int, cursorParam *string) (limit int, cursor string, ok bool) {
-	limit = defaultPageLimit
+// activityPaging is what an activity list asks for: a page size, where it starts, and the business dates (YYYY-MM-DD,
+// either may be empty) the transactions must fall within.
+type activityPaging struct {
+	limit    int
+	cursor   string
+	from, to string
+}
+
+// readActivityPaging reads and checks the limit, cursor and date range of an activity list.
+func readActivityPaging(w http.ResponseWriter, limitParam *int, cursorParam *string, fromParam, toParam *api.ActivityFrom) (p activityPaging, ok bool) {
+	p.limit = defaultPageLimit
 	if limitParam != nil {
-		limit = *limitParam
+		p.limit = *limitParam
 	}
 	if cursorParam != nil {
-		cursor = *cursorParam
+		p.cursor = *cursorParam
 	}
-	if limit < 1 || limit > maxPageLimit {
+	if p.limit < 1 || p.limit > maxPageLimit {
 		writeError(w, http.StatusBadRequest, "invalid_request", "limit must be 1 to 200")
-		return 0, "", false
+		return p, false
 	}
-	if _, err := uuid.Parse(cursor); cursor != "" && err != nil {
+	if _, err := uuid.Parse(p.cursor); p.cursor != "" && err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "cursor is not one this API issued")
-		return 0, "", false
+		return p, false
 	}
-	return limit, cursor, true
+	if fromParam != nil {
+		p.from = fromParam.Format(time.DateOnly)
+	}
+	if toParam != nil {
+		p.to = toParam.Format(time.DateOnly)
+	}
+	if p.from != "" && p.to != "" && p.from > p.to {
+		writeError(w, http.StatusBadRequest, "invalid_request", "from must not be after to")
+		return p, false
+	}
+	return p, true
 }
 
 // publicType is the posting type as the API names it. The ledger keeps its stored names (ADR 0077). In usd mode a
@@ -161,13 +180,13 @@ func publicType(stored string, usd bool) string {
 
 // writeActivity lists a ledger account's active holds (first page only) and posted transactions, newest first. code is
 // the account's ledger code, which says which entries of a transaction are its own; usd names the postings for usd mode.
-func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, limit int, cursor string, usd bool) {
+func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAccountID uuid.UUID, code string, paging activityPaging, usd bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
 	defer cancel()
 	ledgerID := ledgerAccountID.String()
 	page := api.ActivityPage{Holds: []api.Hold{}, Transactions: []api.Transaction{}}
 	txs, err := s.ledger.ListTransactions(ctx, &ledgerv1.ListTransactionsRequest{
-		AccountId: ledgerID, NewestFirst: true, Limit: int32(limit), PageToken: cursor, //nolint:gosec // limit is 1 to 200
+		AccountId: ledgerID, NewestFirst: true, Limit: int32(paging.limit), PageToken: paging.cursor, From: paging.from, To: paging.to, //nolint:gosec // limit is 1 to 200
 	})
 	if err != nil {
 		ledgerFailure("ledger list transactions", err).write(w)
@@ -190,7 +209,7 @@ func (s *Server) writeActivity(w http.ResponseWriter, r *http.Request, ledgerAcc
 	// Read after the transactions, in its own snapshot: a hold captured between the two reads drops out of both lists
 	// for one refresh, where the other order would list it twice (ADR 0041).
 	var active []*ledgerv1.Hold
-	if cursor == "" {
+	if paging.cursor == "" {
 		holds, err := s.ledger.ListHolds(ctx, &ledgerv1.ListHoldsRequest{
 			AccountId: ledgerID, NewestFirst: true, Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, Limit: maxActiveHolds,
 		})

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -248,13 +249,21 @@ func signalUnavailable(businessDate string, err error) error {
 	return status.Error(codes.Unavailable, "could not signal the day close; retry")
 }
 
-// ListClearingRecords returns the records of the date's accepted file in seq order.
+// ListClearingRecords returns the records of the date's accepted file in seq order, or, with a lifecycle, that
+// payment's records from every accepted file (the date then narrows them). Without a lifecycle the date is required.
 func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClearingRecordsRequest) (*pourv1.ListClearingRecordsResponse, error) {
-	date, err := parseDate(req.GetBusinessDate())
-	if err != nil {
-		return nil, err
+	var params db.ListAcceptedRecordsParams
+	if lc := req.GetLifecycleId(); lc != "" {
+		params.LifecycleID = &lc
 	}
-	rows, err := db.New(s.pool).ListAcceptedRecords(ctx, date)
+	if d := req.GetBusinessDate(); d != "" || params.LifecycleID == nil {
+		date, err := parseDate(d)
+		if err != nil {
+			return nil, err
+		}
+		params.BusinessDate = pgtype.Date{Time: date, Valid: true}
+	}
+	rows, err := db.New(s.pool).ListAcceptedRecords(ctx, params)
 	if err != nil {
 		return nil, internal("list clearing records", err)
 	}
@@ -263,7 +272,7 @@ func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClear
 		out[i] = &pourv1.ClearingRecord{
 			FileId: r.FileID.String(), Seq: r.Seq, LifecycleId: r.LifecycleID, Kind: r.Kind, AmountMinor: r.AmountMinor,
 			Currency: r.Currency, InterchangeMinor: r.InterchangeMinor, Final: r.Final, Status: r.Status,
-			MatchKind: deref(r.MatchKind), LedgerTransactionId: deref(r.LedgerTxID),
+			MatchKind: deref(r.MatchKind), LedgerTransactionId: deref(r.LedgerTxID), BusinessDate: r.BusinessDate.Format(dateLayout),
 		}
 	}
 	return &pourv1.ListClearingRecordsResponse{Records: out}, nil

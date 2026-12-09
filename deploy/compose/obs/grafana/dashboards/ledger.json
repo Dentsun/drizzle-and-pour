@@ -392,8 +392,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Outbox lag",
-      "description": "Age of the oldest unpublished outbox row. No service exports this yet, so the panel stays empty until one does; the Outbox stuck alert reads the same series.",
+      "title": "Active holds and overdrawn accounts",
+      "description": "Holds not yet captured, reversed or expired, and customer accounts whose available balance is below zero. The ledger counts both with its invariant check.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -411,23 +411,28 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "outbox_lag_seconds",
-          "legendFormat": "{{service}}"
+          "expr": "sum(drizzle_ledger_holds_active)",
+          "legendFormat": "active holds"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(drizzle_ledger_overdrawn_accounts)",
+          "legendFormat": "overdrawn accounts"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 60
               }
             ]
           },
@@ -437,7 +442,7 @@
             "fillOpacity": 10,
             "showPoints": "never",
             "thresholdsStyle": {
-              "mode": "line"
+              "mode": "off"
             }
           },
           "color": {
@@ -527,7 +532,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Replication slot lag",
-      "description": "WAL retained by each Debezium slot. No service exports this yet; the Replication slot lag alert reads the same series.",
+      "description": "WAL each Debezium slot keeps from removal, read by recon. The Replication slot lag alert reads the same series; Outbox stuck fires when a slot has no reader.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -545,7 +550,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "replication_slot_lag_bytes",
+          "expr": "drizzle_replication_slot_lag_bytes",
           "legendFormat": "{{slot}}"
         }
       ],

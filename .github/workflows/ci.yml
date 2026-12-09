@@ -1,9 +1,10 @@
 name: CI
 
-# Release pull requests (dev into main) only; every task runs the same checks locally first (ADR 0026).
+# Pull requests into dev run the fast jobs (generated, lint, test). Pull requests into main and manual runs add the Docker
+# suites (integration); buf breaking runs only on main and never blocks (ADR 0113, amending ADR 0026).
 on:
   pull_request:
-    branches: [main]
+    branches: [dev, main]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
@@ -20,20 +21,27 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - run: make check-gen
+
+  # Non-blocking until v1: a failure shows in the log but the run stays green.
+  breaking:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
-      - run: make check-gen
-      - name: buf breaking against the base branch
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.base_ref }}
+      - name: buf breaking against main
         run: |
-          if ! git cat-file -e "origin/${BASE}:buf.yaml" 2>/dev/null; then
-            echo "buf breaking skipped: origin/${BASE} has no buf.yaml"
+          if ! git cat-file -e "origin/main:buf.yaml" 2>/dev/null; then
+            echo "buf breaking skipped: origin/main has no buf.yaml"
             exit 0
           fi
-          bin/buf breaking --against ".git#branch=origin/${BASE}"
+          bin/buf breaking --against ".git#branch=origin/main"
 
   lint:
     runs-on: ubuntu-latest
@@ -56,6 +64,7 @@ jobs:
           RACE: "1"
 
   integration:
+    if: github.base_ref == 'main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

@@ -23,55 +23,61 @@ func (q *Queries) CountStuckReservations(ctx context.Context, olderThan time.Tim
 	return count, err
 }
 
-const insertReservation = `-- name: InsertReservation :exec
-insert into reservations (spender_id, lifecycle_id, stan, amount_minor, open_minor, usage_date)
-values ($1, $2, $3, $4, $4, $5)
+const reserveDailyAndDecide = `-- name: ReserveDailyAndDecide :one
+with usage as (
+  insert into limit_usage (spender_id, usage_date, used_minor)
+  select $3::uuid, $8::date, $9::bigint where $9::bigint <= $10::bigint
+  on conflict (spender_id, usage_date) do update set used_minor = limit_usage.used_minor + $9::bigint
+   where limit_usage.used_minor + $9::bigint <= $10::bigint
+  returning spender_id
+), reserved as (
+  insert into reservations (spender_id, lifecycle_id, stan, amount_minor, open_minor, usage_date)
+  select spender_id, $1::text, $2::text, $9::bigint, $9::bigint, $8::date from usage
+)
+insert into decisions (lifecycle_id, stan, spender_id, approved, reason, rule_results)
+select $1::text, $2::text, $3::uuid, fits,
+       case when fits then $4::text else $5::text end,
+       case when fits then $6::jsonb else $7::jsonb end
+  from (select exists (select 1 from usage) as fits) f
+returning id, approved
 `
 
-type InsertReservationParams struct {
-	SpenderID   uuid.UUID
-	LifecycleID string
-	Stan        string
-	AmountMinor int64
-	UsageDate   time.Time
+type ReserveDailyAndDecideParams struct {
+	LifecycleID    string
+	Stan           string
+	SpenderID      uuid.UUID
+	ApprovedReason string
+	DeclinedReason string
+	ApprovedRules  []byte
+	DeclinedRules  []byte
+	UsageDate      time.Time
+	Amount         int64
+	DailyLimit     int64
 }
 
-func (q *Queries) InsertReservation(ctx context.Context, arg InsertReservationParams) error {
-	_, err := q.db.Exec(ctx, insertReservation,
-		arg.SpenderID,
+type ReserveDailyAndDecideRow struct {
+	ID       uuid.UUID
+	Approved bool
+}
+
+// Rule 9 and the decision in one statement, the last before the commit, so the spender's limit_usage row (where taps
+// on one card queue) is held for the commit alone. The first tap of a day inserts the row only if it fits, a later tap
+// raises the counter only if the sum still fits. The reservation is inserted only when the counter moved, after it
+// (ADR 0045's lock order), and the decision records which: no change at all means the day's limit would be exceeded.
+func (q *Queries) ReserveDailyAndDecide(ctx context.Context, arg ReserveDailyAndDecideParams) (ReserveDailyAndDecideRow, error) {
+	row := q.db.QueryRow(ctx, reserveDailyAndDecide,
 		arg.LifecycleID,
 		arg.Stan,
-		arg.AmountMinor,
-		arg.UsageDate,
-	)
-	return err
-}
-
-const reserveDaily = `-- name: ReserveDaily :one
-insert into limit_usage (spender_id, usage_date, used_minor)
-select $1::uuid, $2::date, $3::bigint where $3::bigint <= $4::bigint
-on conflict (spender_id, usage_date) do update set used_minor = limit_usage.used_minor + $3::bigint
- where limit_usage.used_minor + $3::bigint <= $4::bigint
-returning used_minor
-`
-
-type ReserveDailyParams struct {
-	SpenderID  uuid.UUID
-	UsageDate  time.Time
-	Amount     int64
-	DailyLimit int64
-}
-
-// Rule 9 in one statement: the first tap of a day inserts the row only if it fits, a later tap raises the counter only if
-// the sum still fits. No row back means the day's limit would be exceeded and nothing changed.
-func (q *Queries) ReserveDaily(ctx context.Context, arg ReserveDailyParams) (int64, error) {
-	row := q.db.QueryRow(ctx, reserveDaily,
 		arg.SpenderID,
+		arg.ApprovedReason,
+		arg.DeclinedReason,
+		arg.ApprovedRules,
+		arg.DeclinedRules,
 		arg.UsageDate,
 		arg.Amount,
 		arg.DailyLimit,
 	)
-	var used_minor int64
-	err := row.Scan(&used_minor)
-	return used_minor, err
+	var i ReserveDailyAndDecideRow
+	err := row.Scan(&i.ID, &i.Approved)
+	return i, err
 }

@@ -15,9 +15,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Inbox records the events one consumer has handled.
@@ -50,4 +52,28 @@ func (i Inbox) Handle(ctx context.Context, tx pgx.Tx, eventID uuid.UUID, fn func
 		return false, err
 	}
 	return true, nil
+}
+
+// Prune deletes the records of every consumer handled before before, at most batch rows per statement, each statement
+// its own transaction, so no long lock is held. It returns how many rows it deleted. A record must outlive any
+// redelivery of its event, or the redelivery applies again (ADR 0114).
+func Prune(ctx context.Context, pool *pgxpool.Pool, before time.Time, batch int) (int64, error) {
+	if batch < 1 {
+		return 0, fmt.Errorf("inbox: prune batch %d, want at least 1", batch)
+	}
+	var total int64
+	for {
+		// shortcut: no index on processed_at, so each batch rescans the rows earlier batches deleted and a run costs about the
+		// square of its rows; add an index or a keyset on the primary key when a day's prune deletes millions.
+		tag, err := pool.Exec(ctx,
+			`delete from inbox where (consumer, event_id) in
+			   (select consumer, event_id from inbox where processed_at < $1 limit $2)`, before, batch)
+		if err != nil {
+			return total, fmt.Errorf("inbox: prune: %w", err)
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < int64(batch) {
+			return total, nil
+		}
+	}
 }

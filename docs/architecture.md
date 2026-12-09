@@ -40,12 +40,15 @@ Each outbox table has its own Debezium connector (`outbox-accounts`, `outbox-car
 
 ## Hold states (ledger)
 
-A hold reserves funds on an account until it is captured, released or expired. One state is active and three are final, so a hold ends in exactly one final state (INV-6). Increments, partial releases and non-final captures change the amounts but keep the hold active. A tombstone is a release that arrives before any hold: it is stored as a `reversed` hold with zero amount, so a late hold cannot be placed afterwards (ADR 0018, 0036).
+A hold reserves funds on an account until it is captured, released or expired. One state is active and three are final, so a hold ends in exactly one final state (INV-6); `pending` (below) is a row before any hold. Increments, partial releases and non-final captures change the amounts but keep the hold active. A tombstone is a release that arrives before any hold: it is stored as a `reversed` hold with zero amount, so a late hold cannot be placed afterwards (ADR 0018, 0036). An increment void that arrives before any hold leaves a `pending` row instead: it holds nothing and carries the increment's tombstone, so the late base hold still lands on it and the late increment fails.
 
 ```mermaid
 stateDiagram-v2
   [*] --> active: PlaceHold
   [*] --> reversed: ReleaseHold before any hold (tombstone)
+  [*] --> pending: increment void before any hold
+  pending --> active: PlaceHold (late base hold)
+  pending --> reversed: ReleaseHold (base, tombstone)
   active --> active: IncrementHold, partial ReleaseHold, CaptureHold (not final)
   active --> captured: CaptureHold (final)
   active --> reversed: ReleaseHold (full)
@@ -156,6 +159,7 @@ erDiagram
   merchants ||--o{ authorizations : "sent for"
   authorizations ||--o{ reversals : "one per STAN"
   merchants ||--o{ payment_tokens : "redeemable at"
+  payment_tokens |o--o| authorizations : "spent by (token_hash)"
   clearing_files ||--o{ clearing_records : "one file per business date"
   clearing_files ||--o{ settlements : "settled by"
 ```
@@ -183,6 +187,6 @@ erDiagram
 ## Other services
 
 - `policy` owns `spenders`, `limit_usage` (one row per spender and UTC day), `reservations` (`reserved`, `committed` or `released`), `decisions` (unique per lifecycle ID and STAN) and its `inbox` (ADR 0044, 0045).
-- `recon` owns `recon_runs`, `pending_items` and `exceptions` (open or resolved) (ADR 0075, 0092).
+- `recon` owns `recon_runs`, `pending_items` and `exceptions` (open or resolved) (ADR 0075, 0092). It also reads `pg_replication_slots`, a cluster-wide view, as `drizzle_metrics`, a login with `pg_monitor` and no table grant, for the slot gauges (ADR 0110).
 - `signer` owns `keys` (labels and addresses; the private keys stay in SoftHSM2), `allow_list` and an append-only `sign_log` (ADR 0073).
 - `bank-sim` owns `transfers`, `returns`, `debits`, the `statement_entries` view and `webhook_deliveries` (ADR 0089).

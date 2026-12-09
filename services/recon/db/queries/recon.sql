@@ -30,10 +30,17 @@ values (@business_date, @type, @ref, @detail, 'open', @now)
 on conflict (business_date, type, ref) do nothing
 returning *;
 
+-- name: GetLatestRun :one
+-- The run with the highest run_no for the date; no row when the date has no run.
+select * from recon_runs where business_date = @business_date order by run_no desc limit 1;
+
 -- name: ListExceptions :many
+-- shortcut: a lifecycle is found as a substring of the detail, so the filter scans the rows the date and status leave;
+-- the ops timeline always passes the date. Give exceptions a lifecycle column if it must run without one.
 select * from exceptions
 where (sqlc.narg('business_date')::date is null or business_date = sqlc.narg('business_date'))
   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+  and (sqlc.narg('lifecycle_id')::text is null or strpos(detail, sqlc.narg('lifecycle_id')) > 0)
 order by opened_at, id;
 
 -- name: ResolveException :one

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 )
 
 // Config is policy's runtime configuration.
@@ -20,6 +21,9 @@ type Config struct {
 	// StuckAfter is how long a reservation may stay open before the stuck-reservation gauge counts it
 	// (DRIZZLE_POLICY_STUCK_AFTER, a Go duration, default 744h: 31 days, past the longest hold life of 30 days).
 	StuckAfter time.Duration
+	// PruneInboxAfter is how long inbox rows are kept before the daily prune deletes them
+	// (DRIZZLE_POLICY_PRUNE_INBOX_AFTER, a Go duration, default 336h).
+	PruneInboxAfter time.Duration
 	// Brokers are the Kafka bootstrap servers (DRIZZLE_KAFKA_BROKERS, comma separated, default localhost:19092).
 	Brokers []string
 }
@@ -37,8 +41,12 @@ func Load() (Config, error) {
 	if err != nil || stuckAfter <= 0 {
 		return Config{}, fmt.Errorf("config: DRIZZLE_POLICY_STUCK_AFTER must be a positive duration such as 5m, got %q", os.Getenv("DRIZZLE_POLICY_STUCK_AFTER"))
 	}
+	pruneInbox, err := prune.After("DRIZZLE_POLICY_PRUNE_INBOX_AFTER", prune.InboxAfter)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return Config{
-		Addr: env("DRIZZLE_POLICY_ADDR", "127.0.0.1:9111"), StuckAfter: stuckAfter, PG: cfg,
+		Addr: env("DRIZZLE_POLICY_ADDR", "127.0.0.1:9111"), StuckAfter: stuckAfter, PruneInboxAfter: pruneInbox, PG: cfg,
 		Brokers: brokers(env("DRIZZLE_KAFKA_BROKERS", "localhost:19092")),
 	}, nil
 }

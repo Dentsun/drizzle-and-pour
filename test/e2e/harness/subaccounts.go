@@ -61,20 +61,6 @@ func (s *Stack) CreateAPIClient(t testing.TB, c Customer, key string) (ClientCre
 	return created, raw
 }
 
-// ListAPIClients reads the customer's API clients and returns the raw body.
-func (s *Stack) ListAPIClients(t testing.TB, c Customer) []byte {
-	t.Helper()
-	return callRaw(t, 2*time.Minute, http.MethodGet, s.AccountsURL+"/v1/api-clients", c.session, "", nil, http.StatusOK, nil)
-}
-
-// RevokeAPIClient revokes the client as its customer.
-func (s *Stack) RevokeAPIClient(t testing.TB, c Customer, clientID string) ClientCredentials {
-	t.Helper()
-	var cl ClientCredentials
-	call(t, http.MethodDelete, s.AccountsURL+"/v1/api-clients/"+clientID, c.session, nil, http.StatusOK, &cl)
-	return cl
-}
-
 // ClientToken exchanges the client ID and secret for a token and expects HTTP status want; the token is empty unless it is 200.
 func (s *Stack) ClientToken(t testing.TB, id, secret string, want int) string {
 	t.Helper()
@@ -133,36 +119,11 @@ func (s *Stack) CreateSubaccountWant(t testing.TB, cl APIClient, c Customer, bod
 	return a
 }
 
-// ListSubaccounts lists the account's sub-accounts as the API client.
-func (s *Stack) ListSubaccounts(t testing.TB, cl APIClient, c Customer) []Subaccount {
-	t.Helper()
-	var page struct {
-		Subaccounts []Subaccount `json:"subaccounts"`
-	}
-	call(t, http.MethodGet, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/sub-accounts", cl.Token, nil, http.StatusOK, &page)
-	return page.Subaccounts
-}
-
 // SubaccountActivity lists the sub-account's active holds and posted transactions as the API client.
 func (s *Stack) SubaccountActivity(t testing.TB, cl APIClient, subaccountID string) Activity {
 	t.Helper()
 	var a Activity
 	call(t, http.MethodGet, s.AccountsURL+"/v1/sub-accounts/"+subaccountID+"/transactions", cl.Token, nil, http.StatusOK, &a)
-	return a
-}
-
-// PatchSubaccount changes a sub-account's status or rules as the API client.
-func (s *Stack) PatchSubaccount(t testing.TB, cl APIClient, subaccountID string, patch map[string]any) {
-	t.Helper()
-	call(t, http.MethodPatch, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, patch, http.StatusOK, nil)
-}
-
-// CloseSubaccount starts closing a sub-account as the API client. It is closing at once; the job that returns the balance
-// and closes the card runs on a timer (one minute in accounts-api).
-func (s *Stack) CloseSubaccount(t testing.TB, cl APIClient, subaccountID string) Subaccount {
-	t.Helper()
-	var a Subaccount
-	call(t, http.MethodDelete, s.AccountsURL+"/v1/sub-accounts/"+subaccountID, cl.Token, nil, http.StatusAccepted, &a)
 	return a
 }
 
@@ -256,10 +217,4 @@ func (s *Stack) AcquirerReverse(t testing.TB, lifecycleID string) string {
 	}
 	call(t, http.MethodPost, s.NetworkSimURL+"/v1/acquirer/reversals", s.MerchantKey, map[string]any{"lifecycle_id": lifecycleID}, http.StatusOK, &r)
 	return r.ResponseCode
-}
-
-// IssueCardAs asks to issue a card on the customer's main account with the API client's token and expects HTTP status want.
-func (s *Stack) IssueCardAs(t testing.TB, cl APIClient, c Customer, want int) {
-	t.Helper()
-	call(t, http.MethodPost, s.AccountsURL+"/v1/accounts/"+c.AccountID+"/cards", cl.Token, nil, want, nil)
 }

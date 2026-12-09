@@ -241,6 +241,65 @@ func TestFaults_LoseReplies_SendsTheAuthorizationAndAReversal(t *testing.T) {
 	}
 }
 
+// The wait is longer than the reply timeout, so a wait inside the send would turn the approval into a timeout.
+func TestFaults_SlowRepliesDelayTheReplyNotTheOutcome(t *testing.T) {
+	e := newEnv(t, 100*time.Millisecond)
+	e.sim.SetFaults(sim.Faults{SlowRepliesMS: 300})
+	start := time.Now()
+	o := e.auth(t, 450)
+	if took := time.Since(start); took < 300*time.Millisecond {
+		t.Errorf("the reply came after %v, want at least 300ms", took)
+	}
+	if o.ResponseCode != "00" || o.ApprovalCode != "APPR01" || o.TimedOut {
+		t.Fatalf("outcome %+v, want the issuer's 00 as without the switch", o)
+	}
+	if got := e.issuer.Received(); len(got) != 1 {
+		t.Errorf("issuer got %v, want the one 0100 and no reversal", got)
+	}
+	var status string
+	if err := e.db.Owner.QueryRow(context.Background(), "select status from authorizations where lifecycle_id = $1", o.LifecycleID).Scan(&status); err != nil || status != "answered" {
+		t.Errorf("authorization status %q (%v), want answered", status, err)
+	}
+}
+
+func TestFaults_DuplicateMessages_SendsTheSame0100Twice(t *testing.T) {
+	e := newEnv(t, 2*time.Second)
+	e.sim.SetFaults(sim.Faults{DuplicateMessages: true})
+	o := e.auth(t, 450)
+	if o.ResponseCode != "00" || o.ApprovalCode != "APPR01" || o.TimedOut {
+		t.Fatalf("outcome %+v, want the first reply's 00", o)
+	}
+	msgs := e.issuer.Messages()
+	if len(msgs) != 2 {
+		t.Fatalf("issuer got %v, want the 0100 twice", e.issuer.Received())
+	}
+	first, err := iso8583.Pack(msgs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := iso8583.Pack(msgs[1]); err != nil || string(again) != string(first) || field(t, msgs[1], 11) != o.STAN {
+		t.Errorf("the copy differs from the first (%v): a duplicate must be byte-identical under STAN %s", err, o.STAN)
+	}
+}
+
+func TestFaults_DuplicateMessages_NoCopyAfterATimeout(t *testing.T) {
+	e := newEnv(t, 100*time.Millisecond)
+	e.issuer.Handle = func(req *moov.Message) *moov.Message {
+		if mti(req) == "0100" {
+			return nil
+		}
+		reply, _ := iso8583.NewReply(req, "00")
+		return reply
+	}
+	e.sim.SetFaults(sim.Faults{DuplicateMessages: true})
+	if o := e.auth(t, 450); !o.TimedOut || o.TimeoutReversalCode != "00" {
+		t.Fatalf("outcome %+v, want a timeout and its reversal", o)
+	}
+	if got := e.issuer.Received(); len(got) != 2 || !strings.HasPrefix(got[0], "0100") || !strings.HasPrefix(got[1], "0400") {
+		t.Errorf("issuer got %v, want one 0100 then the 0400: a 0100 is never resent after its timeout reversal", got)
+	}
+}
+
 func TestReverse_NoReply_ResendsTheSameMessageThenGivesUp(t *testing.T) {
 	e := newEnv(t, 100*time.Millisecond)
 	o := e.auth(t, 450)

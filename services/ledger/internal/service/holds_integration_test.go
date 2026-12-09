@@ -19,6 +19,7 @@ import (
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/ledgertest"
 	"github.com/Dentsun/drizzle-and-pour/services/ledger/internal/service"
 )
@@ -217,6 +218,73 @@ func TestPlaceHold_ConcurrentCannotOverspend(t *testing.T) {
 		t.Fatalf("%d holds stored, want %d: a refused hold must leave no row", n, accounts)
 	}
 	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// Twenty holds of uneven amounts race for one account's funds (INV-4): held never passes posted, it equals the
+// placed holds, and every refusal is one that really did not fit.
+func TestPlaceHold_ConcurrentSameAccount_NeverOverdraws(t *testing.T) {
+	const funds, taps = 1000, 20
+	e := newEnv(t)
+	alice := e.customer(t, "alice", funds)
+	amount := func(i int) int64 { return int64(70 + 37*(i%7)) }
+	errs := make([]error, taps)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	ctx := ctxT(t)
+	for i := range taps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			lifecycle := fmt.Sprintf("L%02d", i)
+			_, errs[i] = e.place(ctx, "hold:"+lifecycle, alice, lifecycle, amount(i))
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	var placedSum int64
+	placed := 0
+	for i, err := range errs {
+		if err == nil {
+			placed++
+			placedSum += amount(i)
+		}
+	}
+	b := e.balance(t, "customer:alice")
+	if b.HeldMinor != placedSum || b.HeldMinor > b.PostedMinor || b.AvailableMinor < 0 || e.count(t, "holds") != placed {
+		t.Fatalf("balance %v, placed %d holds summing %d: held must equal them and stay within posted", b, placed, placedSum)
+	}
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		// Available only falls during the burst, so a hold that fitted at its turn still fits at the end.
+		if service.ReasonOf(err) != commonv1.Reason_REASON_INSUFFICIENT_FUNDS || amount(i) <= b.AvailableMinor {
+			t.Errorf("hold %d of %d refused (%v) with %d available at the end", i, amount(i), err, b.AvailableMinor)
+		}
+	}
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// Same-account holds queue on the balance row, so ReserveFunds is the last statement before the commit: the row is
+// held for the commit alone, and the hold.placed outbox row is written before it.
+func TestPlaceHold_FundsCheckIsTheLastStatementBeforeCommit(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	var log pgtest.Statements
+	client := serve(t, e.db.TracedAppPool(2, &log))
+
+	if _, err := client.PlaceHold(ctxT(t), &ledgerv1.PlaceHoldRequest{
+		IdempotencyKey: "hold:L1", AccountId: alice, LifecycleId: "L1", Amount: usd(300), ExpiresAt: holdExpiry,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if last := pgtest.BeforeCommit(log.Take()); !strings.HasPrefix(last, "-- name: ReserveFunds ") {
+		t.Fatalf("the statement before the commit is %q, want ReserveFunds", last)
+	}
 	e.requireEventsMatchState(t)
 }
 
@@ -454,18 +522,169 @@ func TestIncrementVoid_BlocksLateIncrement(t *testing.T) {
 	e.db.AssertHeldMatchesActiveHolds(t)
 }
 
-// ADR 0018: with no hold at all a void does nothing, so a base authorization that is still on its way is not blocked.
-func TestIncrementVoid_WithoutHoldDoesNothing(t *testing.T) {
+// ADR 0018: a void with no hold at all moves no money and does not block a base authorization that is still on its way;
+// it leaves only a pending row with the increment's tombstone.
+func TestIncrementVoid_WithoutHoldDoesNotBlockTheBaseHold(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 8000)
+	outbox := e.count(t, "outbox")
 
 	if h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1"); h != nil {
 		t.Fatalf("got hold %v, want none", h)
 	}
-	if h, ev := e.count(t, "holds"), e.count(t, "hold_events"); h != 0 || ev != 0 {
-		t.Fatalf("a void with no hold wrote %d holds and %d events", h, ev)
+	if n := e.countWhere(t, "select count(*) from holds where status = 'pending' and held_minor = 0 and authorized_minor = 0"); n != 1 {
+		t.Fatalf("%d pending rows, want 1", n)
+	}
+	if n := e.count(t, "outbox"); n != outbox {
+		t.Fatalf("a void with no hold wrote %d outbox events", n-outbox)
+	}
+	if resp, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{}); err != nil || len(resp.GetHolds()) != 0 {
+		t.Fatalf("ListHolds = %v, %v; want no holds before the base hold lands", resp.GetHolds(), err)
 	}
 	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 100), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 100, 100)
+	if h := e.hold(t, "L1"); h.AccountId != alice {
+		t.Fatalf("the hold is on account %s, want %s", h.AccountId, alice)
+	}
+	e.requireHeld(t, "customer:alice", 100)
+}
+
+// A void can reach the ledger before the base hold and the increment it voids. The base authorization still lands,
+// since only the increment was voided; the late increment holds nothing, and another increment still lands.
+func TestReleaseHold_IncrementVoidBeforeHold_LateIncrementHoldsNothing(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+
+	if h := e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1"); h != nil {
+		t.Fatalf("a void with no hold answered hold %v, want none", h)
+	}
+	requireHold(t, e.mustPlace(t, "hold:L1", alice, "L1", 2000), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+
+	_, err := e.increment(ctxT(t), "inc:L1:1", "L1", 500)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
+	e.requireHeld(t, "customer:alice", 2000)
+	requireHold(t, e.hold(t, "L1"), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2000, 2000)
+
+	requireHold(t, e.mustIncrement(t, "inc:L1:2", "L1", 500), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 2500, 2500)
+	e.requireHeld(t, "customer:alice", 2500)
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// An increment void and then a base release, both before the base authorization: the late base hold is refused.
+func TestReleaseHold_IncrementVoidThenBaseReleaseBeforeHold_LatePlaceRefused(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1")
+
+	requireHold(t, e.mustRelease(t, "rev:L1:0", "L1", 0, ""), ledgerv1.HoldStatus_HOLD_STATUS_REVERSED, 0, 0)
+	_, err := e.place(ctxT(t), "hold:L1", alice, "L1", 2000)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
+	_, err = e.increment(ctxT(t), "inc:L1:1", "L1", 500)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
+	e.requireHeld(t, "customer:alice", 0)
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// INV-5: a repeated void with no hold gives the same answer, before and after the base hold lands, and a void of the
+// same increment under another key releases nothing (ADR 0037).
+func TestReleaseHold_IncrementVoidBeforeHold_RepeatIsIdempotent(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 8000)
+	ctx := ctxT(t)
+	void := func(key string) func() (string, error) {
+		return func() (string, error) {
+			h, err := e.release(ctx, key, "L1", 0, "inc:L1:1")
+			if err != nil {
+				return "", err
+			}
+			return wire(h)
+		}
+	}
+	idempotencytest.Duplicate(t, void("void:L1:1"))
+	idempotencytest.Duplicate(t, void("void:L1:other"))
+	if n := e.countWhere(t, "select count(*) from holds where lifecycle_id = 'L1' and status = 'pending'"); n != 1 || e.count(t, "holds") != 1 {
+		t.Fatalf("%d pending rows for L1 of %d holds rows, want the one", n, e.count(t, "holds"))
+	}
+	if n := e.countWhere(t, "select count(*) from hold_events where voids_key = 'inc:L1:1' and idempotency_key = 'void:L1:1'"); n != 1 {
+		t.Fatalf("the first void carries %d voids_key rows, want 1", n)
+	}
+	if n := e.eventCount(t, "tombstone"); n != 1 {
+		t.Fatalf("%d tombstone events before the hold, want 1", n)
+	}
+
+	e.mustPlace(t, "hold:L1", alice, "L1", 2000)
+	active := ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE
+	requireHold(t, e.mustRelease(t, "void:L1:1", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	requireHold(t, e.mustRelease(t, "void:L1:late", "L1", 0, "inc:L1:1"), active, 2000, 2000)
+	requireHold(t, e.mustRelease(t, "void:L1:1", "L1", 0, ""), active, 2000, 2000) // the key replays, it is not a full release
+
+	if n := e.countWhere(t, "select count(*) from hold_events where voids_key is not null"); n != 1 {
+		t.Fatalf("%d rows carry voids_key, want 1", n)
+	}
+	if n := e.eventCount(t, "tombstone"); n != 1 {
+		t.Fatalf("%d tombstone events, want 1", n)
+	}
+	e.requireHeld(t, "customer:alice", 2000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
+}
+
+// The void races the base hold and its increment: whichever lands first, the increment's money is never left held,
+// and the base hold always is.
+func TestReleaseHold_IncrementVoidRacesIncrement_OneOutcome(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100000)
+	ctx := ctxT(t)
+	const rounds = 30
+	for round := range rounds {
+		lifecycle := fmt.Sprintf("L%d", round)
+		incKey := "inc:" + lifecycle + ":1"
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.place(ctx, "hold:"+lifecycle, alice, lifecycle, 1000); err != nil {
+				t.Errorf("place %s: %v", lifecycle, err)
+				return
+			}
+			if _, err := e.increment(ctx, incKey, lifecycle, 400); err != nil && service.ReasonOf(err) != commonv1.Reason_REASON_LIFECYCLE_REVERSED {
+				t.Errorf("increment %s: %v", lifecycle, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := e.release(ctx, "void:"+lifecycle, lifecycle, 0, incKey); err != nil {
+				t.Errorf("void %s: %v", lifecycle, err)
+			}
+		}()
+		close(start)
+		wg.Wait()
+		requireHold(t, e.hold(t, lifecycle), ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE, 1000, 1000)
+	}
+	e.requireHeld(t, "customer:alice", rounds*1000)
+
+	// Many voids of one increment with no hold, each under its own key: one records the void, every reply is the same.
+	var next atomic.Int32
+	idempotencytest.Concurrent(t, 20, func() (string, error) {
+		h, err := e.release(ctx, fmt.Sprintf("void:LC:k%d", next.Add(1)), "LC", 0, "inc:LC:1")
+		if err != nil {
+			return "", err
+		}
+		return wire(h)
+	})
+	e.mustPlace(t, "hold:LC", alice, "LC", 1000)
+	_, err := e.increment(ctx, "inc:LC:1", "LC", 400)
+	requireRefusal(t, err, codes.FailedPrecondition, commonv1.Reason_REASON_LIFECYCLE_REVERSED)
+	if n := e.countWhere(t, "select count(*) from hold_events he join holds h on h.id = he.hold_id where h.lifecycle_id = 'LC' and he.voids_key is not null"); n != 1 {
+		t.Fatalf("%d rows carry voids_key, want 1", n)
+	}
+	e.requireHeld(t, "customer:alice", (rounds+1)*1000)
+	e.db.AssertHeldMatchesActiveHolds(t)
+	e.requireEventsMatchState(t)
 }
 
 func TestIncrementVoid_NamingANonIncrementIsRefused(t *testing.T) {

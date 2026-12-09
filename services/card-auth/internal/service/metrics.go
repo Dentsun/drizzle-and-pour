@@ -32,7 +32,7 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 		return nil, err
 	}
 	if m.stages, err = meter.Float64Histogram("drizzle_auth_stage_duration_seconds", metric.WithUnit("s"), latencyBuckets,
-		metric.WithDescription("Time in each stage: parse, policy, ledger, persist.")); err != nil {
+		metric.WithDescription("Time in each stage: parse, queue (waiting for the card's earlier taps), policy, ledger, persist.")); err != nil {
 		return nil, err
 	}
 	_, err = meter.Int64ObservableGauge("drizzle_auth_void_pending",

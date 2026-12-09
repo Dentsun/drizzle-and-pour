@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const acceptFileIntoBatch = `-- name: AcceptFileIntoBatch :exec
@@ -205,21 +206,51 @@ type InsertRecordsParams struct {
 }
 
 const listAcceptedRecords = `-- name: ListAcceptedRecords :many
-select r.id, r.file_id, r.seq, r.lifecycle_id, r.kind, r.pan_hmac, r.amount_minor, r.currency, r.interchange_minor, r.final, r.mcc, r.merchant, r.approval_code, r.status, r.match_kind, r.ledger_tx_id, r.created_at, r.updated_at from clearing_records r
+select r.id, r.file_id, r.seq, r.lifecycle_id, r.kind, r.pan_hmac, r.amount_minor, r.currency, r.interchange_minor, r.final, r.mcc, r.merchant, r.approval_code, r.status, r.match_kind, r.ledger_tx_id, r.created_at, r.updated_at, f.business_date from clearing_records r
 join clearing_files f on f.id = r.file_id
-where f.business_date = $1 and f.status in ('validated', 'processed')
-order by r.seq
+where f.status in ('validated', 'processed')
+  and ($1::date is null or f.business_date = $1)
+  and ($2::text is null or r.lifecycle_id = $2)
+order by f.business_date, r.seq
 `
 
-func (q *Queries) ListAcceptedRecords(ctx context.Context, businessDate time.Time) ([]ClearingRecord, error) {
-	rows, err := q.db.Query(ctx, listAcceptedRecords, businessDate)
+type ListAcceptedRecordsParams struct {
+	BusinessDate pgtype.Date
+	LifecycleID  *string
+}
+
+type ListAcceptedRecordsRow struct {
+	ID               uuid.UUID
+	FileID           uuid.UUID
+	Seq              int32
+	LifecycleID      string
+	Kind             string
+	PanHmac          []byte
+	AmountMinor      int64
+	Currency         string
+	InterchangeMinor int64
+	Final            bool
+	Mcc              string
+	Merchant         string
+	ApprovalCode     *string
+	Status           string
+	MatchKind        *string
+	LedgerTxID       *string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	BusinessDate     time.Time
+}
+
+// The date and the lifecycle each narrow the records when given; the service requires at least one of them.
+func (q *Queries) ListAcceptedRecords(ctx context.Context, arg ListAcceptedRecordsParams) ([]ListAcceptedRecordsRow, error) {
+	rows, err := q.db.Query(ctx, listAcceptedRecords, arg.BusinessDate, arg.LifecycleID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ClearingRecord
+	var items []ListAcceptedRecordsRow
 	for rows.Next() {
-		var i ClearingRecord
+		var i ListAcceptedRecordsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.FileID,
@@ -239,6 +270,7 @@ func (q *Queries) ListAcceptedRecords(ctx context.Context, businessDate time.Tim
 			&i.LedgerTxID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BusinessDate,
 		); err != nil {
 			return nil, err
 		}

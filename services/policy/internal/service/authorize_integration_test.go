@@ -15,7 +15,9 @@ import (
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
+	"github.com/Dentsun/drizzle-and-pour/platform/pgtest"
 	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/policytest"
+	"github.com/Dentsun/drizzle-and-pour/services/policy/internal/service"
 )
 
 func TestAuthorize_Approved_ReservesAndReturnsAccounts(t *testing.T) {
@@ -191,6 +193,30 @@ func TestAuthorize_Concurrent_Declined(t *testing.T) {
 
 	if e.rows("decisions") != 1 || e.rows("reservations") != 0 || e.rows("limit_usage") != 0 {
 		t.Fatalf("decisions %d, reservations %d, counter rows %d; want 1, 0, 0", e.rows("decisions"), e.rows("reservations"), e.rows("limit_usage"))
+	}
+}
+
+// The 05 an Authorize gets on a tombstone is stored under its key (INV-5), so a repeat returns it even after the
+// tombstone could no longer explain it.
+func TestAuthorize_AfterTombstone_RepeatReturnsTheStoredReply(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	if _, err := e.release("L1", "000001"); err != nil {
+		t.Fatal(err)
+	}
+	req := tap(s, "L1", "000001", 500)
+
+	idempotencytest.Duplicate(t, func() (string, error) {
+		resp, err := e.authorize(req)
+		return resp.GetDecisionId() + fmt.Sprint(resp.GetApproved(), resp.GetReason(), resp.GetAccountId()), err
+	})
+
+	resp := e.mustAuthorize(req)
+	if resp.Approved || resp.Reason != commonv1.Reason_REASON_LIFECYCLE_REVERSED || resp.AccountId != s.AccountID.String() {
+		t.Fatalf("repeat = %v; want the stored LIFECYCLE_REVERSED decline naming the card's account", resp)
+	}
+	if e.rows("decisions") != 1 || e.rows("reservations") != 1 || e.d.Used(s.ID) != 0 {
+		t.Fatalf("decisions %d, reservations %d, counter %d; want 1, the tombstone alone, 0", e.rows("decisions"), e.rows("reservations"), e.d.Used(s.ID))
 	}
 }
 
@@ -483,6 +509,80 @@ func TestAuthorize_ConcurrentWithReleaseAndEvents_NoDeadlock(t *testing.T) {
 	}
 	if used := e.d.Used(s.ID); used != openSum || used != 10*150 {
 		t.Fatalf("counter %d, open reservations %d; want both 1500 (the ten lifecycles left open)", used, openSum)
+	}
+}
+
+// A same-card burst queues on the spender's limit_usage row, so the statement that takes it is the last one before the
+// commit, on an approval and on a limit decline alike: the row is held for the commit alone.
+func TestAuthorize_LimitUpsertIsTheLastStatementBeforeCommit(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{PerTxn: 1000, Daily: 1000})
+	var log pgtest.Statements
+	p := service.New(e.d.TracedAppPool(2, &log), e.clock)
+
+	for _, tc := range []struct {
+		lifecycle string
+		amount    int64
+		approved  bool
+	}{{"L1", 600, true}, {"L2", 600, false}} {
+		resp, err := p.Authorize(ctxT(t), tap(s, tc.lifecycle, "000001", tc.amount))
+		if err != nil || resp.Approved != tc.approved {
+			t.Fatalf("%s: resp %v, err %v; want approved=%v", tc.lifecycle, resp, err, tc.approved)
+		}
+		if last := pgtest.BeforeCommit(log.Take()); !strings.Contains(last, "limit_usage") {
+			t.Errorf("%s (approved=%v): the statement before the commit is %q, want the limit_usage upsert", tc.lifecycle, tc.approved, last)
+		}
+	}
+}
+
+// Twenty taps of uneven amounts race for one spender's daily limit (INV-4 for the limit): the counter never passes the
+// limit, it equals the approved amounts and their open reservations, and every decline is a limit decline that
+// really did not fit.
+func TestAuthorize_SameSpenderBurst_NeverOverReservesDailyLimit(t *testing.T) {
+	const daily, taps = 1000, 20
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{PerTxn: daily, Daily: daily})
+	resps := make([]*policyv1.AuthorizeResponse, taps)
+	amount := func(i int) int64 { return int64(70 + 37*(i%7)) }
+
+	fns := make([]func() error, taps)
+	for i := range fns {
+		fns[i] = func() error {
+			var err error
+			resps[i], err = e.authorize(tap(s, fmt.Sprintf("L%02d", i), "000001", amount(i)))
+			return err
+		}
+	}
+	for i, err := range together(fns...) {
+		if err != nil {
+			t.Fatalf("tap %d: %v", i, err)
+		}
+	}
+
+	var approvedSum int64
+	approved := 0
+	for i, r := range resps {
+		if r.Approved {
+			approved++
+			approvedSum += amount(i)
+		}
+	}
+	used := e.d.Used(s.ID)
+	if used != approvedSum || used > daily || e.rows("reservations") != approved || e.rows("decisions") != taps {
+		t.Fatalf("counter %d, approved sum %d (limit %d), reservations %d, approvals %d, decisions %d",
+			used, approvedSum, daily, e.rows("reservations"), approved, e.rows("decisions"))
+	}
+	for i, r := range resps {
+		if r.Approved {
+			continue
+		}
+		// The counter only grows during the burst, so a tap that fitted at its turn still fits at the end.
+		if r.Reason != commonv1.Reason_REASON_LIMIT_EXCEEDED || amount(i) <= daily-used {
+			t.Errorf("tap %d of %d declined %s with %d of the limit left at the end", i, amount(i), r.Reason, daily-used)
+		}
+		if rules := e.decision(r.DecisionId).RuleResults; rules[len(rules)-1].Rule != "daily_limit" {
+			t.Errorf("tap %d: rule results %v, want daily_limit to be the failing rule", i, rules)
+		}
 	}
 }
 

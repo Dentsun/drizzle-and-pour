@@ -146,8 +146,8 @@ func TestObsFiles_TenAlertRulesWithAgreedThresholds(t *testing.T) {
 	}{
 		"drizzle-ledger-invariant":     {"lt", 1, "1m", "ledger_invariant_ok"},
 		"drizzle-auth-latency":         {"gt", 0.1, "5m", "drizzle_auth_duration_seconds_bucket"},
-		"drizzle-outbox-stuck":         {"gt", 60, "0s", "outbox_lag_seconds"},
-		"drizzle-replication-slot-lag": {"gt", 1 << 30, "10m", "replication_slot_lag_bytes"},
+		"drizzle-outbox-stuck":         {"lt", 1, "5m", "drizzle_replication_slot_active"},
+		"drizzle-replication-slot-lag": {"gt", 1 << 30, "10m", "drizzle_replication_slot_lag_bytes"},
 		"drizzle-settlement-late":      {"gt", 1800, "0s", "drizzle_settlement_pending_seconds"},
 		"drizzle-low-liquidity":        {"lt", float64(usdc.BaseFromCents(defaultBufferMinor)), "1m", `asset="usdc"`},
 		"drizzle-low-gas":              {"lt", lowGasWei, "1m", `asset="eth"`},
@@ -174,10 +174,6 @@ func TestObsFiles_TenAlertRulesWithAgreedThresholds(t *testing.T) {
 		t.Errorf("rules missing: %v", want)
 	}
 }
-
-// notExportedYet are series the spec names and the dashboards and alerts read, which no service exports today. The
-// rules stay quiet (no data is OK) until one does; delete the entry when its exporter lands.
-var notExportedYet = map[string]bool{"outbox_lag_seconds": true, "replication_slot_lag_bytes": true}
 
 // exported is every metric name the services and platform code register, found by scanning for the string literal.
 func exported(t *testing.T) map[string]bool {
@@ -216,7 +212,7 @@ func TestObsFiles_EveryMetricIsExported(t *testing.T) {
 					base = trimmed
 				}
 			}
-			if !have[base] && !notExportedYet[base] {
+			if !have[base] {
 				t.Errorf("%s reads %q, which no service exports", where, n)
 			}
 		}
@@ -230,10 +226,5 @@ func TestObsFiles_EveryMetricIsExported(t *testing.T) {
 	}
 	for _, r := range rules(t) {
 		check(r.UID, r.Expr)
-	}
-	for n := range notExportedYet {
-		if have[n] {
-			t.Errorf("%s is exported now: remove it from notExportedYet", n)
-		}
 	}
 }

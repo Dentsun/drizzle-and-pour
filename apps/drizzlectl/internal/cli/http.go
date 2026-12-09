@@ -1,17 +1,16 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-)
 
-const maxReply = 1 << 20
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/jsonapi"
+)
 
 // apiError is a refusal from accounts-api ({"reason","message"}) or network-sim ({"error","message"}).
 type apiError struct {
@@ -28,56 +27,14 @@ func (e *apiError) Error() string {
 	return s
 }
 
-// call sends one JSON request and decodes a 2xx reply into out. An error never repeats the request body, which may hold
-// a password or a card number. idemKey is sent as Idempotency-Key when set.
+// call is jsonapi.Call with a refusal turned into an apiError, which adds the "login again" hint on a 401.
 func (a *app) call(ctx context.Context, method, url, bearer, idemKey string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
+	err := jsonapi.Call(ctx, a.HTTP, method, url, bearer, idemKey, in, out)
+	var r *jsonapi.Refusal
+	if errors.As(err, &r) {
+		return &apiError{status: r.Status, code: r.Code, message: r.Message, hadSession: bearer != ""}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	if idemKey != "" {
-		req.Header.Set("Idempotency-Key", idemKey)
-	}
-	resp, err := a.HTTP.Do(req)
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, req.URL.Path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode/100 != 2 {
-		var refusal struct{ Reason, Error, Message string }
-		_ = json.Unmarshal(raw, &refusal)
-		code := refusal.Reason
-		if code == "" {
-			code = refusal.Error
-		}
-		if code == "" {
-			code = http.StatusText(resp.StatusCode)
-		}
-		return &apiError{status: resp.StatusCode, code: code, message: refusal.Message, hadSession: bearer != ""}
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("%s %s: the reply is not the expected JSON", method, req.URL.Path)
-	}
-	return nil
+	return err
 }
 
 func (a *app) sessionPath() string { return filepath.Join(a.ConfigDir, "session.json") }

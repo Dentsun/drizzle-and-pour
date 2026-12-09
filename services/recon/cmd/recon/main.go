@@ -26,6 +26,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/consumer"
 	"github.com/Dentsun/drizzle-and-pour/services/recon/internal/invariant"
@@ -107,6 +108,16 @@ func run(ctx context.Context) error {
 	if err := metrics.Register(gootel.Meter("services/recon"), metrics.NewStore(pool), clk); err != nil {
 		return err
 	}
+	// No health check: without the role (a volume older than its init script) recon still runs and the slot gauges
+	// report nothing.
+	metricsPool, err := pg.NewPool(ctx, cfg.MetricsPG)
+	if err != nil {
+		return err
+	}
+	defer metricsPool.Close()
+	if err := metrics.RegisterSlots(gootel.Meter("services/recon"), metrics.NewSlotStore(metricsPool)); err != nil {
+		return err
+	}
 
 	lis, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
@@ -123,6 +134,7 @@ func run(ctx context.Context) error {
 	go func() { stopped <- srv.Serve(ctx, lis) }()
 	go func() { stopped <- kafka.Run(ctx, in, consumer.New(pool, clk).Handle) }()
 	go job.Run(ctx)
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter), prune.Inbox(cfg.PruneInboxAfter))
 	first := <-stopped
 	cancel()
 	if second := <-stopped; first == nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	"github.com/Dentsun/drizzle-and-pour/test/e2e/harness"
 )
 
@@ -17,23 +18,12 @@ import (
 const settleWait = 5 * time.Second
 
 // Bank transfer sent twice: bank-sim delivers the $100.00 ACH webhook twice (its duplicate_webhook fault), and the
-// customer's bank asks for the same transfer again under the same key. The account shows $100.00 once, and bank_cash
-// moved by $100.00 once.
+// customer's bank asks for the same transfer again under the same key. The steps (apps/drizzlectl/scenarios) check the
+// repeat names the first transfer and the account shows $100.00 once; bank_cash moved by $100.00 once.
 func TestScenario_BankTransferSentTwice_CreditsOnce(t *testing.T) {
-	stack.SetBankFaults(t, map[string]any{"duplicate_webhook": true})
-	t.Cleanup(func() { stack.SetBankFaults(t, map[string]any{}) })
 	cust := stack.NewCustomer(t)
 	before, _ := stack.LedgerPosted(t)
-
-	key := "e2e:" + uuid.NewString()
-	id := stack.BankTransfer(t, cust, 10000, key, http.StatusCreated)
-	if again := stack.BankTransfer(t, cust, 10000, key, http.StatusOK); again != id {
-		t.Fatalf("the repeated transfer is %s, want bank-sim's first %s", again, id)
-	}
-	harness.Eventually(t, "the ACH deposit is posted", time.Minute, func() bool { return stack.Balance(t, cust).Posted == 10000 })
-	time.Sleep(settleWait)
-
-	wantBalance(t, cust, 10000, 0)
+	stack.Play(t, scenarios.BankTransferTwice, cust, harness.Card{})
 	if d := delta(t, before, "bank_cash"); d != 10000 {
 		t.Errorf("bank_cash moved by %d, want 10000, once", d)
 	}

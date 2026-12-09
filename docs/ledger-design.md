@@ -93,7 +93,7 @@ A hold reserves part of a customer's balance for one card transaction; `lifecycl
 
 States: one `active` state, three final states (`captured`, `reversed`, `expired`). Every transition says `WHERE status = 'active'`, so a final hold never changes.
 
-**Voids and tombstones (ADR 0018).** A reversal can overtake the authorization it cancels, and a timed-out authorization is voided while its hold call may still be in flight. A whole-authorization void with no hold leaves a `reversed` hold row, so a late `PlaceHold` fails with `LIFECYCLE_REVERSED`. Voiding a timed-out **increment** releases only that increment's amount (never the base hold); if the increment hasn't landed, a `tombstone` row under the increment's own key makes a late `IncrementHold` fail. `ReleaseHoldRequest` names no account, so a lifecycle tombstone borrows the seeded `suspense` account to satisfy `holds.account_id`; the row is never active, so it counts in no balance. An increment is voided once per hold (ADR 0037): the first void's `reverse` row carries `voids_key` and a unique index backs it, so a second void under another release key releases nothing.
+**Voids and tombstones (ADR 0018).** A reversal can overtake the authorization it cancels, and a timed-out authorization is voided while its hold call may still be in flight. A whole-authorization void with no hold leaves a `reversed` hold row, so a late `PlaceHold` fails with `LIFECYCLE_REVERSED`. Voiding a timed-out **increment** releases only that increment's amount (never the base hold); if the increment hasn't landed, a `tombstone` row under the increment's own key makes a late `IncrementHold` fail. With no hold at all, the void leaves a `pending` hold row (zero amounts) to carry that tombstone: the late base `PlaceHold` takes the row over and lands, the late increment fails. `ReleaseHoldRequest` names no account, so a lifecycle tombstone borrows the seeded `suspense` account to satisfy `holds.account_id`; the row is never active, so it counts in no balance. An increment is voided once per hold (ADR 0037): the first void's `reverse` row carries `voids_key` and a unique index backs it, so a second void under another release key releases nothing.
 
 ## 6. How each guarantee is enforced and proven
 
@@ -154,7 +154,7 @@ create table holds (
   lifecycle_id text not null unique,
   authorized_minor bigint not null, captured_minor bigint not null default 0,
   held_minor bigint not null check (held_minor >= 0),
-  status text not null check (status in ('active','captured','reversed','expired')),
+  status text not null check (status in ('pending','active','captured','reversed','expired')),
   expires_at timestamptz not null,
   created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );

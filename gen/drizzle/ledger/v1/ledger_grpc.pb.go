@@ -57,7 +57,8 @@ type LedgerServiceClient interface {
 	ExpireHolds(ctx context.Context, in *ExpireHoldsRequest, opts ...grpc.CallOption) (*ExpireHoldsResponse, error)
 	// GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
 	GetBalance(ctx context.Context, in *GetBalanceRequest, opts ...grpc.CallOption) (*GetBalanceResponse, error)
-	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account.
+	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account
+	// and only those dated within a range of business dates (both ends included).
 	ListTransactions(ctx context.Context, in *ListTransactionsRequest, opts ...grpc.CallOption) (*ListTransactionsResponse, error)
 	// ListHolds pages holds by ascending ID, or newest first, optionally only one account's or one status.
 	ListHolds(ctx context.Context, in *ListHoldsRequest, opts ...grpc.CallOption) (*ListHoldsResponse, error)
@@ -208,7 +209,8 @@ type LedgerServiceServer interface {
 	ExpireHolds(context.Context, *ExpireHoldsRequest) (*ExpireHoldsResponse, error)
 	// GetBalance returns posted, held and available funds; with as_of, the posted balance rebuilt from entries.
 	GetBalance(context.Context, *GetBalanceRequest) (*GetBalanceResponse, error)
-	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account.
+	// ListTransactions pages transactions by ascending ID, or newest first, optionally only those with an entry on one account
+	// and only those dated within a range of business dates (both ends included).
 	ListTransactions(context.Context, *ListTransactionsRequest) (*ListTransactionsResponse, error)
 	// ListHolds pages holds by ascending ID, or newest first, optionally only one account's or one status.
 	ListHolds(context.Context, *ListHoldsRequest) (*ListHoldsResponse, error)

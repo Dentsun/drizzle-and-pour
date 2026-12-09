@@ -20,6 +20,8 @@ const (
 	ruleMerchantAllowed   = "merchant_allowed"
 	rulePerTransaction    = "per_transaction_limit"
 	ruleDailyLimit        = "daily_limit"
+	// ruleNotReleased fails alone when a Release overtook this Authorize; the rules evaluated before the claim are dropped.
+	ruleNotReleased = "not_released"
 )
 
 // input is a validated Authorize request.
