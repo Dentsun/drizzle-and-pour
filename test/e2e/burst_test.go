@@ -20,7 +20,7 @@ import (
 
 const (
 	// The budgets are card-auth's config defaults, which hold because requireProductionBudgets skips when any is set.
-	burstHeader = "burst report: deadline=80ms policy=20ms ledger=30ms mark=20ms taps=%d"
+	burstHeader = "burst report: deadline=80ms policy=20ms ledger=30ms mark=250ms taps=%d"
 	// traceStableFor is longer than the SDK's 5 s batch delay, so a trace unchanged for it has every service's spans.
 	traceStableFor = 6 * time.Second
 	// burstReadBudget bounds reading all twenty traces, so the run stays inside go test's 25 m timeout.
@@ -393,7 +393,7 @@ type voidMark struct {
 	found         bool // a mark ran: a MarkVoidPending span, or a cut acquire with none
 	marked        bool // the MarkVoidPending span exists
 	acquire, stmt time.Duration
-	cut           bool // the mark's 20 ms budget ended one of its spans
+	cut           bool // the mark's budget ended one of its spans
 }
 
 func (m voidMark) String() string {

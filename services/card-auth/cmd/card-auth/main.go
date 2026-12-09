@@ -38,10 +38,20 @@ const (
 	readyTimeout = 30 * time.Second
 	// replyFlush is the time the server gets to write the last replies after the drain.
 	replyFlush = 200 * time.Millisecond
-	// markPoolConns sizes the pool kept for the void mark, all of it connected ahead because the mark budget (20 ms by
-	// default) is too short to dial. Its only job is that a burst on the main pool cannot make a 91 wait for a connection.
+	// markPoolConns sizes the pool kept for the void mark, all of it connected ahead because the mark budget (250 ms by
+	// default, ADR 0123) is too short to dial reliably. Its only job is that a burst on the main pool cannot make a 91
+	// wait for a connection.
 	markPoolConns = 4
 )
+
+// markPoolConfig is the main pool's config with the changes the void mark needs (ADR 0123). The pool is full and kept
+// idle, so a mark rarely dials; and it is never pinged on acquire, because the ping is an extra round trip inside the
+// mark's budget for every connection idle over a second. A dead connection fails the mark once and is replaced.
+func markPoolConfig(c *pgxpool.Config) *pgxpool.Config {
+	c.MinConns, c.MaxConns, c.MinIdleConns = markPoolConns, markPoolConns, markPoolConns
+	c.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	return c
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -74,8 +84,7 @@ func run(ctx context.Context) error {
 	if err := pg.Healthy(ctx, pool); err != nil {
 		return err
 	}
-	markCfg := pool.Config()
-	markCfg.MinConns, markCfg.MaxConns = markPoolConns, markPoolConns
+	markCfg := markPoolConfig(pool.Config())
 	markPool, err := pgxpool.NewWithConfig(ctx, markCfg)
 	if err != nil {
 		return fmt.Errorf("mark pool: %w", err)

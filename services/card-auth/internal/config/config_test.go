@@ -26,7 +26,7 @@ func TestLoad_Defaults(t *testing.T) {
 		cfg.PolicyTarget != "localhost:9111" || cfg.LedgerTarget != "localhost:9101" {
 		t.Fatalf("defaults: %+v", cfg)
 	}
-	if cfg.Deadline != 80*time.Millisecond || cfg.PolicyBudget != 20*time.Millisecond || cfg.LedgerBudget != 30*time.Millisecond || cfg.VoidInterval != 250*time.Millisecond || cfg.MarkBudget != 20*time.Millisecond {
+	if cfg.Deadline != 80*time.Millisecond || cfg.PolicyBudget != 20*time.Millisecond || cfg.LedgerBudget != 30*time.Millisecond || cfg.VoidInterval != 250*time.Millisecond || cfg.MarkBudget != 250*time.Millisecond {
 		t.Fatalf("duration defaults: %+v", cfg)
 	}
 	if cfg.CardQueueDepth != 32 {
