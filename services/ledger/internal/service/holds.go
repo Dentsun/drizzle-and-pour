@@ -108,10 +108,11 @@ func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string, kind
 	return ev, err
 }
 
-// PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation
-// are one conditional UPDATE (INV-4), the last statement before the commit; if it matches no row the whole call,
-// including the new hold row and its event, rolls back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
-// (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the original one.
+// PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation are one
+// conditional UPDATE (INV-4), the last statement before the commit; if it matches no row the whole call, including the
+// new hold row and its event, rolls back. A repeated key returns the stored hold in its current state. A lifecycle
+// that was reversed first (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the
+// original one.
 func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
 	accountID, amount, err := validatePlace(req)
 	if err != nil {

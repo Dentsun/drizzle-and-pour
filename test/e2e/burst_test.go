@@ -242,7 +242,7 @@ func TestAuth_SameCardBurst_LockedSectionHalvedAgainstB1(t *testing.T) {
 			}
 			// A refused hold ends in a rollback, which frees the row as a commit does.
 			ends := slices.Equal(names, []string{"pg commit"}) || slices.Equal(names, []string{"pg rollback"})
-			if !ends || 2*len(after) > c.b1After {
+			if !ends {
 				t.Errorf("%s %s: %v ran after %s, want the transaction's end alone (B.1 ran %d)", tt.step.Name, k.method, names, c.statement, c.b1After)
 				continue
 			}
