@@ -30,6 +30,7 @@ func New(s *store.Store) *Handler { return &Handler{store: s} }
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/transfers", h.slow(h.createTransfer))
+	mux.HandleFunc("GET /v1/transfers/{id}", h.slow(h.getTransfer))
 	mux.HandleFunc("POST /v1/returns", h.slow(h.createReturn))
 	mux.HandleFunc("POST /v1/debits", h.slow(h.createDebit))
 	mux.HandleFunc("GET /v1/statements/{date}", h.slow(h.getStatement))
@@ -149,6 +150,21 @@ func (h *Handler) createTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, createdOrRepeat(created), out)
+}
+
+// getTransfer is a pure read: it creates nothing and sends no webhook, so a poll of it can never move money.
+func (h *Handler) getTransfer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !validID(id) {
+		invalid(w, "the transfer ID is 1 to 255 characters")
+		return
+	}
+	out, err := h.store.GetTransfer(r.Context(), id)
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) createReturn(w http.ResponseWriter, r *http.Request) {

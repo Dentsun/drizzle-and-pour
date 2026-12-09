@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,9 @@ import (
 type fakeBank struct {
 	mu        sync.Mutex
 	down      bool
+	status    string                  // what a read says of every transfer: "" is pending, else delivered or failed
+	account   string                  // the account a read says every transfer funds; "" is the one the form named
+	posts     int                     // POST /v1/transfers requests received, whatever they did
 	transfers map[string]bankTransfer // by Idempotency-Key
 }
 
@@ -38,6 +42,7 @@ func (b *fakeBank) handler() http.Handler {
 		key := r.Header.Get("Idempotency-Key")
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		b.posts++
 		switch t, seen := b.transfers[key]; {
 		case b.down:
 			reply(w, 503, `{"error":"bank_unavailable","message":"down"}`)
@@ -53,7 +58,45 @@ func (b *fakeBank) handler() http.Handler {
 			reply(w, 201, `{"id":"`+t.id+`","status":"pending"}`)
 		}
 	})
+	mux.HandleFunc("GET /v1/transfers/{id}", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.down {
+			reply(w, 503, `{"error":"bank_unavailable","message":"down"}`)
+			return
+		}
+		for _, t := range b.transfers {
+			if t.id != r.PathValue("id") {
+				continue
+			}
+			var sent struct {
+				AccountID string `json:"account_id"`
+				Amount    int64  `json:"amount_minor"`
+			}
+			_ = json.Unmarshal([]byte(t.body), &sent)
+			if b.account != "" {
+				sent.AccountID = b.account
+			}
+			status := cmp.Or(b.status, "pending")
+			reply(w, 200, fmt.Sprintf(`{"id":%q,"account_id":%q,"amount_minor":%d,"status":%q}`, t.id, sent.AccountID, sent.Amount, status))
+			return
+		}
+		reply(w, 404, `{"error":"not_found","message":"transfer_id names no transfer"}`)
+	})
 	return mux
+}
+
+// forget is a database reset: the bank no longer knows any transfer.
+func (b *fakeBank) forget() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.transfers = map[string]bankTransfer{}
+}
+
+func (b *fakeBank) postCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.posts
 }
 
 func (b *fakeBank) count() int {
@@ -140,6 +183,100 @@ func TestAddFunds_SuccessReplacesTheForm(t *testing.T) {
 		t.Error("after a transfer is sent the panel has no form, so a late second click sends nothing")
 	}
 	mustContain(t, body, `id="funds"`, `href="/account"`)
+}
+
+// pollTransfer is the pending notice's poll: a GET of the transfer's own address, as htmx sends it.
+func (g *rig) pollTransfer(id string) *httptest.ResponseRecorder {
+	return g.do("GET", "/account/add-funds/"+id, nil, g.fake.bearer, "HX-Request", "true")
+}
+
+func TestAddFunds_PendingNoticeReadsItsTransferAndTurnsToConfirmed(t *testing.T) {
+	g := newRig(t)
+	sent := g.addFunds(formIdem, "25.00").Body.String()
+	// The notice polls with a GET at the transfer's address and replaces itself; it carries nothing to post.
+	mustContain(t, sent, `id="funds-pending"`, `hx-get="/account/add-funds/bt_1"`, `hx-trigger="every 2s"`, `hx-target="this"`, `hx-swap="outerHTML"`)
+	if strings.Contains(sent, "hx-post") {
+		t.Errorf("once sent the panel has no form and the notice must not post: %s", sent)
+	}
+
+	still := g.pollTransfer("bt_1").Body.String()
+	mustContain(t, still, "Pending", `hx-get="/account/add-funds/bt_1"`, "$25.00")
+
+	g.bank.status = "delivered"
+	done := g.pollTransfer("bt_1").Body.String()
+	mustContain(t, done, "Confirmed", "bt_1", "$25.00")
+	if strings.Contains(done, "Pending") || strings.Contains(done, "hx-get") {
+		t.Errorf("a confirmed transfer is no longer pending and stops polling: %s", done)
+	}
+	if n := g.bank.postCount(); n != 1 {
+		t.Fatalf("%d POST /v1/transfers requests, want only the form's own", n)
+	}
+}
+
+func TestAddFunds_PendingNotice_FailedTransferSaysSoAndStopsPolling(t *testing.T) {
+	g := newRig(t)
+	g.addFunds(formIdem, "25.00")
+	g.bank.status = "failed"
+	body := g.pollTransfer("bt_1").Body.String()
+	mustContain(t, body, `id="funds-failed"`, "Failed", "bt_1", "$25.00", "Nothing was added to Available")
+	if strings.Contains(body, "Pending") || strings.Contains(body, "hx-get") || strings.Contains(body, "Confirmed") {
+		t.Errorf("a failed transfer is not pending and stops polling: %s", body)
+	}
+}
+
+func TestAddFunds_PendingNotice_BankDownKeepsPendingAndPolling(t *testing.T) {
+	g := newRig(t)
+	g.addFunds(formIdem, "25.00")
+	g.bank.down = true
+	if rec := g.pollTransfer("bt_1"); rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Errorf("poll with the bank down got %d %q, want 204 and no body, so htmx keeps the notice and polls again", rec.Code, rec.Body.String())
+	}
+}
+
+// A database reset makes the bank forget its transfers while an old tab still polls. A poll is a read, so it must not
+// make a transfer: the customer never clicked for one.
+func TestAddFunds_PendingNotice_PollNeverMakesATransfer(t *testing.T) {
+	g := newRig(t)
+	g.addFunds(formIdem, "25.00")
+	g.bank.forget()
+	for range 3 {
+		rec := g.pollTransfer("bt_1")
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+			t.Errorf("poll of a forgotten transfer got %d %q, want nothing to show", rec.Code, rec.Body.String())
+		}
+	}
+	if n, posts := g.bank.count(), g.bank.postCount(); n != 0 || posts != 1 {
+		t.Fatalf("after the reset the bank holds %d transfers and saw %d POSTs, want 0 and only the form's one", n, posts)
+	}
+	// Nor can a poll made with the same bearer under an unknown id, or one with no HX header, write anything.
+	g.pollTransfer("bt_999")
+	g.do("GET", "/account/add-funds/bt_1", nil, g.fake.bearer)
+	if n, posts := g.bank.count(), g.bank.postCount(); n != 0 || posts != 1 {
+		t.Fatalf("polls changed the bank: %d transfers, %d POSTs", n, posts)
+	}
+}
+
+func TestAddFunds_PendingNotice_AnotherAccountsTransferShowsNothing(t *testing.T) {
+	g := newRig(t)
+	g.addFunds(formIdem, "25.00")
+	g.bank.account = "33333333-3333-3333-3333-333333333333"
+	g.bank.status = "delivered"
+	rec := g.pollTransfer("bt_1")
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Errorf("another account's transfer got %d %q, want nothing shown and nothing left to poll", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAddFunds_PendingNotice_NoSessionAndExpiredSessionGoToLogin(t *testing.T) {
+	g := newRig(t)
+	g.addFunds(formIdem, "25.00")
+	if rec := g.do("GET", "/account/add-funds/bt_1", nil, "", "HX-Request", "true"); rec.Header().Get("HX-Redirect") != "/login" {
+		t.Errorf("no session: got %d, HX-Redirect %q", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
+	g.fake.expired = true
+	if rec := g.pollTransfer("bt_1"); rec.Header().Get("HX-Redirect") != "/login" {
+		t.Errorf("expired session: got %d, HX-Redirect %q", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
 }
 
 func TestAddFunds_RefusesAFormWithoutItsKey(t *testing.T) {
@@ -335,6 +472,18 @@ func TestNew_RejectsABadBankSimURL(t *testing.T) {
 	for _, u := range []string{"", "localhost:9161", "ftp://x"} {
 		if _, err := web.New(web.Deps{AccountsURL: "http://127.0.0.1:8090", BankSimURL: u}); err == nil {
 			t.Errorf("New accepted %q", u)
+		}
+	}
+}
+
+// Add funds posted without JavaScript is answered with a whole page, and its top bar names the customer as the GET pages do.
+func TestAddFunds_FullPageReply_KeepsTheNameInTheTopBar(t *testing.T) {
+	g := newRig(t)
+	for name, amount := range map[string]string{"sent": "25.00", "refused": "0.001"} {
+		rec := g.do("POST", "/account/add-funds", url.Values{"idem": {formIdem}, "amount": {amount}}, g.fake.bearer)
+		mustContain(t, rec.Body.String(), "<html", `<span class="who-name">`+testEmail+`</span>`)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: got %d", name, rec.Code)
 		}
 	}
 }

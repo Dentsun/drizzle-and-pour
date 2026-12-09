@@ -21,7 +21,7 @@ type Decision struct {
 	CreatedAt   time.Time
 }
 
-// One row per event a consumer has applied. Rows are never pruned yet; the daily prune job is not built (ADR 0044).
+// One row per event a consumer has applied, kept for the inbox retention and then pruned (ADR 0114).
 type Inbox struct {
 	Consumer    string
 	EventID     uuid.UUID

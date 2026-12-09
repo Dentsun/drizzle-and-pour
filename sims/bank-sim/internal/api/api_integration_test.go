@@ -231,7 +231,7 @@ func TestBankSim_Transfer_SendsWebhookWithRetries(t *testing.T) {
 	}
 }
 
-func TestBankSim_Webhook_PermanentRefusalEndsDeliveryAndLeavesTransferPending(t *testing.T) {
+func TestBankSim_Webhook_PermanentRefusalEndsDeliveryAndMarksTransferFailed(t *testing.T) {
 	e := newEnv(t)
 	e.accounts.reply = func(int, []byte) (int, string) { return http.StatusUnauthorized, `{"reason":"invalid_signature"}` }
 	e.transfer(t, "addfunds:1", 500)
@@ -242,8 +242,63 @@ func TestBankSim_Webhook_PermanentRefusalEndsDeliveryAndLeavesTransferPending(t 
 		t.Fatalf("a 401 was retried: %d requests", n)
 	}
 	status, body := e.do(http.MethodPost, "/v1/transfers", "addfunds:1", transferBody(500))
-	if status != http.StatusOK || !strings.Contains(body, `"pending"`) {
+	if status != http.StatusOK || !strings.Contains(body, `"failed"`) {
 		t.Fatalf("repeat after a refused delivery: %d %s", status, body)
+	}
+}
+
+// getTransfer is one call of GET /v1/transfers/{id}: the status code and the decoded reply.
+func (e *env) getTransfer(t *testing.T, id string) (int, store.TransferState) {
+	t.Helper()
+	status, body := e.do(http.MethodGet, "/v1/transfers/"+id, "", "")
+	var out store.TransferState
+	if status == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &out); err != nil {
+			t.Fatalf("not a transfer %q: %v", body, err)
+		}
+	}
+	return status, out
+}
+
+func TestBankSim_GetTransfer_ReportsTheStatusAndWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	id := e.transfer(t, "addfunds:1", 500)
+	rows := func() [3]int {
+		return [3]int{e.count(t, "transfers"), e.count(t, "webhook_deliveries"), e.count(t, "debits")}
+	}
+	before := rows()
+
+	status, got := e.getTransfer(t, id)
+	if status != http.StatusOK || got.ID != id || got.AccountID != account || got.AmountMinor != 500 || got.Status != "pending" {
+		t.Fatalf("a new transfer read as %d %+v, want pending for the account and 500", status, got)
+	}
+	e.deliver(t)
+	if _, got = e.getTransfer(t, id); got.Status != "delivered" {
+		t.Fatalf("after the webhook was acknowledged the status is %q, want delivered", got.Status)
+	}
+	if after := rows(); after != before {
+		t.Fatalf("reads changed the rows: %v before, %v after", before, after)
+	}
+}
+
+func TestBankSim_GetTransfer_PermanentRefusalReadsAsFailed(t *testing.T) {
+	e := newEnv(t)
+	e.accounts.reply = func(int, []byte) (int, string) { return http.StatusUnauthorized, `{"reason":"invalid_signature"}` }
+	id := e.transfer(t, "addfunds:1", 500)
+	e.deliver(t)
+	if _, got := e.getTransfer(t, id); got.Status != "failed" {
+		t.Fatalf("a refused delivery reads as %q, want failed", got.Status)
+	}
+}
+
+func TestBankSim_GetTransfer_UnknownIsNotFoundAndMakesNothing(t *testing.T) {
+	e := newEnv(t)
+	status, body := e.do(http.MethodGet, "/v1/transfers/bt_unknown", "", "")
+	if status != http.StatusNotFound || errorOf(t, body) != "not_found" {
+		t.Fatalf("unknown transfer: %d %s", status, body)
+	}
+	if n := e.count(t, "transfers"); n != 0 {
+		t.Fatalf("a read of an unknown transfer made %d transfers", n)
 	}
 }
 

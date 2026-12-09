@@ -24,7 +24,8 @@ type Ledger struct {
 func New(pool *pgxpool.Pool) *Ledger { return &Ledger{pool: pool} }
 
 // inTx runs fn in one READ COMMITTED database transaction and commits it. The events fn collects are written to the
-// outbox in that same transaction once fn succeeds, unless fn wrote them sooner (ev.write). The commit is inside the mapping because the balance trigger fires there.
+// outbox in that same transaction once fn succeeds, unless fn wrote them sooner (ev.write). The commit is inside the
+// mapping because the balance trigger fires there.
 func (l *Ledger) inTx(ctx context.Context, op string, fn func(q *db.Queries, ev *events) error) error {
 	tx, err := l.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

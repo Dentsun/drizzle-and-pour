@@ -40,11 +40,12 @@ func (s accountState) flipOrder() string {
 	return s.url()
 }
 
-// since is where the activity range starts: midnight UTC of today, or of the day 7 or 30 days back. Postings are asked
-// for by business date from that day, so the range is whole days.
+// since is where the activity range starts: midnight, in the zone of now, of today or of the day 7 or 30 days back.
+// Postings are asked for by business date from the UTC day of that instant, and activityRows then cuts those made before
+// it. A posting whose business date is the UTC day it was made on is never missed; a clearing posting carries the
+// network's business date, which can be earlier than that day, and a range then lacks it.
 func (s accountState) since(now time.Time) time.Time {
-	now = now.UTC()
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	switch s.Range {
 	case "today":
 		return day
@@ -88,7 +89,7 @@ func (p accountPage) shelfMeta() string {
 	return fmt.Sprintf("%s set aside across %d. Separate from Available above.", money, p.Subaccounts)
 }
 
-func (s *server) accountView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error) {
+func (s *server) accountView(ctx context.Context, bearer string, who me, now time.Time, q url.Values) (templ.Component, error) {
 	st := parseAccountState(q)
 	id, err := who.accountID()
 	if err != nil {
@@ -102,9 +103,8 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 	if err != nil {
 		return nil, err
 	}
-	now := s.now()
 	since := st.since(now)
-	act, err := s.api.activity(ctx, bearer, id, activityQuery{Limit: activityPageSize, From: since.Format(time.DateOnly)})
+	act, err := s.api.activity(ctx, bearer, id, activityQuery{Limit: activityPageSize, From: since.UTC().Format(time.DateOnly)})
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,12 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, q url.V
 			slog.Warn("dashboard: deposit address failed", "err", err)
 		}
 	}
-	rows := activityRows(act, since, now)
+	// The postings the page can show, in its order, name the transfers whose sub-accounts are not on the shelf.
+	posts := slices.DeleteFunc(slices.Clone(act.Transactions), func(p posting) bool { return p.CreatedAt.Before(since) })
+	if st.Order == "oldest" {
+		slices.Reverse(posts)
+	}
+	rows := activityRows(act, since, now, s.subaccountNames(ctx, bearer, posts[:min(len(posts), activityCap)], shelf.Rows...))
 	if st.Order == "oldest" {
 		slices.Reverse(rows)
 	}

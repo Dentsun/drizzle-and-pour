@@ -1,6 +1,9 @@
 package web
 
-import "strconv"
+import (
+	"net/url"
+	"strconv"
+)
 
 templ accountBody(p accountPage) {
 	<div class="stack stack-wide">
@@ -35,30 +38,30 @@ templ shelfPanel(p accountPage) {
 			if len(p.Shelf) == 0 {
 				<p class="empty">No sub-accounts yet.</p>
 			} else {
-					for _, a := range p.Shelf {
-						<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href="/sub-accounts">
-							<div class="head">
-								<span class="name">{ a.Name }</span>
-								@statusWord(a.Status)
-							</div>
-							<div class="figure">
-								<span class="caption">Available</span>
-								if a.Balance != nil {
-									<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
-								} else {
-									<span class="muted">Balance unavailable</span>
-								}
-							</div>
-							if a.Card != nil {
-								<span class="t-code">{ cardMask(a.Card) }</span>
+				for _, a := range p.Shelf {
+					<a class={ "shelf-card", templ.KV("is-quiet", a.Status != "active") } href={ templ.SafeURL(subaccountHref(a.ID)) }>
+						<div class="head">
+							<span class="name">{ a.Name }</span>
+							@statusWord(a.Status)
+						</div>
+						<div class="figure">
+							<span class="caption">Available</span>
+							if a.Balance != nil {
+								<span class="t-figure-lg">{ FormatMoney(a.Balance.Available, p.Currency) }</span>
+							} else {
+								<span class="muted">Balance unavailable</span>
 							}
-							<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
-						</a>
-					}
-					<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
-						<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
-						<span class="caption">Search and filter every sub-account</span>
+						</div>
+						if a.Card != nil {
+							<span class="t-code">{ cardMask(a.Card) }</span>
+						}
+						<span class="caption">{ shelfFoot(a, p.State.Sort, p.Now) }</span>
 					</a>
+				}
+				<a id="view-all-card" class="shelf-card shelf-more" href="/sub-accounts">
+					<span class="name">View all { strconv.Itoa(p.Subaccounts) }</span>
+					<span class="caption">Search and filter every sub-account</span>
+				</a>
 			}
 		</div>
 	</section>
@@ -66,7 +69,7 @@ templ shelfPanel(p accountPage) {
 
 templ activityPanel(p accountPage) {
 	<section id="activity" class="panel">
-		@band("activity", "Recent activity", "Updates live. Times in UTC.") {
+		@band("activity", "Recent activity", "Updates live. Times in "+p.Now.Location().String()+".") {
 			<nav class="seg" aria-label="Activity range">
 				@segLink("range-today", p.State.withRange("today"), "Today", p.State.Range == "today")
 				@segLink("range-7d", p.State.withRange("7d"), "7 days", p.State.Range == "7d")
@@ -108,13 +111,13 @@ templ activityPanel(p accountPage) {
 
 // fundsPanel is Add funds. It sits outside the parts a poll replaces, so a typed amount or the pending notice stays. Once
 // bank-sim has the transfer the form is gone, so a late second click sends nothing; "Add another transfer" reloads the
-// page, which renders a form with a new key.
+// page, which renders a form with a new key. The pending notice reads its own transfer and turns to Confirmed or Failed.
 templ fundsPanel(f fundsForm) {
 	<section id="funds" class="panel">
 		@band("wallet", "Add funds", "A simulated bank transfer. Available changes when the bank confirms it.")
 		<div class="panel-body">
 			if f.Sent != nil {
-				<p id="funds-pending" role="status"><span class="status status-warn">Pending</span> Bank transfer { f.Sent.ID } of { FormatMoney(f.Sent.Amount, "USD") }. Available changes when the bank confirms it.</p>
+				@fundsPending(f.Sent.ID, f.Sent.Amount)
 				<a id="add-another" class="link" href="/account">Add another transfer</a>
 			} else {
 				<form id="add-funds-form" class="funds-form" method="post" action="/account/add-funds" hx-post="/account/add-funds" hx-target="#funds" hx-swap="outerHTML" hx-sync="this:drop">
@@ -131,6 +134,20 @@ templ fundsPanel(f fundsForm) {
 			}
 		</div>
 	</section>
+}
+
+// fundsPending is the notice for a transfer bank-sim has not delivered yet. It reads the transfer (GET) every 2 seconds
+// and replaces itself with what it finds; it never sends the form again.
+templ fundsPending(id string, amount int64) {
+	<p id="funds-pending" role="status" hx-get={ "/account/add-funds/" + url.PathEscape(id) } hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML"><span class="status status-warn">Pending</span> Bank transfer { id } of { FormatMoney(amount, "USD") }. Available changes when the bank confirms it.</p>
+}
+
+templ fundsConfirmed(id string, amount int64) {
+	<p id="funds-confirmed" role="status"><span class="status">Confirmed</span> Bank transfer { id } of { FormatMoney(amount, "USD") }. Available now includes it.</p>
+}
+
+templ fundsFailed(id string, amount int64) {
+	<p id="funds-failed" role="alert"><span class="status status-warn">Failed</span> Bank transfer { id } of { FormatMoney(amount, "USD") } was refused. Nothing was added to Available. Add another transfer to try again.</p>
 }
 
 // depositPanel is the account-mode switch. In usd it names no address, hash or USDC; in usdc_visible it shows the

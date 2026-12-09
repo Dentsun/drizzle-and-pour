@@ -85,6 +85,7 @@ func TestOpenAPI_BankSimContractValid(t *testing.T) {
 
 	wantOps := map[string]string{
 		"/v1/transfers":         "POST",
+		"/v1/transfers/{id}":    "GET",
 		"/v1/returns":           "POST",
 		"/v1/debits":            "POST",
 		"/v1/statements/{date}": "GET",
@@ -112,6 +113,7 @@ func TestOpenAPI_BankSimContractValid(t *testing.T) {
 
 	requireResponses(t, operation(t, doc, "/v1/debits", "POST"), "debits", "201", "422", "503")
 	requireResponses(t, operation(t, doc, "/v1/returns", "POST"), "returns", "201", "404", "409")
+	requireResponses(t, operation(t, doc, "/v1/transfers/{id}", "GET"), "transfer read", "200", "400", "404")
 	requireResponses(t, operation(t, doc, "/v1/statements/{date}", "GET"), "statements", "200", "400")
 	requireResponses(t, operation(t, doc, "/v1/faults", "PUT"), "faults", "200", "400")
 }

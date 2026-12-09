@@ -61,7 +61,7 @@ templ subaccountsBody(p subaccountsPage) {
 			for _, a := range p.Rows {
 				<div class={ "trow has-card", templ.KV("is-quiet", a.Status != "active") }>
 					<div class="namecell">
-						<span class="name">{ a.Name }</span>
+						<a id={ "open-" + a.ID } class="namelink" href={ templ.SafeURL(subaccountHref(a.ID)) }><span class="name">{ a.Name }</span></a>
 						@statusWord(a.Status)
 					</div>
 					<div>

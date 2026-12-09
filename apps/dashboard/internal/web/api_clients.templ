@@ -1,0 +1,88 @@
+package web
+
+import (
+	"strings"
+	"time"
+)
+
+// apiClientsBody is the API clients page. It does not poll: a poll would swap the secret away. The create form replaces
+// #api-clients, so the reply that made a client shows its secret where the form was.
+templ apiClientsBody(p apiClientsPage) {
+	<div id="api-clients" class="stack">
+		<div class="page-head">
+			<div>
+				<h1 class="t-title">API clients</h1>
+				<p class="lede">A client lets another app, such as Allowance, create and manage sub-accounts for you.</p>
+			</div>
+		</div>
+		if p.Created != nil {
+			<section id="client-created" class="panel">
+				@band("check", "API client created", "")
+				<div class="panel-body">
+					<span class="t-label muted">Client ID</span>
+					<code id="client-created-id" class="address">{ p.Created.ID }</code>
+					if p.Created.Secret != "" {
+						<span class="t-label muted">Client secret</span>
+						<code id="client-secret" class="address">{ p.Created.Secret }</code>
+						<p class="caption">Paste both into Allowance's Connections page. The secret is never shown again.</p>
+					} else {
+						<p id="client-repeat" role="status">This form was already sent, so no new client was made and the secret is not shown again. If you did not save it, revoke it and create another.</p>
+					}
+				</div>
+			</section>
+		}
+		<section id="create-client" class="panel">
+			@band("wallet", "Create an API client", "Scope: sub-accounts. It can manage sub-accounts and read your account, nothing else.")
+			<div class="panel-body">
+				<form id="create-client-form" class="funds-form" method="post" action="/api-clients" hx-post="/api-clients" hx-target="#api-clients" hx-swap="outerHTML" hx-sync="this:drop">
+					<input type="hidden" name="idem" value={ p.Idem }/>
+					<label class="field" for="client-name">
+						Name
+						<input id="client-name" name="name" value={ p.Name } maxlength="100" required autocomplete="off"/>
+					</label>
+					<button id="create-client-submit" class="btn btn-accent" type="submit">Create API client</button>
+				</form>
+				if p.Error != "" {
+					<p class="form-error" role="alert">{ p.Error }</p>
+				}
+			</div>
+		</section>
+		<section id="client-list" class="panel">
+			@band("activity", "Your API clients", "")
+			if p.ListError != "" {
+				<p class="notice" role="alert">{ p.ListError }</p>
+			} else if len(p.Clients) == 0 {
+				<p class="empty">No API clients yet.</p>
+			}
+			for _, a := range p.Clients {
+				<div class="row">
+					<div class="row-main">
+						<div class="namecell">
+							<span class="name">{ a.Name }</span>
+							if a.Status == "revoked" {
+								<span class="status">Revoked</span>
+							}
+						</div>
+						<code class="ref">{ a.ID }</code>
+						<span class="caption">{ clientNote(a, p.Now) }</span>
+					</div>
+					if a.Status == "active" {
+						<div class="row-side">
+							<form method="post" action={ templ.SafeURL(revokeURL(a.ID)) }>
+								<button class="btn btn-quiet" type="submit">Revoke</button>
+							</form>
+						</div>
+					}
+				</div>
+			}
+		</section>
+	</div>
+}
+
+func clientNote(a apiClient, now time.Time) string {
+	note := strings.Join(a.Scopes, ", ") + ". Created " + when(a.CreatedAt, now) + "."
+	if a.LastUsedAt != nil {
+		note += " Last used " + when(*a.LastUsedAt, now) + "."
+	}
+	return note
+}

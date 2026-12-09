@@ -83,7 +83,7 @@ flowchart LR
 
 Only the main calls are drawn. Left out to keep the picture readable: `accounts-api` asks `treasury` for deposit addresses, `treasury` posts to the ledger and uses `bank-sim` for the ramp, `pour` calls `policy`, `recon` reads from `treasury`, and the apps also call `pour` and fund accounts in the ledger as an operator.
 
-Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim` and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
+Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim`, reads their status back, and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
 
 ## Drizzle: one tap
 
@@ -205,6 +205,7 @@ CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) gives a pull request into `dev` th
 - `make tools` once, then `make check-gen` (generated code is current), `make lint` and `make test`.
 - `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
 - `make up STACKS="postgres kafka temporal obs services"` starts the Drizzle services as containers (opt-in; see [deploy/compose](deploy/compose/README.md)). Then `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios against them. `make test-e2e` alone starts the services itself.
+- `make test-burst-report` runs the three same-card burst report tests (twenty taps on one card, each with its trace) at card-auth's production budgets. They skip under `make test-e2e` and `DRIZZLE_E2E_EXTERNAL=1`, which set other budgets, so this is how they run. Needs the host stack and no `DRIZZLE_CARD_AUTH_*` budget variables in the shell.
 - `make test-chaos` runs the crash tests on a fresh stack. It kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second run) and checks that the money still moves once.
 - `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049).
 - `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist.
