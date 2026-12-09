@@ -396,7 +396,7 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 	if err != nil {
 		return nil, from("ledger", err)
 	}
-	now := o.now()
+	now := o.now().UTC() // the ops pages say Times in UTC
 	days := dayStages{o: o, batches: map[string]bool{}, runs: map[string]bool{}}
 	rows := make([]timelineRow, 0, len(res.GetHolds()))
 	for _, h := range res.GetHolds() {
@@ -519,7 +519,7 @@ func (o *opsServer) exceptions(ctx context.Context, q url.Values) (templ.Compone
 		return nil, from("recon", err)
 	}
 	p := exceptionsPage{Filter: filter}
-	now := o.now()
+	now := o.now().UTC()
 	for _, e := range res.GetExceptions() {
 		p.Rows = append(p.Rows, exceptionRow{ID: e.GetId(), Date: e.GetBusinessDate(), Type: e.GetType(), Ref: e.GetRef(),
 			Detail: e.GetDetail(), Status: e.GetStatus(), Note: e.GetNote(), Opened: when(e.GetOpenedAt().AsTime(), now)})

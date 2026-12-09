@@ -155,6 +155,9 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0117 Dev key files are owner-only
 - 0118 Acquirer token retry resends the stored 0100 (builds on 0050 and 0106)
 - 0119 Same-card burst: the race test splits at the production budgets (supersedes 0109's production-budget race assertion)
+- 0120 Dashboard sub-account page, and a pending notice that follows the bank (builds on 0112)
+- 0121 API clients get a dashboard page (closes the Connect gap, issue 112; builds on 0058)
+- 0122 Dashboard times are shown in the viewer's time zone (a `tz` cookie set by a static script; builds on 0058)
 - 0123 card-auth: the void mark gets 250 ms, and its pool is never pinged (supersedes the mark budget of 0047)
 
 ## Release CI fixes

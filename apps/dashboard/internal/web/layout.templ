@@ -1,17 +1,19 @@
 package web
 
-// document is the page skeleton every route shares: the Drizzle theme, the tokens, the fonts and htmx, all from /static.
+// document is the page skeleton every route shares: the Drizzle theme, the tokens, the fonts, the time-zone script and
+// htmx, all from /static.
 templ document(title string) {
 	<!DOCTYPE html>
 	<html lang="en" data-theme="drizzle">
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0}'/>
+			<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"historyCacheSize":0,"attributesToSettle":["class","width","height"]}'/>
 			<title>{ title } - Drizzle</title>
 			<link rel="preload" href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin="anonymous"/>
 			<link rel="stylesheet" href="/static/tokens.css"/>
 			<link rel="stylesheet" href="/static/style.css"/>
+			<script src="/static/tz.js"></script>
 			<script src="/static/htmx.min.js"></script>
 		</head>
 		<body>
@@ -31,6 +33,7 @@ templ appShell(title, active, who string, body templ.Component) {
 					@navLink("/account", "Account", active)
 					@navLink("/sub-accounts", "Sub-accounts", active)
 					@navLink("/transactions", "Transactions", active)
+					@navLink("/api-clients", "API clients", active)
 				</nav>
 				<div class="who">
 					if who != "" {
@@ -69,9 +72,14 @@ templ authShell(title string) {
 // liveBox is what a poll replaces: it asks for self (its own path and query) again every 2 seconds and swaps itself for
 // the reply, so a poll keeps the sort, range or filter the page is showing. With refresh (ids such as "#hero,#activity")
 // a poll replaces only those parts and leaves the rest as it is, scroll position included; the controls still replace
-// the whole box. hx-disinherit keeps the controls inside from inheriting the poll's swap.
+// the whole box. hx-disinherit keeps the controls inside from inheriting the poll's swap. A box with no self (a page that
+// is not there) does not poll.
 templ liveBox(self, refresh string, inner templ.Component) {
-	if refresh != "" {
+	if self == "" {
+		<div id="live">
+			@inner
+		</div>
+	} else if refresh != "" {
 		<div id="live" hx-get={ self } hx-trigger="every 2s" hx-swap="none" hx-select-oob={ refresh } hx-disinherit="*">
 			@inner
 		</div>

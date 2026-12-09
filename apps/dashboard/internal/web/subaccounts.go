@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/a-h/templ"
 	"github.com/google/uuid"
@@ -87,7 +88,7 @@ func (p subaccountsPage) setAsideNote() string {
 	return fmt.Sprintf("Across %d sub-accounts. Each balance below is what that sub-account can spend now.", p.Total)
 }
 
-func (s *server) subaccountsView(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error) {
+func (s *server) subaccountsView(ctx context.Context, bearer string, who me, _ time.Time, q url.Values) (templ.Component, error) {
 	st := parseSubaccountsState(q)
 	id, err := who.accountID()
 	if err != nil {

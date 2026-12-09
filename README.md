@@ -83,7 +83,7 @@ flowchart LR
 
 Only the main calls are drawn. Left out to keep the picture readable: `accounts-api` asks `treasury` for deposit addresses, `treasury` posts to the ledger and uses `bank-sim` for the ramp, `pour` calls `policy`, `recon` reads from `treasury`, and the apps also call `pour` and fund accounts in the ledger as an operator.
 
-Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim` and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
+Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim`, reads their status back, and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
 
 ## Drizzle: one tap
 

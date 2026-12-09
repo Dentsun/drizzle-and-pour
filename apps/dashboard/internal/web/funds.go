@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/a-h/templ"
 	"github.com/google/uuid"
 )
 
@@ -48,7 +49,7 @@ func (s *server) addFunds(w http.ResponseWriter, r *http.Request) {
 	cents, ok := parseCents(f.Amount)
 	if !ok {
 		f.Error = badAmount
-		fundsReply(w, r, f)
+		fundsReply(w, r, s.pageName(r, c.Value), f)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), callBudget)
@@ -77,16 +78,63 @@ func (s *server) addFunds(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("dashboard: add funds failed", "method", r.Method, "path", r.URL.Path, "err", err)
 		f.Error = "The bank did not confirm the transfer. Send the form again: it never makes the same transfer twice."
 	}
-	fundsReply(w, r, f)
+	fundsReply(w, r, s.pageName(r, c.Value), f)
+}
+
+// maxTransferIDLen is bank-sim's longest transfer ID; a longer one is not looked up.
+const maxTransferIDLen = 255
+
+// fundsStatus answers the pending notice's poll with where its transfer stands. It only reads: the notice never sends the
+// form again, so a poll can never make a transfer, whatever bank-sim has forgotten. Delivered is Confirmed and failed says
+// so; either replaces the notice, which ends its polling. A transfer that is unknown, or funds another account than the
+// customer's, replaces the notice with nothing. Bank-sim not answering changes nothing (204), so the notice polls again.
+func (s *server) fundsStatus(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		toLogin(w, r)
+		return
+	}
+	if r.Header.Get("HX-Request") != "true" {
+		http.Redirect(w, r, accountPath, http.StatusSeeOther)
+		return
+	}
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), callBudget)
+	defer cancel()
+	who, err := s.api.me(ctx, c.Value)
+	var account string
+	if err == nil {
+		account, err = who.accountID()
+	}
+	var t bankTransfer
+	if err == nil && len(id) <= maxTransferIDLen {
+		t, err = s.bank.bankTransferByID(ctx, id)
+	}
+	switch {
+	case isStatus(err, http.StatusUnauthorized):
+		setSession(w, r, "", -1)
+		toLogin(w, r)
+	case err != nil && !isStatus(err, http.StatusNotFound):
+		slog.Warn("dashboard: transfer status failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		w.WriteHeader(http.StatusNoContent)
+	case err != nil || !strings.EqualFold(t.AccountID, account): // err is a 404 here
+		render(w, r, templ.NopComponent)
+	case t.Status == "delivered":
+		render(w, r, fundsConfirmed(t.ID, t.Amount))
+	case t.Status == "failed":
+		render(w, r, fundsFailed(t.ID, t.Amount))
+	default:
+		render(w, r, fundsPending(t.ID, t.Amount))
+	}
 }
 
 // fundsReply answers htmx with the panel alone; a form posted without JavaScript gets it on a page of its own.
-func fundsReply(w http.ResponseWriter, r *http.Request, f fundsForm) {
+func fundsReply(w http.ResponseWriter, r *http.Request, who string, f fundsForm) {
 	if r.Header.Get("HX-Request") == "true" {
 		render(w, r, fundsPanel(f))
 		return
 	}
-	render(w, r, appShell("Add funds", accountPath, "", fundsPanel(f)))
+	render(w, r, appShell("Add funds", accountPath, who, fundsPanel(f)))
 }
 
 // setMode sets the account mode the form names: show the deposit address (usdc_visible) or hide it (usd). The form

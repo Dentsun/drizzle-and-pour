@@ -13,7 +13,7 @@ func TestAccount_StatusIsPlainTextAndOnlyForExceptions(t *testing.T) {
 		{"id":"a2","name":"Booker","status":"frozen","balance":{"posted_minor":100,"held_minor":0,"available_minor":100}},
 		{"id":"a3","name":"Closer","status":"closing","balance":{"posted_minor":0,"held_minor":0,"available_minor":0}}]}`
 	body := g.get("/account").Body.String()
-	mustContain(t, body, `<span class="status status-warn">Frozen</span>`, `<span class="status">Closing</span>`, `<a class="shelf-card is-quiet" href="/sub-accounts">`)
+	mustContain(t, body, `<span class="status status-warn">Frozen</span>`, `<span class="status">Closing</span>`, `<a class="shelf-card is-quiet" href="/sub-accounts/a2">`)
 	if strings.Contains(body, ">Active<") {
 		t.Error("the normal state must carry no label")
 	}

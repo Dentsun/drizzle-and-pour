@@ -255,3 +255,18 @@ func TestSubaccounts_NoSubaccounts_NoMoveForm(t *testing.T) {
 		t.Error("with no sub-account there is nothing to move money to")
 	}
 }
+
+// A move posted without JavaScript is answered with a whole page, and its top bar names the customer as the GET pages do.
+func TestMoveMoney_FullPageReply_KeepsTheNameInTheTopBar(t *testing.T) {
+	g := newRig(t)
+	withSubaccounts(g)
+	form := url.Values{"idem": {formIdem}, "subaccount": {subID}, "direction": {"to"}, "amount": {"10.50"}, "currency": {"USD"}}
+	for name, amount := range map[string]string{"done": "10.50", "refused": "10.005"} {
+		form.Set("amount", amount)
+		rec := g.do("POST", "/sub-accounts/move", form, g.fake.bearer)
+		mustContain(t, rec.Body.String(), "<html", `<span class="who-name">`+testEmail+`</span>`)
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: got %d", name, rec.Code)
+		}
+	}
+}

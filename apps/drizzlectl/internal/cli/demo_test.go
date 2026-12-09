@@ -14,9 +14,11 @@ import (
 )
 
 // fakeBank is bank-sim's POST /v1/transfers: one transfer per Idempotency-Key (201 the first time, 200 after), a 409 for
-// the same key with another amount, and a status that stays pending for the first pendingFor answers.
+// the same key with another amount, and a status that stays pending for the first pendingFor answers, or is failed
+// throughout when failed is set.
 type fakeBank struct {
 	pendingFor int
+	failed     bool
 
 	mu        sync.Mutex
 	transfers map[string]int64 // key -> amount
@@ -50,6 +52,9 @@ func newFakeBank(t *testing.T, pendingFor int) (*fakeBank, string) {
 		status := "delivered"
 		if b.answers[key] <= b.pendingFor {
 			status = "pending"
+		}
+		if b.failed {
+			status = "failed"
 		}
 		code := http.StatusOK
 		if !seen {
@@ -114,6 +119,24 @@ func TestDrizzlectl_FundViaACH_GivesUpWhenTheWebhookIsNeverDelivered(t *testing.
 	e.vars["DRIZZLE_BANK_SIM_URL"] = url
 	if code := e.run("fund", "--via", "ach", "--account", "acct-1", "--amount", "100.00", "--key", "demo-1"); code == 0 || !strings.Contains(e.err.String(), "pending") {
 		t.Errorf("exit %d, stderr %q; want a failure that says the transfer is still pending", code, e.err.String())
+	}
+}
+
+// bank-sim marks a transfer failed when accounts-api refuses its webhook for good; waiting longer cannot help.
+func TestDrizzlectl_FundViaACH_StopsAtOnceWhenTheTransferFailed(t *testing.T) {
+	e := newEnv(t)
+	bank, url := newFakeBank(t, 0)
+	bank.failed = true
+	e.vars["DRIZZLE_BANK_SIM_URL"] = url
+	code := e.run("fund", "--via", "ach", "--account", "acct-1", "--amount", "100.00", "--key", "demo-1")
+	if code == 0 || !strings.Contains(e.err.String(), "failed") || !strings.Contains(e.err.String(), "bt-fund:demo-1") {
+		t.Errorf("exit %d, stderr %q; want a failure naming the transfer and that it failed", code, e.err.String())
+	}
+	if len(bank.keys) != 1 {
+		t.Errorf("%d requests, want 1: a failed transfer is not posted again", len(bank.keys))
+	}
+	if strings.Contains(e.out.String(), "status delivered") {
+		t.Errorf("output %q reports a delivery", e.out.String())
 	}
 }
 

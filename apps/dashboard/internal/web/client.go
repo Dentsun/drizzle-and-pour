@@ -113,6 +113,16 @@ type (
 		MerchantName string    `json:"merchant_name"`
 		SubaccountID string    `json:"subaccount_id"`
 	}
+	// apiClient is an API client as accounts-api shows it. Secret is set only in the reply that creates the client.
+	apiClient struct {
+		ID         string     `json:"id"`
+		Name       string     `json:"name"`
+		Scopes     []string   `json:"scopes"`
+		Status     string     `json:"status"`
+		CreatedAt  time.Time  `json:"created_at"`
+		LastUsedAt *time.Time `json:"last_used_at"`
+		Secret     string     `json:"secret"`
+	}
 	activity struct {
 		Holds        []hold    `json:"holds"`
 		Transactions []posting `json:"transactions"`
@@ -256,8 +266,10 @@ func (c *client) moveMoney(ctx context.Context, bearer, key, subaccountID, route
 
 // bankTransfer is bank-sim's record of an inbound transfer; its webhook to accounts-api is what moves the balance.
 type bankTransfer struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
+	ID        string `json:"id"`
+	AccountID string `json:"account_id"` // set on a read only
+	Amount    int64  `json:"amount_minor"`
+	Status    string `json:"status"` // pending, delivered, or failed when accounts-api refused the webhook for good
 }
 
 // sendBankTransfer asks bank-sim (c is the bank-sim client) for an inbound transfer to the account. The same key and
@@ -269,6 +281,39 @@ func (c *client) sendBankTransfer(ctx context.Context, key, accountID string, ce
 	}{accountID, cents}
 	var t bankTransfer
 	err := c.call(ctx, http.MethodPost, "/v1/transfers", "", key, in, &t)
+	return t, err
+}
+
+// createAPIClient creates a client with the sub-accounts scope. The same key and name return the stored client without its
+// secret.
+func (c *client) createAPIClient(ctx context.Context, bearer, key, name string) (apiClient, error) {
+	in := struct {
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+	}{name, []string{"sub-accounts"}}
+	var a apiClient
+	err := c.call(ctx, http.MethodPost, "/v1/api-clients", bearer, key, in, &a)
+	return a, err
+}
+
+// apiClients is the customer's API clients, newest first, revoked ones included.
+func (c *client) apiClients(ctx context.Context, bearer string) ([]apiClient, error) {
+	var l struct {
+		Clients []apiClient `json:"clients"`
+	}
+	err := c.call(ctx, http.MethodGet, "/v1/api-clients", bearer, "", nil, &l)
+	return l.Clients, err
+}
+
+func (c *client) revokeAPIClient(ctx context.Context, bearer, id string) error {
+	return c.call(ctx, http.MethodDelete, "/v1/api-clients/"+url.PathEscape(id), bearer, "", nil, nil)
+}
+
+// bankTransferByID reads one inbound transfer from bank-sim (c is the bank-sim client). It is a read: it can never make
+// a transfer.
+func (c *client) bankTransferByID(ctx context.Context, id string) (bankTransfer, error) {
+	var t bankTransfer
+	err := c.call(ctx, http.MethodGet, "/v1/transfers/"+url.PathEscape(id), "", "", nil, &t)
 	return t, err
 }
 
@@ -336,6 +381,24 @@ type activityQuery struct {
 // activity reads one page of postings, newest first, and the active holds when the page is the first. The page's own
 // next_cursor says whether older postings exist.
 func (c *client) activity(ctx context.Context, bearer, accountID string, qy activityQuery) (activity, error) {
+	return c.activityAt(ctx, bearer, "/v1/accounts/"+url.PathEscape(accountID), qy)
+}
+
+// subaccountActivity is activity for one sub-account: its holds on the first page, and its postings.
+func (c *client) subaccountActivity(ctx context.Context, bearer, id string, qy activityQuery) (activity, error) {
+	return c.activityAt(ctx, bearer, "/v1/sub-accounts/"+url.PathEscape(id), qy)
+}
+
+// subaccount reads one sub-account. accounts-api answers a sub-account that is not the customer's with the same 404 as an
+// unknown one.
+func (c *client) subaccount(ctx context.Context, bearer, id string) (subaccount, error) {
+	var a subaccount
+	err := c.call(ctx, http.MethodGet, "/v1/sub-accounts/"+url.PathEscape(id), bearer, "", nil, &a)
+	return a, err
+}
+
+// activityAt reads the transactions of base, an account or a sub-account.
+func (c *client) activityAt(ctx context.Context, bearer, base string, qy activityQuery) (activity, error) {
 	q := url.Values{"limit": {fmt.Sprint(qy.Limit)}}
 	for k, v := range map[string]string{"cursor": qy.Cursor, "from": qy.From} {
 		if v != "" {
@@ -343,6 +406,6 @@ func (c *client) activity(ctx context.Context, bearer, accountID string, qy acti
 		}
 	}
 	var a activity
-	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(accountID)+"/transactions?"+q.Encode(), bearer, "", nil, &a)
+	err := c.call(ctx, http.MethodGet, base+"/transactions?"+q.Encode(), bearer, "", nil, &a)
 	return a, err
 }
