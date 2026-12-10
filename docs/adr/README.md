@@ -160,6 +160,10 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0122 Dashboard times are shown in the viewer's time zone (a `tz` cookie set by a static script; builds on 0058)
 - 0123 card-auth: the void mark gets 250 ms, and its pool is never pinged (supersedes the mark budget of 0047)
 
+## Sprint 8 decisions
+
+- 0127 Acquirer payout: network-sim pays each merchant after the day settles (store-signed-before-send, one transfer per merchant and day)
+
 ## Release CI fixes
 
 - 0106 A refused token spend releases its transaction before the reason is read

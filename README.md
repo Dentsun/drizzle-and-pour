@@ -116,6 +116,7 @@ sequenceDiagram
   participant T as treasury
   participant S as signer
   participant R as recon
+  participant M as merchant wallet
   O->>N: close the business day (cut the clearing file)
   O->>PR: CloseDay (business date)
   PR->>N: fetch the clearing file
@@ -128,10 +129,12 @@ sequenceDiagram
   T->>T: submit, wait for 10 confirmations
   PR->>L: post the settlement
   PR->>R: run reconciliation for the day
+  N->>N: see the net 10 blocks deep, mark the day settled
+  N->>M: pay each merchant its share in USDC, one transfer per merchant and day
   Note over PR,R: A blocked day waits for an operator: drizzlectl resume-day, retry-settlement or resolve-unverified.
 ```
 
-The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Full state lists are in [docs/architecture.md](docs/architecture.md).
+The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Once the net arrives, network-sim pays each merchant its captures less refunds less interchange less the acquirer fee (0.50% of captures, rounded down to the cent). Full state lists are in [docs/architecture.md](docs/architecture.md).
 
 ## Repository layout
 
