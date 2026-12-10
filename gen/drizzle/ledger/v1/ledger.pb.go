@@ -1764,7 +1764,10 @@ type ListHoldsRequest struct {
 	// Descending ID: the page_token is then the last (lowest) ID seen.
 	NewestFirst bool `protobuf:"varint,4,opt,name=newest_first,json=newestFirst,proto3" json:"newest_first,omitempty"`
 	// Only holds in this status; unspecified for all.
-	Status        HoldStatus `protobuf:"varint,5,opt,name=status,proto3,enum=drizzle.ledger.v1.HoldStatus" json:"status,omitempty"`
+	Status HoldStatus `protobuf:"varint,5,opt,name=status,proto3,enum=drizzle.ledger.v1.HoldStatus" json:"status,omitempty"`
+	// Only this payment's hold: at most one comes back, with no next page. Refused together with account_id, status or
+	// page_token.
+	LifecycleId   string `protobuf:"bytes,6,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1832,6 +1835,13 @@ func (x *ListHoldsRequest) GetStatus() HoldStatus {
 		return x.Status
 	}
 	return HoldStatus_HOLD_STATUS_UNSPECIFIED
+}
+
+func (x *ListHoldsRequest) GetLifecycleId() string {
+	if x != nil {
+		return x.LifecycleId
+	}
+	return ""
 }
 
 type ListHoldsResponse struct {
@@ -2127,7 +2137,7 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\x02to\x18\x06 \x01(\tR\x02to\"\x86\x01\n" +
 	"\x18ListTransactionsResponse\x12B\n" +
 	"\ftransactions\x18\x01 \x03(\v2\x1e.drizzle.ledger.v1.TransactionR\ftransactions\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc0\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xe3\x01\n" +
 	"\x10ListHoldsRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
@@ -2135,7 +2145,8 @@ const file_drizzle_ledger_v1_ledger_proto_rawDesc = "" +
 	"\n" +
 	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
 	"\fnewest_first\x18\x04 \x01(\bR\vnewestFirst\x125\n" +
-	"\x06status\x18\x05 \x01(\x0e2\x1d.drizzle.ledger.v1.HoldStatusR\x06status\"j\n" +
+	"\x06status\x18\x05 \x01(\x0e2\x1d.drizzle.ledger.v1.HoldStatusR\x06status\x12!\n" +
+	"\flifecycle_id\x18\x06 \x01(\tR\vlifecycleId\"j\n" +
 	"\x11ListHoldsResponse\x12-\n" +
 	"\x05holds\x18\x01 \x03(\v2\x17.drizzle.ledger.v1.HoldR\x05holds\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"F\n" +
