@@ -68,6 +68,8 @@ type fakeAccounts struct {
 	signUps      []string            // raw bodies of POST /v1/customers
 	forwarded    []string            // X-Forwarded-For of each sign-up and log-in
 	limited      bool                // answers sign-up and log-in 429 rate_limited
+
+	activityFailFrom string // a from= value the transactions route answers 503 for
 }
 
 func newFake() *fakeAccounts {
@@ -246,9 +248,14 @@ func (f *fakeAccounts) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
-		if f.authed(w, r) {
-			reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
+		if !f.authed(w, r) {
+			return
 		}
+		if f.activityFailFrom != "" && r.URL.Query().Get("from") == f.activityFailFrom {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
+		reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
 	})
 	mux.HandleFunc("GET /v1/sub-accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
@@ -453,7 +460,7 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	}
 	body := rec.Body.String()
 	// Available is the main account's 98.45. Sub-account money is set aside apart from it: 47.00 + 1.99 available.
-	mustContain(t, body, `<span class="t-figure-xl">$98.45</span>`,
+	mustContain(t, body, `<span class="t-figure-xl">$98<small>.45</small></span>`,
 		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
 		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
 	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {

@@ -31,7 +31,7 @@ func TestAccount_StripShowsAvailableTotalAndPendingFromTheSummary(t *testing.T) 
 	g.fake.summary = summaryOf(9845, 1234567, 250, 3)
 	body := g.get("/account").Body.String()
 	hero := heroOf(t, body)
-	mustContain(t, hero, `<span class="t-figure-xl">$98.45</span>`, `<span id="strip-total" class="strip-figure">$12,345.67</span>`, `<span id="strip-pending" class="strip-figure">$2.50</span>`)
+	mustContain(t, hero, `<span class="t-figure-xl">$98<small>.45</small></span>`, `<span id="strip-total" class="strip-figure">$12,345.67</span>`, `<span id="strip-pending" class="strip-figure">$2.50</span>`)
 	before(t, hero, "Available", "Total")
 	before(t, hero, "Total", "Pending")
 	if strings.Contains(hero, "posted") {
@@ -72,7 +72,7 @@ func TestAccount_StripFigureIsAlwaysTheSummarys_NeverTheShelfsSum(t *testing.T) 
 func TestAccount_StripAvailableIsTheSummarys(t *testing.T) {
 	g := newRig(t)
 	g.fake.summary = summaryOf(-300, 0, 0, 0) // overdrawn after a return: the sign is kept
-	mustContain(t, heroOf(t, g.get("/account").Body.String()), `<span class="t-figure-xl">`+minus+`$3.00</span>`, `<span id="strip-total" class="strip-figure">$0.00</span>`)
+	mustContain(t, heroOf(t, g.get("/account").Body.String()), `<span class="t-figure-xl">`+minus+`$3<small>.00</small></span>`, `<span id="strip-total" class="strip-figure">$0.00</span>`)
 }
 
 func TestAccount_EachFigureHasAnIControlThatNamesWhatItCounts(t *testing.T) {
@@ -122,7 +122,7 @@ func TestAccount_SummaryFailure_ShowsTheMainBalanceAloneWithANotice(t *testing.T
 		}
 		body := rec.Body.String()
 		hero := heroOf(t, body)
-		mustContain(t, hero, `<span class="t-figure-xl">$98.45</span>`, "Total and Pending are not available right now")
+		mustContain(t, hero, `<span class="t-figure-xl">$98<small>.45</small></span>`, "Total and Pending are not available right now")
 		for _, partial := range []string{"strip-total", "strip-pending", "tip-total", "tip-pending"} {
 			if strings.Contains(body, partial) {
 				t.Errorf("summary %d: the page has %q, a partial total", status, partial)

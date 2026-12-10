@@ -126,7 +126,7 @@ func daysBody(rows []dayRow, shown int, closeAt, schedule string) templ.Componen
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("clock", "Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -459,12 +459,12 @@ func confirmStep(f confirmForm) templ.Component {
 			return templ_7745c5c3_Err
 		}
 		if f.Date != "" {
-			templ_7745c5c3_Err = band("check", f.Label+" for "+f.Date+"?", "").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = band(f.Label+" for "+f.Date+"?", "").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		} else {
-			templ_7745c5c3_Err = band("check", f.Label+"?", "").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = band(f.Label+"?", "").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -680,7 +680,7 @@ func moneyBody(p moneyPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("wallet", "Trial balance", "Posted balances, from the ledger").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Trial balance", "Posted balances, from the ledger").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -765,7 +765,7 @@ func moneyBody(p moneyPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("clock", "Hold aging", "Active holds by age").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Hold aging", "Active holds by age").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -866,7 +866,7 @@ func timelineBody(rows []timelineRow, shown int) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -1068,7 +1068,7 @@ func paymentBody(p paymentPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("activity", "Follow the money", "Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Follow the money", "Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -1335,7 +1335,7 @@ func exceptionsBody(p exceptionsPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("check", "From recon", "In the order they opened. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("From recon", "In the order they opened. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

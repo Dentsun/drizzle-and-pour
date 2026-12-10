@@ -67,7 +67,8 @@ type accountPage struct {
 	SetAside    int64 // what the shelf's sub-accounts can spend
 	Rows        []activityRow
 	InRange     int
-	RangeCut    bool // more postings lie in the range than the one page the page reads
+	RangeCut    bool    // more postings lie in the range than the one page the page reads
+	Spark       []int64 // the main balance at the end of each of the last 14 days, oldest first; nil draws no sparkline
 	Funds       fundsForm
 	// ShowAddress is true in usdc_visible mode only; any other mode, or none, shows no address (fail closed).
 	ShowAddress bool
@@ -154,5 +155,27 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, now tim
 	}
 	p.InRange, p.RangeCut = len(rows), act.NextCursor != ""
 	p.Rows = rows[:min(len(rows), activityCap)]
+	if p.Spark, err = s.spark(ctx, bearer, id, acct.Posted, now); err != nil {
+		return nil, err
+	}
 	return accountBody(p), nil
+}
+
+// spark reads the last 14 days of the main account's postings for the hero's line. It is its own read, beside the range's,
+// so the range keeps its exact from=. Only a refused session is an error: any other failure, or more postings than one
+// page holds (a line from part of them would be wrong), draws no line and the page stays up.
+// shortcut: a clearing posting whose business date is before the window but which was made inside it is missed, as in
+// accountState.since; read by creation time if accounts-api gains that filter.
+func (s *server) spark(ctx context.Context, bearer, id string, posted int64, now time.Time) ([]int64, error) {
+	act, err := s.api.activity(ctx, bearer, id, activityQuery{Limit: activityPageSize, From: sparkFrom(now).UTC().Format(time.DateOnly)})
+	switch {
+	case isStatus(err, http.StatusUnauthorized):
+		return nil, err
+	case err != nil:
+		slog.Warn("dashboard: sparkline read failed", "err", err)
+		return nil, nil
+	case act.NextCursor != "":
+		return nil, nil
+	}
+	return dailyPosted(posted, act.Transactions, now), nil
 }

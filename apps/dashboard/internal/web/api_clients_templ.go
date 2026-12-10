@@ -45,7 +45,7 @@ func apiClientsBody(p apiClientsPage) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = band("check", "API client created", "").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = band("API client created", "").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -99,7 +99,7 @@ func apiClientsBody(p apiClientsPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("wallet", "Create an API client", "Scope: sub-accounts. It can manage sub-accounts and read your account, nothing else.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Create an API client", "Scope: sub-accounts. It can manage sub-accounts and read your account, nothing else.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -156,7 +156,7 @@ func apiClientsBody(p apiClientsPage) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("activity", "Your API clients", "").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Your API clients", "").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

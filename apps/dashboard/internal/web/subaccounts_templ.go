@@ -414,7 +414,7 @@ func movePanel(f moveForm) templ.Component {
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("wallet", "Move money", "Between your main balance and a sub-account. The balances below update when it is done.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Move money", "Between your main balance and a sub-account. The balances below update when it is done.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

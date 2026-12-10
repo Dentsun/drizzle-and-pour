@@ -19,38 +19,58 @@ templ accountBody(p accountPage) {
 }
 
 // balanceStrip is the hero: Available large, then Total and Pending from one summary read. Without a summary it is the main
-// balance alone and says so, never a partial total. Everything the poll replaces is inside #hero.
+// balance alone and says so, never a partial total. Under them is the main balance's 14-day line when it could be drawn.
+// Everything the poll replaces is inside #hero.
 templ balanceStrip(p accountPage) {
 	<section id="hero" class="hero" aria-label="Balance">
-		<div class="hero-glass">
-			<div class="strip-label">
-				<span class="t-label muted">Available</span>
-				@infoButton("available", "About Available")
-			</div>
-			if p.Summary != nil {
-				<span class="t-figure-xl">{ FormatMoney(p.Summary.Available, p.Currency) }</span>
-				<div class="strip-rest">
-					<div class="strip-item">
-						<div class="strip-label">
-							<span class="t-label muted">Total</span>
-							@infoButton("total", "About Total")
-						</div>
-						<span id="strip-total" class="strip-figure">{ FormatMoney(p.Summary.Total, p.Currency) }</span>
-					</div>
-					<div class="strip-item">
-						<div class="strip-label">
-							<span class="t-label muted">Pending</span>
-							@infoButton("pending", "About Pending")
-						</div>
-						<span id="strip-pending" class="strip-figure">{ FormatMoney(p.Summary.Pending, p.Currency) }</span>
-					</div>
-				</div>
-			} else {
-				<span class="t-figure-xl">{ FormatMoney(p.Balance.Available, p.Currency) }</span>
-				<p class="caption" role="status">Total and Pending are not available right now. This is your main balance alone.</p>
-			}
+		<div class="strip-label">
+			<span class="t-label muted">Available</span>
+			@infoButton("available", "About Available")
 		</div>
+		if p.Summary != nil {
+			@heroFigure(p.Summary.Available, p.Currency)
+			<div class="strip-rest">
+				<div class="strip-item">
+					<div class="strip-label">
+						<span class="t-label muted">Total</span>
+						@infoButton("total", "About Total")
+					</div>
+					<span id="strip-total" class="strip-figure">{ FormatMoney(p.Summary.Total, p.Currency) }</span>
+				</div>
+				<div class="strip-item">
+					<div class="strip-label">
+						<span class="t-label muted">Pending</span>
+						@infoButton("pending", "About Pending")
+					</div>
+					<span id="strip-pending" class="strip-figure">{ FormatMoney(p.Summary.Pending, p.Currency) }</span>
+				</div>
+			</div>
+		} else {
+			@heroFigure(p.Balance.Available, p.Currency)
+			<p class="caption" role="status">Total and Pending are not available right now. This is your main balance alone.</p>
+		}
+		if p.Spark != nil {
+			@sparkline(p.Spark)
+		}
 	</section>
+}
+
+// heroFigure is the hero's large figure with its cents smaller. Whole and cents stay on one line, so the text has no space.
+templ heroFigure(minor int64, currency string) {
+	{{ whole, cents := moneyParts(minor, currency) }}
+	<span class="t-figure-xl">{ whole }<small>{ cents }</small></span>
+}
+
+// sparkline is the main balance at the end of each of the last 14 days, drawn inline: the page's CSP loads no image, and
+// the stylesheet colours it. The label names no amount.
+templ sparkline(vals []int64) {
+	<div class="spark">
+		<span class="caption">Last 14 days</span>
+		<svg class="spark-svg" role="img" aria-label="Main balance over the last 14 days" viewBox="0 0 280 48" preserveAspectRatio="none">
+			<polygon class="spark-area" points={ sparkPoints(vals, 280, 48) + " 280,48 0,48" }></polygon>
+			<polyline class="spark-line" vector-effect="non-scaling-stroke" points={ sparkPoints(vals, 280, 48) }></polyline>
+		</svg>
+	</div>
 }
 
 // stripTips are the strip's popovers. They sit beside #hero, not inside it: the poll replaces #hero every 2 seconds and
@@ -85,7 +105,7 @@ templ tip(name string) {
 
 templ shelfPanel(p accountPage) {
 	<section class="panel">
-		@band("wallet", "Sub-accounts", p.shelfMeta()) {
+		@band("Sub-accounts", p.shelfMeta()) {
 			<nav class="seg" aria-label="Sort sub-accounts">
 				@segLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
 				@segLink("sort-recent", p.State.withSort("recent"), "Recent", p.State.Sort == "recent")
@@ -133,7 +153,7 @@ templ shelfPanel(p accountPage) {
 
 templ activityPanel(p accountPage) {
 	<section id="activity" class="panel">
-		@band("activity", "Recent activity", "Updates live. Times in "+p.Now.Location().String()+".") {
+		@band("Recent activity", "Updates live. Times in "+p.Now.Location().String()+".") {
 			<nav class="seg" aria-label="Activity range">
 				@segLink("range-today", p.State.withRange("today"), "Today", p.State.Range == "today")
 				@segLink("range-7d", p.State.withRange("7d"), "7 days", p.State.Range == "7d")
@@ -178,7 +198,7 @@ templ activityPanel(p accountPage) {
 // page, which renders a form with a new key. The pending notice reads its own transfer and turns to Confirmed or Failed.
 templ fundsPanel(f fundsForm) {
 	<section id="funds" class="panel">
-		@band("wallet", "Add funds", "A simulated bank transfer. Available changes when the bank confirms it.")
+		@band("Add funds", "A simulated bank transfer. Available changes when the bank confirms it.")
 		<div class="panel-body">
 			if f.Sent != nil {
 				@fundsPending(f.Sent.ID, f.Sent.Amount)
@@ -191,6 +211,7 @@ templ fundsPanel(f fundsForm) {
 						<input id="amount" name="amount" value={ f.Amount } inputmode="decimal" placeholder="25.00" required autocomplete="off"/>
 					</label>
 					<button id="add-funds" class="btn btn-accent" type="submit">Add funds</button>
+					<a id="move-money-link" class="btn btn-quiet" href="/sub-accounts">Move money</a>
 				</form>
 				if f.Error != "" {
 					<p class="form-error" role="alert">{ f.Error }</p>
@@ -219,7 +240,7 @@ templ fundsFailed(id string, amount int64) {
 templ depositPanel(p accountPage) {
 	<section id="deposit" class="panel">
 		if p.ShowAddress {
-			@band("wallet", "USDC deposit address", "USDC sent to this address on the chain adds to your balance.") {
+			@band("USDC deposit address", "USDC sent to this address on the chain adds to your balance.") {
 				@modeSwitch("hide", "Hide deposit address")
 			}
 			<div class="panel-body">
@@ -230,7 +251,7 @@ templ depositPanel(p accountPage) {
 				}
 			</div>
 		} else {
-			@band("wallet", "Deposit address", "Hidden: the account shows dollars only.") {
+			@band("Deposit address", "Hidden: the account shows dollars only.") {
 				@modeSwitch("show", "Show deposit address")
 			}
 		}

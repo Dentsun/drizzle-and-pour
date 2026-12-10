@@ -21,7 +21,7 @@ func TestTransactions_MatchTheScreen(t *testing.T) {
 	g.fake.activity[""] = someActivity
 	body := g.get("/transactions").Body.String()
 	mustContain(t, body, `<h1 class="t-title">Transactions</h1>`,
-		`<h2 class="t-headline">On hold</h2>`, `<h2 class="t-headline">Completed</h2>`, `<span class="chip-icon" aria-hidden="true">`,
+		`<h2 class="t-headline">On hold</h2>`, `<h2 class="t-headline">Completed</h2>`,
 		"Today, 17:04 · Expires in 6 days", "Today, 16:30 · Expires within a day", `<span class="ref">lc_8f3a21c4</span>`,
 		`<span class="amount money-out">`+minus+`$35.00</span>`, `<span class="amount money-out">`+minus+`$60.00</span>`,
 		`<span class="amount money-in">+$35.00</span>`, `<span class="caption">Refund</span>`,

@@ -93,7 +93,7 @@ func activityPanels(p transactionsPage) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = band("clock", "On hold", "Released or completed when the merchant settles").Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = band("On hold", "Released or completed when the merchant settles").Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -207,12 +207,12 @@ func activityPanels(p transactionsPage) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if p.State.Filter == "refunds" {
-				templ_7745c5c3_Err = band("check", "Refunds", "Updates live. Times in "+p.Zone+".").Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = band("Refunds", "Updates live. Times in "+p.Zone+".").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = band("check", "Completed", "Updates live. Times in "+p.Zone+".").Render(ctx, templ_7745c5c3_Buffer)
+				templ_7745c5c3_Err = band("Completed", "Updates live. Times in "+p.Zone+".").Render(ctx, templ_7745c5c3_Buffer)
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

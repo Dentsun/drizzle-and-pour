@@ -34,7 +34,7 @@ templ daysBody(rows []dayRow, shown int, closeAt, schedule string) {
 			</form>
 		</div>
 		<section class="panel">
-			@band("clock", "Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			@band("Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
 			<p id="close-schedule" class="panel-body caption">{ schedule }</p>
 			if len(rows) == 0 {
 				<p class="empty">No day was closed in this range.</p>
@@ -91,9 +91,9 @@ templ dayButton(action, label string, r dayRow) {
 templ confirmStep(f confirmForm) {
 	<section class="panel">
 		if f.Date != "" {
-			@band("check", f.Label+" for "+f.Date+"?", "")
+			@band(f.Label+" for "+f.Date+"?", "")
 		} else {
-			@band("check", f.Label+"?", "")
+			@band(f.Label+"?", "")
 		}
 		<form class="panel-body" method="post" action={ templ.SafeURL("/ops/days/" + f.Action) }>
 			<p>{ f.Explain }</p>
@@ -139,7 +139,7 @@ templ moneyBody(p moneyPage) {
 			<h1 class="t-title">Money</h1>
 		</div>
 		<section class="panel">
-			@band("wallet", "Trial balance", "Posted balances, from the ledger")
+			@band("Trial balance", "Posted balances, from the ledger")
 			<div class="panel-body">
 				if p.Balanced {
 					<p class="status">Balanced</p>
@@ -161,7 +161,7 @@ templ moneyBody(p moneyPage) {
 			}
 		</section>
 		<section class="panel">
-			@band("clock", "Hold aging", "Active holds by age")
+			@band("Hold aging", "Active holds by age")
 			for _, a := range p.Aging {
 				<div class="row">
 					<div class="row-main">
@@ -186,7 +186,7 @@ templ timelineBody(rows []timelineRow, shown int) {
 			<h1 class="t-title">Timeline</h1>
 		</div>
 		<section class="panel">
-			@band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.")
+			@band("Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.")
 			if len(rows) == 0 {
 				<p class="empty">No card payment yet.</p>
 			}
@@ -229,7 +229,7 @@ templ paymentBody(p paymentPage) {
 			<a id="back" class="link" href="/ops/timeline">Back to the timeline</a>
 		</div>
 		<section class="panel">
-			@band("activity", "Follow the money", "Times in UTC.")
+			@band("Follow the money", "Times in UTC.")
 			<p class="panel-body"><span class="ref">{ p.Lifecycle + " · account " + p.Account }</span></p>
 			<ol class="hops">
 				for _, h := range p.Hops {
@@ -278,7 +278,7 @@ templ exceptionsBody(p exceptionsPage) {
 			</nav>
 		</div>
 		<section class="panel">
-			@band("check", "From recon", "In the order they opened. Times in UTC.")
+			@band("From recon", "In the order they opened. Times in UTC.")
 			if len(p.Rows) == 0 {
 				<p class="empty">Nothing here.</p>
 			}
