@@ -56,7 +56,9 @@ func ScheduledClose(ctx workflow.Context) error {
 
 // CloseNowWorkflowID is the one workflow ID of an operator's close-now at a nominal time, which makes the time its
 // idempotency key: a repeat joins or returns the same run.
-func CloseNowWorkflowID(nominal time.Time) string { return "close-now-" + nominal.UTC().Format(time.RFC3339) }
+func CloseNowWorkflowID(nominal time.Time) string {
+	return "close-now-" + nominal.UTC().Format(time.RFC3339)
+}
 
 // CloseNow is the operator's close-now: closeAt with the nominal time the operator's page minted. It returns the
 // business date it closed.
