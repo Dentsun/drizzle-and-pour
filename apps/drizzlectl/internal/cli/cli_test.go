@@ -520,6 +520,32 @@ func TestScenario_RaceLastFunds_FailsWhenTwoTapsAreApproved(t *testing.T) {
 	}
 }
 
+// At card-auth's 80 ms deadline the tail of a same-card burst runs out of time in line and answers 91 (ADR 0119).
+func TestScenario_RaceLastFunds_PassesWithTapsDeclined91AtProductionBudgets(t *testing.T) {
+	e := newEnv(t)
+	e.scenario = func(name string, _ map[string]any) string {
+		return `{"scenario":"` + name + `","steps":[{"name":"tap_1","response_code":"00"},{"name":"tap_2","response_code":"51"},{"name":"tap_3","response_code":"91"}]}`
+	}
+	if code := e.run("scenario", "race-last-funds"); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.err.String())
+	}
+	if !strings.Contains(e.out.String(), "1 answered 91") {
+		t.Errorf("output %q, want the count of taps answered 91", e.out.String())
+	}
+}
+
+func TestScenario_RaceLastFunds_FailsWhenATapGetsNoReplyOrAnotherCode(t *testing.T) {
+	for _, code := range []string{"", "05"} {
+		e := newEnv(t)
+		e.scenario = func(name string, _ map[string]any) string {
+			return `{"scenario":"` + name + `","steps":[{"name":"tap_1","response_code":"00"},{"name":"tap_2","response_code":"` + code + `"}]}`
+		}
+		if exit := e.run("scenario", "race-last-funds"); exit == 0 || !strings.Contains(e.err.String(), "tap_2") {
+			t.Errorf("code %q: exit %d, stderr %q; want a failure naming tap_2", code, exit, e.err.String())
+		}
+	}
+}
+
 func TestScenario_DuplicateRequest_FailsWhenRepliesDiffer(t *testing.T) {
 	e := newEnv(t)
 	e.scenario = func(name string, _ map[string]any) string {

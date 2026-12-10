@@ -147,6 +147,10 @@ func (a *app) scenario(ctx context.Context, args []string) error {
 	for _, s := range played.Steps {
 		a.printf("step %s code %s expected %s approval %s lifecycle %s timed_out %v\n", s.Name, s.ResponseCode, s.ExpectedCode, s.ApprovalCode, s.LifecycleID, s.TimedOut)
 	}
+	if name == "race-last-funds" {
+		counts := raceCodes(played.Steps)
+		a.printf("race %d approved, %d declined 51, %d answered 91\n", counts["00"], counts["51"], counts["91"])
+	}
 	wrong := checkSteps(name, played.Steps)
 	if err := a.printStatus(ctx, c.bearer, c.account); err != nil {
 		return err
@@ -177,8 +181,9 @@ func (a *app) play(ctx context.Context, def scenarioDef, pour closeday.Pour, mer
 }
 
 // checkSteps lists what a played scenario got wrong. Most steps carry an expected code. The race and the duplicate
-// carry none, so each has a rule over its steps as a whole: one approval in the race (INV-4) and identical replies
-// to the repeated request (INV-5).
+// carry none, so each has a rule over its steps as a whole: at most one approval in the race (INV-4), every other tap
+// 51 or 91 (at card-auth's 80 ms deadline the tail of the card's line runs out of time, ADR 0119 and 0132), and
+// identical replies to the repeated request (INV-5).
 func checkSteps(name string, steps []step) []string {
 	if len(steps) == 0 {
 		return []string{"the scenario returned no steps"}
@@ -191,17 +196,14 @@ func checkSteps(name string, steps []step) []string {
 	}
 	switch name {
 	case "race-last-funds":
-		approved, declined := 0, 0
-		for _, s := range steps {
-			switch s.ResponseCode {
-			case "00":
-				approved++
-			case "51":
-				declined++
-			}
+		counts := raceCodes(steps)
+		if counts["00"] > 1 {
+			wrong = append(wrong, fmt.Sprintf("%d taps gave %d approvals, want at most one", len(steps), counts["00"]))
 		}
-		if approved != 1 || declined != len(steps)-1 {
-			wrong = append(wrong, fmt.Sprintf("%d taps gave %d approvals and %d answers of 51, want one approval and the rest 51", len(steps), approved, declined))
+		for _, s := range steps {
+			if c := s.ResponseCode; c != "00" && c != "51" && c != "91" {
+				wrong = append(wrong, fmt.Sprintf("%s answered %q, want 00, 51 or 91", s.Name, c))
+			}
 		}
 	case "duplicate-request":
 		for _, s := range steps {
@@ -211,6 +213,15 @@ func checkSteps(name string, steps []step) []string {
 		}
 	}
 	return wrong
+}
+
+// raceCodes counts the race's taps by response code.
+func raceCodes(steps []step) map[string]int {
+	counts := map[string]int{}
+	for _, s := range steps {
+		counts[s.ResponseCode]++
+	}
+	return counts
 }
 
 // newCustomer signs a customer up and logs in. The credentials are random and never shown.

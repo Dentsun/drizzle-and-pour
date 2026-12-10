@@ -19,12 +19,19 @@ import (
 )
 
 const (
-	coffeeShop  = "SIMCOFFEE000001"
-	tapMinor    = 100
-	warmupTaps  = 100 // a short run first, so connection set-up is not in the measured run
-	cardBuffer  = 10000
-	dailyLimit  = 200000 // policy's default daily limit per card, in minor units
-	resultsFile = "results/latest.json"
+	coffeeShop = "SIMCOFFEE000001"
+	tapMinor   = 100
+	warmupTaps = 100 // a short run first, so connection set-up is not in the measured run
+	// warmupAttempts: a connection's first call costs more than policy's 20 ms budget, so a cold tap can be answered 91;
+	// the warm-up repeats until one run approves every tap. Each attempt spends warmupTaps of the cards' funds and limit.
+	warmupAttempts = 3
+	// rampSeconds: a run at the main rate right after the warm-up, not judged. The warm-up's 20 a second keeps one call in
+	// flight, so the services' connection pools and gRPC streams are still sized for that; the main rate needs several at
+	// once, and each new connection costs more than policy's 20 ms budget, which shows as a 91 in the main run's first seconds.
+	rampSeconds = 3
+	cardBuffer     = 10000
+	dailyLimit     = 200000 // policy's default daily limit per card, in minor units
+	resultsFile    = "results/latest.json"
 )
 
 var stack *harness.Stack
@@ -81,11 +88,26 @@ func ledgerInvariants(t *testing.T) (Invariants, bool) {
 	return ParseInvariants(string(body))
 }
 
+// pollUntil reports whether cond became true within d, so a miss goes into the report instead of ending the test.
+func pollUntil(d time.Duration, cond func() bool) bool {
+	for deadline := time.Now().Add(d); ; time.Sleep(200 * time.Millisecond) {
+		if cond() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
 type report struct {
-	Target     Thresholds         `json:"target"`
-	Cards      int                `json:"cards"`
-	Result     harness.LoadResult `json:"result"`
-	Invariants struct {
+	Target Thresholds         `json:"target"`
+	Cards  int                `json:"cards"`
+	Result harness.LoadResult `json:"result"`
+	// BurstTarget and Burst are the same-card run after the main one; its failures are in Failures, prefixed "burst: ".
+	BurstTarget Thresholds         `json:"burst_target"`
+	Burst       harness.LoadResult `json:"burst"`
+	Invariants  struct {
 		Before Invariants `json:"before"`
 		After  Invariants `json:"after"`
 	} `json:"invariants"`
@@ -117,7 +139,8 @@ func resultsPath() string {
 }
 
 // TestLoad_AuthorizationLatencyHoldsAtTarget runs the target load against the real services and fails on any miss: a
-// latency threshold, an error, a decline, a generator that fell behind, or a broken ledger invariant.
+// latency threshold, an error, a decline, a generator that fell behind, or a broken ledger invariant. It then runs the
+// same-card burst, which has its own rule and p99 (BurstTarget).
 func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	th := Target
 	th.Rate, th.Seconds = envInt("DRIZZLE_LOAD_RATE", th.Rate), envInt("DRIZZLE_LOAD_SECONDS", th.Seconds)
@@ -128,7 +151,7 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 	}
 
 	// Separate customers: one account or one card would serialise every tap on one balance row and one limit row.
-	perCard := (th.Rate*th.Seconds+warmupTaps)/nCards + 1
+	perCard := (th.Rate*(th.Seconds+rampSeconds)+warmupTaps*warmupAttempts)/nCards + 1
 	if perCard*tapMinor > dailyLimit {
 		t.Fatalf("%d taps of %d on each of %d cards is over the %d daily limit: raise DRIZZLE_LOAD_CARDS", perCard, tapMinor, nCards, dailyLimit)
 	}
@@ -141,6 +164,12 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		cards[i] = harness.LoadCard{PAN: c.Number, Expiry: c.Expiry}
 	}
 
+	// The burst's card is funded for one tap only, so every other tap on it is declined 51.
+	burstCust := stack.NewCustomer(t)
+	burstCard := stack.IssueCard(t, burstCust)
+	stack.ProbeUntil(t, burstCard, 450, coffeeShop, "51")
+	stack.Fund(t, burstCust, tapMinor)
+
 	before, checked := ledgerInvariants(t)
 	if !checked {
 		harness.Eventually(t, "the ledger's first invariant check", 2*harness.InvariantInterval, func() bool {
@@ -152,10 +181,31 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		t.Fatalf("the ledger's invariants were already broken before the run: %+v", before)
 	}
 
-	if w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor}); w.Approved != w.Sent {
-		t.Fatalf("the warm-up run approved %d of %d taps, so the cards are not ready: %+v", w.Approved, w.Sent, w)
+	for attempt := 1; ; attempt++ {
+		w := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: 20, DurationSeconds: warmupTaps / 20, AmountMinor: tapMinor})
+		if w.Approved == w.Sent {
+			break
+		}
+		if attempt == warmupAttempts {
+			t.Fatalf("the warm-up approved %d of %d taps on each of %d attempts, so the cards are not ready: %+v", w.Approved, w.Sent, attempt, w)
+		}
+		t.Logf("warm-up attempt %d approved %d of %d taps (codes %v); trying again", attempt, w.Approved, w.Sent, w.ResponseCodes)
 	}
+	ramp := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: rampSeconds, AmountMinor: tapMinor})
+	t.Logf("ramp: approved %d of %d taps (codes %v); not judged", ramp.Approved, ramp.Sent, ramp.ResponseCodes)
 	res := stack.RunLoad(t, harness.LoadRequest{Cards: cards, RatePerSecond: th.Rate, DurationSeconds: th.Seconds, AmountMinor: tapMinor})
+
+	// The burst runs after the main run, on warm connections, and before the invariant wait so that check covers it too.
+	burst := stack.RunLoad(t, BurstRequest(harness.LoadCard{PAN: burstCard.Number, Expiry: burstCard.Expiry}, tapMinor))
+	var burstFailures []string
+	for _, f := range Judge(burst, BurstTarget) {
+		burstFailures = append(burstFailures, "burst: "+f)
+	}
+	// A 91 can follow a placed hold, which the void loop releases; one hold is the approved tap's.
+	holds := 0
+	if !pollUntil(15*time.Second, func() bool { holds = len(stack.Holds(t, burstCust)); return holds == 1 }) {
+		burstFailures = append(burstFailures, fmt.Sprintf("burst: %d holds on the card, want 1 (the approved tap's)", holds))
+	}
 
 	// Two intervals later a check has run that began after the last tap. The ledger exports no per-check success
 	// counter to wait on, so a check that could not read the database shows only as a rise in check_errors_total.
@@ -165,9 +215,9 @@ func TestLoad_AuthorizationLatencyHoldsAtTarget(t *testing.T) {
 		t.Fatal("the ledger's invariant metrics could not be read after the run")
 	}
 
-	rep := report{Target: th, Cards: nCards, Result: res}
+	rep := report{Target: th, Cards: nCards, Result: res, BurstTarget: BurstTarget, Burst: burst}
 	rep.Invariants.Before, rep.Invariants.After = before, after
-	rep.Failures = Judge(res, th)
+	rep.Failures = append(Judge(res, th), burstFailures...)
 	if f := JudgeInvariants(before, after); f != "" {
 		rep.Failures = append(rep.Failures, f)
 	}
