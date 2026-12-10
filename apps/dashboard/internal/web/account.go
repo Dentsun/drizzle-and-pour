@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"time"
@@ -58,7 +59,8 @@ func (s accountState) since(now time.Time) time.Time {
 type accountPage struct {
 	State       accountState
 	Currency    string
-	Balance     balance
+	Balance     balance         // the main account's, shown alone when Summary is nil
+	Summary     *balanceSummary // nil when the summary could not be read: the strip then has no Total or Pending
 	Shelf       []subaccount
 	Now         time.Time
 	Subaccounts int   // all of the account's, not only the shelf's
@@ -89,6 +91,17 @@ func (p accountPage) shelfMeta() string {
 	return fmt.Sprintf("%s set aside across %d. Separate from Available above.", money, p.Subaccounts)
 }
 
+// totalTip says what Total counts, with the number of sub-accounts the summary covers.
+func totalTip(subaccounts int) string {
+	switch subaccounts {
+	case 0:
+		return "Total is everything you hold in your main balance, including payments not cleared yet."
+	case 1:
+		return "Total is everything you hold across your main balance and 1 sub-account, including payments not cleared yet."
+	}
+	return fmt.Sprintf("Total is everything you hold across your main balance and %d sub-accounts, including payments not cleared yet.", subaccounts)
+}
+
 func (s *server) accountView(ctx context.Context, bearer string, who me, now time.Time, q url.Values) (templ.Component, error) {
 	st := parseAccountState(q)
 	id, err := who.accountID()
@@ -98,6 +111,17 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, now tim
 	acct, err := s.api.account(ctx, bearer, id)
 	if err != nil {
 		return nil, err
+	}
+	// A failed summary must not take the page down, and must not leave a Total made of what is at hand: the strip shows the
+	// main balance alone. A refused session still ends the page.
+	var summary *balanceSummary
+	switch sum, err := s.api.balanceSummary(ctx, bearer, id); {
+	case err == nil:
+		summary = &sum
+	case isStatus(err, http.StatusUnauthorized):
+		return nil, err
+	default:
+		slog.Warn("dashboard: balance summary failed", "err", err)
 	}
 	shelf, err := s.api.subaccounts(ctx, bearer, id, subaccountQuery{Sort: st.Sort}, shelfCap)
 	if err != nil {
@@ -110,7 +134,7 @@ func (s *server) accountView(ctx context.Context, bearer string, who me, now tim
 	}
 
 	p := accountPage{
-		State: st, Now: now, Currency: acct.Currency, Balance: acct.balance, Subaccounts: shelf.Counts.Total, SetAside: setAside(shelf.Rows), Shelf: shelf.Rows,
+		State: st, Now: now, Currency: acct.Currency, Balance: acct.balance, Summary: summary, Subaccounts: shelf.Counts.Total, SetAside: setAside(shelf.Rows), Shelf: shelf.Rows,
 		Funds: fundsForm{Idem: uuid.NewString()}, ShowAddress: acct.Mode == "usdc_visible",
 	}
 	if p.ShowAddress {

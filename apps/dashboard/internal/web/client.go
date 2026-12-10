@@ -60,6 +60,14 @@ type (
 		Mode     string `json:"mode"`
 		balance
 	}
+	// balanceSummary is accounts-api's one-read answer for the whole customer: Total and Pending cover the main account and
+	// every sub-account, Available the main account alone. A page shows these and never adds up rows itself.
+	balanceSummary struct {
+		Available   int64 `json:"available_minor"`
+		Total       int64 `json:"total_minor"`
+		Pending     int64 `json:"pending_minor"`
+		Subaccounts int   `json:"subaccount_count"`
+	}
 	// cardSummary is a sub-account's open card as accounts-api shows it: the last four digits and the status, never the number.
 	cardSummary struct {
 		Last4  string `json:"last4"`
@@ -239,6 +247,13 @@ func (c *client) account(ctx context.Context, bearer, id string) (account, error
 	var a account
 	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id), bearer, "", nil, &a)
 	return a, err
+}
+
+// balanceSummary reads Available, Total and Pending for the account from one accounts-api call.
+func (c *client) balanceSummary(ctx context.Context, bearer, id string) (balanceSummary, error) {
+	var b balanceSummary
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id)+"/balance-summary", bearer, "", nil, &b)
+	return b, err
 }
 
 // setMode sets the account mode, usd or usdc_visible.

@@ -8,19 +8,78 @@ import (
 templ accountBody(p accountPage) {
 	<div class="stack stack-wide">
 		<h1 class="sr-only">Account</h1>
-		<section id="hero" class="hero" aria-label="Balance">
-			<div class="hero-glass">
-				<span class="t-label muted">Available</span>
-				<span class="t-figure-xl">{ FormatMoney(p.Balance.Available, p.Currency) }</span>
-				<span class="equation">{ FormatMoney(p.Balance.Posted, p.Currency) } posted <span class="op">&#x2212;</span> { FormatMoney(p.Balance.Held, p.Currency) } on hold</span>
-				<span class="caption">On hold is pending card payments. They post or are released when the merchant completes them.</span>
-			</div>
-		</section>
+		@balanceStrip(p)
+		@stripTips(p)
 		@fundsPanel(p.Funds)
 		@depositPanel(p)
 		@shelfPanel(p)
 		@activityPanel(p)
 		<p class="testnet">Testnet only. No real cards or money.</p>
+	</div>
+}
+
+// balanceStrip is the hero: Available large, then Total and Pending from one summary read. Without a summary it is the main
+// balance alone and says so, never a partial total. Everything the poll replaces is inside #hero.
+templ balanceStrip(p accountPage) {
+	<section id="hero" class="hero" aria-label="Balance">
+		<div class="hero-glass">
+			<div class="strip-label">
+				<span class="t-label muted">Available</span>
+				@infoButton("available", "About Available")
+			</div>
+			if p.Summary != nil {
+				<span class="t-figure-xl">{ FormatMoney(p.Summary.Available, p.Currency) }</span>
+				<div class="strip-rest">
+					<div class="strip-item">
+						<div class="strip-label">
+							<span class="t-label muted">Total</span>
+							@infoButton("total", "About Total")
+						</div>
+						<span id="strip-total" class="strip-figure">{ FormatMoney(p.Summary.Total, p.Currency) }</span>
+					</div>
+					<div class="strip-item">
+						<div class="strip-label">
+							<span class="t-label muted">Pending</span>
+							@infoButton("pending", "About Pending")
+						</div>
+						<span id="strip-pending" class="strip-figure">{ FormatMoney(p.Summary.Pending, p.Currency) }</span>
+					</div>
+				</div>
+			} else {
+				<span class="t-figure-xl">{ FormatMoney(p.Balance.Available, p.Currency) }</span>
+				<p class="caption" role="status">Total and Pending are not available right now. This is your main balance alone.</p>
+			}
+		</div>
+	</section>
+}
+
+// stripTips are the strip's popovers. They sit beside #hero, not inside it: the poll replaces #hero every 2 seconds and
+// would close an open popover. Their buttons are in #hero and find them by id when pressed.
+templ stripTips(p accountPage) {
+	<div id="strip-tips">
+		@tip("available") {
+			Available is what you can spend now from your main balance. Money set aside in sub-accounts is not in it.
+		}
+		if p.Summary != nil {
+			@tip("total") {
+				{ totalTip(p.Summary.Subaccounts) }
+			}
+			@tip("pending") {
+				Pending is card payments on hold across your main balance and your sub-accounts. They post, or are released, when the merchant completes them.
+			}
+		}
+	</div>
+}
+
+// infoButton is the "i" that opens the popover tip-name. The popover attribute needs no script: the button toggles it, a
+// click elsewhere or Escape closes it, and the button is in the tab order.
+templ infoButton(name, label string) {
+	<button id={ "info-" + name } class="info" type="button" popovertarget={ "tip-" + name } aria-label={ label }>i</button>
+}
+
+templ tip(name string) {
+	<div id={ "tip-" + name } class="tip" popover>
+		<p>{ children... }</p>
 	</div>
 }
 
@@ -34,6 +93,10 @@ templ shelfPanel(p accountPage) {
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
 			<a id="new-subaccount" class="link" href="/sub-accounts/new">New sub-account</a>
+			@infoButton("setaside", "About the set-aside figure")
+		}
+		@tip("setaside") {
+			Set aside is what the sub-accounts listed here can spend. It counts only the rows shown, so it can be less than the sum across all of them; Total above counts every sub-account.
 		}
 		<div id="shelf" class="shelf">
 			if len(p.Shelf) == 0 {
