@@ -6,7 +6,7 @@ The same images and settings as Compose, as Kustomize manifests (ADR 0094), chec
 | --- | --- |
 | `base/` | Every workload both environments run: one Deployment and Service each, the PVCs for Postgres, Kafka and the signer's SoftHSM token, and the one-shot Jobs (`setup`: migrations, then the outbox connectors; `temporal-schema`; `temporal-namespace`). Namespace `drizzle`. |
 | `overlays/local/` | k3d: the base plus Anvil, the `token-deploy` Job, and the chain settings that point treasury and network-sim at Anvil. |
-| `overlays/hosted/` | k3s on the hosted VM: the base with no Anvil. It is the hosted base: `deploy/hosted` adds the chain from a Secret, the ingress, TLS and the host names, and is what the VM applies. |
+| `overlays/hosted/` | k3s on the hosted VM: the base with no Anvil, and pour's daily close scheduled at 05:00 UTC (`close-schedule.yaml`, ADR 0126). It is the hosted base: `deploy/hosted` adds the chain from a Secret, the ingress, TLS and the host names, and is what the VM applies. |
 | `../compose/kustomization.yaml` | The Compose config files (Postgres init, Debezium connectors, Temporal scripts, the obs configs, Grafana provisioning and dashboards) as ConfigMaps, so both runtimes read one copy. `base/prometheus.yml` is the one k8s copy: it scrapes the ledger at its Service instead of the Docker host. |
 
 ## Run it

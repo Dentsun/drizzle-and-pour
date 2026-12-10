@@ -102,8 +102,8 @@ const (
 // forgotten, so the click can be sent again.
 //
 // shortcut: memory of one process, the newest 1024 keys; a restart forgets them. Safe because each action is idempotent
-// at its service as well (pour's retry and resolve-unverified keys, ResumeDay's repeat rule) and a click on a changed
-// day is refused as stale. Move it to a table if the dashboard ever runs as more than one replica.
+// at its service as well (pour's retry and resolve-unverified keys, ResumeDay's repeat rule, CloseNow's nominal time)
+// and a click on a changed day is refused as stale. Move it to a table if the dashboard ever runs as more than one replica.
 type Once struct {
 	// Now is the clock; nil means time.Now.
 	Now   func() time.Time
