@@ -26,6 +26,9 @@ func TestTransactions_MatchTheScreen(t *testing.T) {
 		`<span class="amount money-out">`+minus+`$35.00</span>`, `<span class="amount money-out">`+minus+`$60.00</span>`,
 		`<span class="amount money-in">+$35.00</span>`, `<span class="caption">Refund</span>`,
 		"Moved to a sub-account", "Returned from a sub-account", `<span class="caption">Transfer</span>`)
+	if strings.Contains(body, "chip-icon") {
+		t.Error("a panel title stands alone, with no icon chip beside it")
+	}
 	// Status is plain text: the page has no badge or pill markup for a state, and completed rows carry their kind only.
 	for _, bad := range []string{"badge", "pill", "dot"} {
 		if strings.Contains(body, `class="`+bad) {

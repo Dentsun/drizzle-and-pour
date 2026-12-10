@@ -21,17 +21,24 @@ func designPages(t *testing.T) map[string]string {
 	g.fake.subDetail["a1"] = agentSubaccount
 	for _, p := range []string{"/login", "/signup", "/account", "/sub-accounts", "/sub-accounts/a1", "/sub-accounts/new", "/transactions", "/api-clients", "/no-such-page"} {
 		rec := g.get(p)
-		if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound {
-			t.Fatalf("%s: %d", p, rec.Code)
+		want := http.StatusOK
+		if p == "/no-such-page" {
+			want = http.StatusNotFound
+		}
+		if rec.Code != want {
+			t.Fatalf("%s: %d, want %d", p, rec.Code, want)
 		}
 		out[p] = rec.Body.String()
 	}
 	o := newOpsRig(t, "", "")
-	for _, p := range []string{"/ops/days", "/ops/money", "/ops/exceptions", "/ops/timeline"} {
-		out[p] = o.do("GET", p, nil).Body.String()
-	}
 	paid, _ := settledPayment(t)
-	out["/ops/timeline/lc-paid"] = paid.do("GET", "/ops/timeline/lc-paid", nil).Body.String()
+	for p, rig := range map[string]*opsRig{"/ops/days": o, "/ops/money": o, "/ops/exceptions": o, "/ops/timeline": o, "/ops/timeline/lc-paid": paid} {
+		rec := rig.do("GET", p, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", p, rec.Code)
+		}
+		out[p] = rec.Body.String()
+	}
 	return out
 }
 

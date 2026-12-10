@@ -20,7 +20,7 @@ The dashboard's CSP is unchanged: `default-src 'none'; script-src 'self'; style-
 
 For the tokens:
 
-1. **Hand-edit the Drizzle block of the repo's `tokens.css` (chosen).** This repo has no `tokens.json` and no generator. Only the `:root, :root[data-theme="drizzle"]` block and the header comment change; the shared palette and the Allowance and Shop blocks stay as the handoff wrote them. The tokens `style.css` no longer reads (`--veil*`, `--well`, `--glass*`) are deleted from the Drizzle block. New ones are added: `--edge` (ghost-button and input border), `--hover`, `--track` (the segmented track), `--warning-bg` (the hold row) and `--highlight-hover`.
+1. **Hand-edit the Drizzle block of the repo's `tokens.css` (chosen).** This repo has no `tokens.json` and no generator. Only the `:root, :root[data-theme="drizzle"]` block and the header comment change; the shared palette and the Allowance and Shop blocks stay as the handoff wrote them. The tokens `style.css` no longer reads (`--veil*`, `--well`, `--glass*`, `--accent-soft`) are deleted from the Drizzle block. New ones are added: `--edge` (ghost-button and input border), `--hover`, `--track` (the segmented track), `--warning-bg` (the hold row) and `--highlight-hover`.
 2. Update the handoff's `tokens.json` and regenerate. Rejected for this change: the generator and the JSON live outside this repo, and the other two apps restyle in their own repos.
 
 For the droplet mark:
