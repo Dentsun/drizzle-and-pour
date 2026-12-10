@@ -29,6 +29,7 @@ import (
 type seen struct {
 	method, path, bearer, idem string
 	body                       map[string]any
+	query                      string
 }
 
 type env struct {
@@ -106,7 +107,7 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	e.mu.Lock()
-	e.requests = append(e.requests, seen{r.Method, r.URL.Path, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("Idempotency-Key"), body})
+	e.requests = append(e.requests, seen{r.Method, r.URL.Path, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("Idempotency-Key"), body, r.URL.RawQuery})
 	e.mu.Unlock()
 	reply := func(status int, v any) {
 		w.WriteHeader(status)
