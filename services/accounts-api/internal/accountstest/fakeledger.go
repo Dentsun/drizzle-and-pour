@@ -47,7 +47,7 @@ type FakeLedger struct {
 	holdsGate *createGate
 	// failNextPost is the code the next PostTransaction answers with, once, before posting anything.
 	failNextPost codes.Code
-	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
+	// failReads, when set, is the code GetBalance, SummarizeCustomer, ListHolds and ListTransactions answer with.
 	failReads codes.Code
 }
 
@@ -300,6 +300,35 @@ func (f *FakeLedger) GetBalance(_ context.Context, req *ledgerv1.GetBalanceReque
 		}}, nil
 	}
 	return nil, status.Error(codes.NotFound, "no such account")
+}
+
+// SummarizeCustomer sums the main account with this code and its <code>:agent: sub-accounts, as the ledger does.
+func (f *FakeLedger) SummarizeCustomer(_ context.Context, req *ledgerv1.SummarizeCustomerRequest) (*ledgerv1.SummarizeCustomerResponse, error) {
+	if err := f.readFailure(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	main, ok := f.accounts[req.GetAccountCode()]
+	if !ok {
+		return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+	}
+	resp := &ledgerv1.SummarizeCustomerResponse{Currency: main.Currency}
+	for code, a := range f.accounts {
+		isSub := strings.HasPrefix(code, main.Code+":agent:")
+		if code != main.Code && !isSub {
+			continue
+		}
+		posted, held := f.posted[a.Id], f.posted[a.Id]-f.available(a.Id)
+		resp.TotalPostedMinor += posted
+		resp.TotalHeldMinor += held
+		if isSub {
+			resp.SubaccountCount++
+		} else {
+			resp.Main = &ledgerv1.Balance{AccountId: a.Id, AccountCode: code, Currency: a.Currency, PostedMinor: posted, HeldMinor: held, AvailableMinor: posted - held}
+		}
+	}
+	return resp, nil
 }
 
 // ListTransactions filters by account and business-date range (both ends included) and pages by ID, as the ledger does.

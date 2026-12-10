@@ -111,6 +111,26 @@ func (s *Server) writeAccount(w http.ResponseWriter, r *http.Request, account db
 	})
 }
 
+// GetBalanceSummary returns Available (the main account's), Total (posted, summed over the main account and every
+// sub-account) and Pending (active holds over the same accounts) from one ledger read, so the figures agree (ADR 0124).
+func (s *Server) GetBalanceSummary(w http.ResponseWriter, r *http.Request, id api.AccountId) {
+	account, ok := s.ownAccount(w, r, id)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), ledgerTimeout)
+	defer cancel()
+	resp, err := s.ledger.SummarizeCustomer(ctx, &ledgerv1.SummarizeCustomerRequest{AccountCode: ledgerCode(account.ID)})
+	if err != nil {
+		ledgerFailure("ledger summarize customer", err).write(w)
+		return
+	}
+	writeValue(w, http.StatusOK, api.BalanceSummary{
+		Currency: resp.GetCurrency(), AvailableMinor: resp.GetMain().GetAvailableMinor(),
+		TotalMinor: resp.GetTotalPostedMinor(), PendingMinor: resp.GetTotalHeldMinor(), SubaccountCount: int(resp.GetSubaccountCount()),
+	})
+}
+
 // ListAccountTransactions returns the account's active holds (first page only) and its posted transactions, newest first.
 func (s *Server) ListAccountTransactions(w http.ResponseWriter, r *http.Request, id api.AccountId, params api.ListAccountTransactionsParams) {
 	page, ok := readActivityPaging(w, params.Limit, params.Cursor, params.From, params.To)
