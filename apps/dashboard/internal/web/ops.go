@@ -32,7 +32,7 @@ import (
 
 const (
 	opsDaysPath = "/ops/days"
-	// opsDaysShown is how many business dates the days page lists: the newest from opsDaysShown days back on.
+	// opsDaysShown is how many business dates the days page lists: the newest from opsDaysShown-1 days back on.
 	opsDaysShown = 30
 	// opsDaysRange is how many days past its first date the page asks pour for: the most ListBatches allows.
 	opsDaysRange = 366
