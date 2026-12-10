@@ -171,6 +171,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0130 The README is a product page: the reference material (services, layout, checks, hosting, milestones) moves to docs/reference.md and docs/development.md
 - 0131 The ops days page lists the newest 30 business dates, future-dated closes included
 - 0132 `drizzlectl scenario race-last-funds` checks the production-budget rule of 0119: at most one approval, the rest 51 or 91
+- 0133 make load keeps the same-card burst: its own rule and p99 after the main run; the main run's 91s stay a separate open problem
 
 ## Release CI fixes
 
