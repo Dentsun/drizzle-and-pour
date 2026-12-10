@@ -78,6 +78,32 @@ func (l *Ledger) GetBalance(ctx context.Context, req *ledgerv1.GetBalanceRequest
 	return &ledgerv1.GetBalanceResponse{Balance: balanceProto(row.ID, row.Code, row.Currency, row.PostedMinor, row.HeldMinor)}, nil
 }
 
+// SummarizeCustomer returns a customer's main account balance and the sums of posted and held over the main account and
+// every agent sub-account (customer:<id>:agent:<agent>), read in one statement so the figures agree with each other.
+// Only a main account code is accepted. Closed sub-accounts are counted and summed: they hold nothing.
+func (l *Ledger) SummarizeCustomer(ctx context.Context, req *ledgerv1.SummarizeCustomerRequest) (*ledgerv1.SummarizeCustomerResponse, error) {
+	if !posting.IsMainCode(req.GetAccountCode()) {
+		return nil, status.Error(codes.InvalidArgument, "account_code must be a main account, customer:<id>")
+	}
+	if err := checkText("account_code", req.GetAccountCode()); err != nil {
+		return nil, err
+	}
+	row, err := db.New(l.pool).SummarizeCustomer(ctx, req.GetAccountCode())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+	}
+	if err != nil {
+		return nil, failed("summarize customer", err)
+	}
+	if row.Currencies != 1 {
+		return nil, status.Error(codes.FailedPrecondition, "the customer's accounts are in more than one currency")
+	}
+	return &ledgerv1.SummarizeCustomerResponse{
+		Currency: row.Currency, Main: balanceProto(row.ID, row.Code, row.Currency, row.PostedMinor, row.HeldMinor),
+		TotalPostedMinor: row.TotalPostedMinor, TotalHeldMinor: row.TotalHeldMinor, SubaccountCount: row.SubaccountCount,
+	}, nil
+}
+
 // accountRef validates the request's account selector and returns the ID, or the code when it was selected by code.
 func accountRef(req *ledgerv1.GetBalanceRequest) (id uuid.UUID, code string, err error) {
 	switch a := req.GetAccount().(type) {

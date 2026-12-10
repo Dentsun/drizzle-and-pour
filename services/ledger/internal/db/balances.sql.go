@@ -122,3 +122,52 @@ func (q *Queries) LockBalances(ctx context.Context, accountIds []uuid.UUID) ([]L
 	}
 	return items, nil
 }
+
+const summarizeCustomer = `-- name: SummarizeCustomer :one
+select m.id, m.code, m.currency, mb.posted_minor, mb.held_minor,
+       s.total_posted_minor, s.total_held_minor, s.subaccount_count, s.currencies
+  from accounts m
+  join balances mb on mb.account_id = m.id
+ cross join lateral (
+   select coalesce(sum(b.posted_minor), 0)::bigint as total_posted_minor,
+          coalesce(sum(b.held_minor), 0)::bigint as total_held_minor,
+          (count(*) - 1)::int as subaccount_count,
+          count(distinct a.currency)::int as currencies
+     from accounts a join balances b on b.account_id = a.id
+    where a.id = m.id
+       or ((a.code collate "C") >= m.code || ':agent:' and (a.code collate "C") < m.code || ':agent;')
+ ) s
+ where m.code = $1
+`
+
+type SummarizeCustomerRow struct {
+	ID               uuid.UUID
+	Code             string
+	Currency         string
+	PostedMinor      int64
+	HeldMinor        int64
+	TotalPostedMinor int64
+	TotalHeldMinor   int64
+	SubaccountCount  int32
+	Currencies       int32
+}
+
+// The main account's stored balance and the totals over it and its sub-accounts, in one statement and so one snapshot.
+// Sub-account codes are exactly those in the byte range [<code>:agent:, <code>:agent;) (';' follows ':'), which
+// accounts_code_bytes_idx serves. A byte range, not LIKE: '_' and '%' may appear in a code. A sum beyond bigint fails.
+func (q *Queries) SummarizeCustomer(ctx context.Context, code string) (SummarizeCustomerRow, error) {
+	row := q.db.QueryRow(ctx, summarizeCustomer, code)
+	var i SummarizeCustomerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Code,
+		&i.Currency,
+		&i.PostedMinor,
+		&i.HeldMinor,
+		&i.TotalPostedMinor,
+		&i.TotalHeldMinor,
+		&i.SubaccountCount,
+		&i.Currencies,
+	)
+	return i, err
+}

@@ -23,3 +23,22 @@ select account_id, posted_minor, held_minor from balances
  where account_id = any(@account_ids::uuid[])
  order by account_id
  for no key update;
+
+-- name: SummarizeCustomer :one
+-- The main account's stored balance and the totals over it and its sub-accounts, in one statement and so one snapshot.
+-- Sub-account codes are exactly those in the byte range [<code>:agent:, <code>:agent;) (';' follows ':'), which
+-- accounts_code_bytes_idx serves. A byte range, not LIKE: '_' and '%' may appear in a code. A sum beyond bigint fails.
+select m.id, m.code, m.currency, mb.posted_minor, mb.held_minor,
+       s.total_posted_minor, s.total_held_minor, s.subaccount_count, s.currencies
+  from accounts m
+  join balances mb on mb.account_id = m.id
+ cross join lateral (
+   select coalesce(sum(b.posted_minor), 0)::bigint as total_posted_minor,
+          coalesce(sum(b.held_minor), 0)::bigint as total_held_minor,
+          (count(*) - 1)::int as subaccount_count,
+          count(distinct a.currency)::int as currencies
+     from accounts a join balances b on b.account_id = a.id
+    where a.id = m.id
+       or ((a.code collate "C") >= m.code || ':agent:' and (a.code collate "C") < m.code || ':agent;')
+ ) s
+ where m.code = @code;
