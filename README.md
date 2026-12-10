@@ -71,6 +71,7 @@ flowchart LR
   allow --> api
   shop -->|"acquirer API"| net
   apps --> api
+  apps -->|"payout of a payment"| net
   pr -->|"clearing file, advice"| net
   pr -->|"postings"| led
   pr --> tre
@@ -83,7 +84,7 @@ flowchart LR
 
 Only the main calls are drawn. Left out to keep the picture readable: `accounts-api` asks `treasury` for deposit addresses, `treasury` posts to the ledger and uses `bank-sim` for the ramp, `pour` calls `policy`, `recon` reads from `treasury`, and the apps also call `pour` and fund accounts in the ledger as an operator.
 
-Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim`, reads their status back, and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
+Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim` and the replication slots' lag through a `pg_monitor`-only login, the dashboard sends its Add funds transfers to `bank-sim`, reads their status back, and reads the ledger, pour and recon over ops gRPC (the dashboard's payment page also reads a payment's merchant payout from `network-sim`'s control API, drawn above), and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
 
 ## Drizzle: one tap
 
@@ -116,6 +117,7 @@ sequenceDiagram
   participant T as treasury
   participant S as signer
   participant R as recon
+  participant M as merchant wallet
   O->>N: close the business day (cut the clearing file)
   O->>PR: CloseDay (business date)
   Note over O,PR: Close the day now (CloseNow) and the daily schedule run inside pour, which cuts the day and then starts the close.
@@ -129,10 +131,12 @@ sequenceDiagram
   T->>T: submit, wait for 10 confirmations
   PR->>L: post the settlement
   PR->>R: run reconciliation for the day
+  N->>N: see the net 10 blocks deep, mark the day settled
+  N->>M: pay each merchant its share in USDC, one transfer per merchant and day
   Note over PR,R: A blocked day waits for an operator: drizzlectl resume-day, retry-settlement or resolve-unverified.
 ```
 
-The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Full state lists are in [docs/architecture.md](docs/architecture.md).
+The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Once the net arrives, network-sim pays each merchant its captures less refunds less interchange less the acquirer fee (0.50% of captures, rounded down to the cent). Full state lists are in [docs/architecture.md](docs/architecture.md).
 
 ## Repository layout
 

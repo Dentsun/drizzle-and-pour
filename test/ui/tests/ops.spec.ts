@@ -96,3 +96,32 @@ test('Close the day now asks first, and the days page says whether a close is sc
   expect(dialogs).toEqual([]);
   expect(problems).toEqual([]);
 });
+
+// A fresh stack has no card payment, so the spec below skips there; a run that made one first (an e2e card tap) sets
+// DRIZZLE_UI_EXPECT_PAYMENT=1, and then a missing payment fails it.
+test('a payment opens from the timeline and names its hops in order', async ({ page }) => {
+  const problems = watchForErrors(page);
+  await page.goto('/ops/timeline');
+  const link = page.locator('a[id^="payment-"]').first();
+  const found = (await link.count()) > 0;
+  if (process.env.DRIZZLE_UI_EXPECT_PAYMENT === '1') {
+    expect(found, 'DRIZZLE_UI_EXPECT_PAYMENT=1 but /ops/timeline lists no payment').toBe(true);
+  }
+  test.skip(!found, 'no card payment in this stack');
+  const lifecycle = (await link.textContent()) ?? '';
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`/ops/timeline/${lifecycle}$`));
+  await expect(page.getByRole('heading', { level: 1, name: 'Payment' })).toBeVisible();
+  const hops = page.locator('li.hop');
+  await expect(hops.first()).toContainText('Authorized');
+  // A payment refunded on a later day has a second Settled, Paid out and Reconciled, so the order is asserted, not a count.
+  const names = await hops.locator('.name').allTextContents();
+  const order = ['Authorized', 'Captured', 'Cleared', 'Settled to the network', 'Paid out to the merchant', 'Reconciled'].map((n) => names.indexOf(n));
+  expect(order.every((i) => i >= 0), `hops ${names.join(', ')}`).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  // Compose points the dashboard at network-sim, so the payout hop never says it could not ask.
+  await expect(page.locator('main')).not.toContainText(/network-sim did not answer|not connected to network-sim/);
+  await page.locator('#back').click();
+  await expect(page).toHaveURL(/\/ops\/timeline$/);
+  expect(problems).toEqual([]);
+});

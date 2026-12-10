@@ -327,10 +327,37 @@ func holdStatusFilter(s ledgerv1.HoldStatus) (pgtype.Text, error) {
 	return pgtype.Text{String: name, Valid: true}, nil
 }
 
+// holdOfLifecycle is ListHolds for one payment: its hold, or an empty list when it has none. The other filters make no
+// sense next to it, so they are refused rather than ignored.
+func (l *Ledger) holdOfLifecycle(ctx context.Context, req *ledgerv1.ListHoldsRequest) (*ledgerv1.ListHoldsResponse, error) {
+	if req.GetAccountId() != "" || req.GetPageToken() != "" || req.GetStatus() != ledgerv1.HoldStatus_HOLD_STATUS_UNSPECIFIED {
+		return nil, status.Error(codes.InvalidArgument, "lifecycle_id cannot be combined with account_id, status or page_token")
+	}
+	resp := &ledgerv1.ListHoldsResponse{}
+	err := l.readTx(ctx, "get hold by lifecycle", func(q *db.Queries) error {
+		h, err := q.GetHoldByLifecycle(ctx, req.GetLifecycleId())
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		resp.Holds = append(resp.Holds, holdProto(h))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
 // ListHolds pages holds by ID, keyset style, ascending or newest first, optionally only one account's or one status
 // (ADR 0041). Tombstones (holds a release created before its authorization arrived) are listed too, on the suspense
 // account with status reversed.
 func (l *Ledger) ListHolds(ctx context.Context, req *ledgerv1.ListHoldsRequest) (*ledgerv1.ListHoldsResponse, error) {
+	if req.GetLifecycleId() != "" {
+		return l.holdOfLifecycle(ctx, req)
+	}
 	p, err := pageParams(req.GetLimit(), req.GetPageToken(), req.GetAccountId(), req.GetNewestFirst())
 	if err != nil {
 		return nil, err

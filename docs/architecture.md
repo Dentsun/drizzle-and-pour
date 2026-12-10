@@ -162,6 +162,8 @@ erDiagram
   payment_tokens |o--o| authorizations : "spent by (token_hash)"
   clearing_files ||--o{ clearing_records : "one file per business date"
   clearing_files ||--o{ settlements : "settled by"
+  merchants ||--o{ payouts : "paid"
+  clearing_files ||--o{ payouts : "one per merchant per day"
 ```
 
 ## Pour schema

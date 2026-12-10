@@ -50,6 +50,9 @@ const usage = `usage: drizzlectl <command> [flags]
   capture  --lifecycle ID --amount 5.40 [--final=false] [--key K]
                                          queue a clearing record on network-sim's open business date
   close-day [--days N]                   cut the open day's file and have pour close it, N days in a row (1 to 31)
+  payouts  [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+                                         the outside shop's payouts from network-sim, one line per business date; the
+                                         range defaults to the seven days to today (UTC), at most 31 days
   faults [JSON]                          network-sim's fault switches; a JSON object replaces them all, '{}' clears them
   deposit-address --account ID           the account's USDC deposit address, from treasury
   treasury balances                      treasury's address, USDC balances and dust at its newest confirmed block
@@ -67,7 +70,7 @@ const usage = `usage: drizzlectl <command> [flags]
 
 environment: DRIZZLE_ACCOUNTS_URL (` + defaultAccountsURL + `), DRIZZLE_LEDGER_TARGET (` + defaultLedgerTarget + `), DRIZZLE_NETWORK_SIM_URL (` + defaultSimURL + `), DRIZZLE_BANK_SIM_URL (` + defaultBankSimURL + `), DRIZZLE_POUR_TARGET (` + defaultPourTarget + `),
              DRIZZLE_TREASURY_TARGET (` + defaultTreasuryTarget + `), DRIZZLE_RECON_TARGET (` + defaultReconTarget + `), DRIZZLE_CARD_AUTH_TARGET (` + defaultCardAuthTarget + `), DRIZZLE_CHAIN_RPC_URL (` + defaultChainRPC + `), DRIZZLE_USDC_ADDRESS,
-             DRIZZLE_NETWORK_SIM_MERCHANT_KEYS (the outside shop's acquirer key, for scenario outside-merchant)`
+             DRIZZLE_NETWORK_SIM_MERCHANT_KEYS (the outside shop's acquirer key, for scenario outside-merchant and payouts)`
 
 // Deps is everything a command touches outside the process, so a test can replace each part.
 type Deps struct {
@@ -164,6 +167,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.capture(ctx, rest)
 	case "close-day":
 		return a.closeDay(ctx, rest)
+	case "payouts":
+		return a.payouts(ctx, rest)
 	case "faults":
 		return a.faults(ctx, rest)
 	case "deposit-address":

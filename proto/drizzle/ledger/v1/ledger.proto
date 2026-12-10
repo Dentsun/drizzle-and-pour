@@ -258,6 +258,9 @@ message ListHoldsRequest {
   bool newest_first = 4;
   // Only holds in this status; unspecified for all.
   HoldStatus status = 5;
+  // Only this payment's hold: at most one comes back, with no next page. Refused together with account_id, status or
+  // page_token.
+  string lifecycle_id = 6;
 }
 
 message ListHoldsResponse {

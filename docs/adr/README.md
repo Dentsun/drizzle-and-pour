@@ -166,6 +166,11 @@ Some ADRs name working files that are not in this repository: the design spec, `
 
 - 0126 Close the day now, and the hosted demo's daily close (builds on 0076)
 
+## Sprint 8 decisions
+
+- 0127 Acquirer payout: network-sim pays each merchant after the day settles (store-signed-before-send, one transfer per merchant and day)
+- 0128 Ops payment page: hops from the services that own them; the payout read is a network-sim control-API read by lifecycle ID, the hold a `lifecycle_id` filter on the ledger's `ListHolds`
+
 ## Release CI fixes
 
 - 0106 A refused token spend releases its transaction before the reason is read
