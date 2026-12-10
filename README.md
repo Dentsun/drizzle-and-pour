@@ -109,7 +109,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  participant O as drizzlectl or the daily schedule
+  participant O as drizzlectl, Close the day now or the daily schedule
   participant PR as pour
   participant N as network-sim
   participant L as ledger
@@ -118,6 +118,7 @@ sequenceDiagram
   participant R as recon
   O->>N: close the business day (cut the clearing file)
   O->>PR: CloseDay (business date)
+  Note over O,PR: Close the day now (CloseNow) and the daily schedule run inside pour, which cuts the day and then starts the close.
   PR->>N: fetch the clearing file
   PR->>L: capture each purchase, post each refund
   PR->>L: expire the holds still open at the end of the day

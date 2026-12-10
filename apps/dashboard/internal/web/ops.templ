@@ -22,13 +22,20 @@ templ opsShell(title, active string, body templ.Component) {
 	}
 }
 
-templ daysBody(rows []dayRow, shown int) {
+// daysBody lists the days. closeAt is the nominal time the Close the day now button sends; schedule says whether a
+// daily close is scheduled.
+templ daysBody(rows []dayRow, shown int, closeAt, schedule string) {
 	<div class="stack">
 		<div class="page-head">
 			<h1 class="t-title">Days</h1>
+			<form method="post" action="/ops/days/close">
+				<input type="hidden" name="at" value={ closeAt }/>
+				<button id="close-now" class="btn btn-accent" type="submit">Close the day now</button>
+			</form>
 		</div>
 		<section class="panel">
 			@band("clock", "Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			<p id="close-schedule" class="panel-body caption">{ schedule }</p>
 			if len(rows) == 0 {
 				<p class="empty">No day was closed in this range.</p>
 			}
@@ -83,7 +90,11 @@ templ dayButton(action, label string, r dayRow) {
 // confirmStep repeats the action's fields with confirm=yes; only that second post reaches pour.
 templ confirmStep(f confirmForm) {
 	<section class="panel">
-		@band("check", f.Label+" for "+f.Date+"?", "")
+		if f.Date != "" {
+			@band("check", f.Label+" for "+f.Date+"?", "")
+		} else {
+			@band("check", f.Label+"?", "")
+		}
 		<form class="panel-body" method="post" action={ templ.SafeURL("/ops/days/" + f.Action) }>
 			<p>{ f.Explain }</p>
 			<input type="hidden" name="date" value={ f.Date }/>

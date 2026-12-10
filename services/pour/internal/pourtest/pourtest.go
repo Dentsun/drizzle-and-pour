@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,8 @@ func HMACSecret(t *testing.T) []byte {
 }
 
 // NetworkSim is a fake network-sim serving GET /v1/clearing-files/{date} (the body set for the date), GET
-// /v1/settlement-advice/{date} and GET /v1/settlements/{date}, each 404 until set. It counts the file GETs per date.
+// /v1/settlement-advice/{date} and GET /v1/settlements/{date}, each 404 until set, and POST /v1/days/close, which cuts
+// the date set by CutAs (404 until set). It counts the file GETs per date and the cuts per Idempotency-Key.
 type NetworkSim struct {
 	URL string
 
@@ -60,13 +62,26 @@ type NetworkSim struct {
 	gets    map[string]int
 	advice  map[string]any
 	settled map[string]any
+	cutDate string
+	cuts    map[string]int
 }
 
 // StartNetworkSim starts the fake; it stops with the test.
 func StartNetworkSim(t *testing.T) *NetworkSim {
 	t.Helper()
-	n := &NetworkSim{files: map[string][]byte{}, gets: map[string]int{}, advice: map[string]any{}, settled: map[string]any{}}
+	n := &NetworkSim{files: map[string][]byte{}, gets: map[string]int{}, advice: map[string]any{}, settled: map[string]any{}, cuts: map[string]int{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/days/close" {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.cutDate == "" {
+				http.NotFound(w, r)
+				return
+			}
+			n.cuts[r.Header.Get("Idempotency-Key")]++
+			writeJSON(w, r, map[string]any{"business_date": n.cutDate})
+			return
+		}
 		if r.Method != http.MethodGet {
 			http.NotFound(w, r)
 			return
@@ -128,6 +143,20 @@ func writeJSON(w http.ResponseWriter, r *http.Request, body any) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// CutAs makes POST /v1/days/close answer date, as network-sim does once it has cut that date.
+func (n *NetworkSim) CutAs(date string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.cutDate = date
+}
+
+// Cuts is how many times each Idempotency-Key asked to cut the day.
+func (n *NetworkSim) Cuts() map[string]int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return maps.Clone(n.cuts)
 }
 
 // Gets is how many times date was requested.

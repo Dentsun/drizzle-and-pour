@@ -25,9 +25,11 @@ services:
       - caddy-config:/config
     mem_limit: 96m
 
-  # The ops gRPC of pour and recon refuses to start without credentials, and every caller sends them (ADR 0104).
+  # The ops gRPC of pour and recon refuses to start without credentials, and every caller sends them (ADR 0104). Pour
+  # closes a day on its own at the cluster's hour (deploy/k8s/overlays/hosted/close-schedule.yaml, ADR 0126).
   pour:
     environment:
+      DRIZZLE_POUR_CLOSE_SCHEDULE: "0 5 * * *"
       DRIZZLE_OPS_AUTH_REQUIRED: "1"
       DRIZZLE_OPS_USER: ${DRIZZLE_OPS_USER:?run make hosted-secrets}
       DRIZZLE_OPS_PASSWORD: ${DRIZZLE_OPS_PASSWORD:?run make hosted-secrets}

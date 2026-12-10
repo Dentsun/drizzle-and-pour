@@ -162,6 +162,10 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0124 Balance summary: Available, Total and Pending from one ledger read over a customer's accounts
 - 0125 The dashboard creates sub-accounts: one sub-account, one card and one move per form (the create already issues the card; builds on 0043 and 0120)
 
+## Sprint 8 decisions
+
+- 0126 Close the day now, and the hosted demo's daily close (builds on 0076)
+
 ## Release CI fixes
 
 - 0106 A refused token spend releases its transaction before the reason is read
