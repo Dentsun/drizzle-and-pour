@@ -95,7 +95,7 @@ func (l *Ledger) SummarizeCustomer(ctx context.Context, req *ledgerv1.SummarizeC
 	if err != nil {
 		return nil, failed("summarize customer", err)
 	}
-	if row.Currencies != 1 {
+	if row.OtherCurrencyCount != 0 {
 		return nil, status.Error(codes.FailedPrecondition, "the customer's accounts are in more than one currency")
 	}
 	return &ledgerv1.SummarizeCustomerResponse{
