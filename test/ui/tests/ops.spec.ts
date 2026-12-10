@@ -75,3 +75,24 @@ test('the confirm step comes before the call, and Cancel goes back', async ({ pa
   await expect(page).toHaveURL(/\/ops\/days$/);
   expect(dialogs).toEqual([]);
 });
+
+// Read-only: it opens the confirm step and cancels, so no day is closed. The schedule line comes from pour's read of
+// Temporal, so it names a state rather than saying pour did not answer.
+test('Close the day now asks first, and the days page says whether a close is scheduled', async ({ page }) => {
+  const problems = watchForErrors(page);
+  const dialogs: string[] = [];
+  page.on('dialog', async (d) => {
+    dialogs.push(d.message());
+    await d.dismiss();
+  });
+  await page.goto('/ops/days');
+  await expect(page.locator('#close-schedule')).toHaveText(/^(No daily close is scheduled|A daily close is scheduled)/);
+  await page.locator('#close-now').click();
+  await expect(page.getByRole('heading', { name: 'Close the day now?' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm: Close the day now' })).toBeVisible();
+  await expect(page.locator('#outcome')).toHaveCount(0);
+  await page.getByRole('link', { name: 'Cancel' }).click();
+  await expect(page).toHaveURL(/\/ops\/days$/);
+  expect(dialogs).toEqual([]);
+  expect(problems).toEqual([]);
+});

@@ -50,6 +50,8 @@ type fakePour struct {
 	retryKeys, resolveKeys     []string
 	records                    []*pourv1.ClearingRecord
 	recordAsks                 []*pourv1.ListClearingRecordsRequest
+	closeNominals              []time.Time
+	schedule                   *pourv1.GetCloseScheduleResponse // nil answers Unavailable
 }
 
 func (p *fakePour) ListClearingRecords(_ context.Context, in *pourv1.ListClearingRecordsRequest, _ ...grpc.CallOption) (*pourv1.ListClearingRecordsResponse, error) {

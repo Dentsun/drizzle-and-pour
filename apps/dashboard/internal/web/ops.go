@@ -21,6 +21,7 @@ import (
 	"github.com/a-h/templ"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -69,6 +70,7 @@ func addOps(mux *http.ServeMux, page func(string, http.HandlerFunc), c ops.Clien
 	route("GET /ops", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, opsDaysPath, http.StatusSeeOther) })
 	route("GET "+opsDaysPath, o.view("Days", opsDaysPath, o.days))
 	route("POST "+opsDaysPath+"/{action}", o.dayAction)
+	route("POST "+opsDaysPath+"/close", o.closeNow)
 	route("GET /ops/money", o.view("Money", "/ops/money", o.money))
 	route("GET /ops/exceptions", o.view("Exceptions", "/ops/exceptions", o.exceptions))
 	route("POST /ops/exceptions/resolve", o.resolveException)
@@ -181,7 +183,64 @@ func (o *opsServer) days(ctx context.Context, _ url.Values) (templ.Component, er
 		}
 		rows = append(rows, row)
 	}
-	return daysBody(rows, opsDaysShown), nil
+	// The Close the day now button's nominal time is minted here, so a double click or a resubmit closes once.
+	return daysBody(rows, opsDaysShown, today.Truncate(time.Second).Format(time.RFC3339), o.closeSchedule(ctx)), nil
+}
+
+// closeSchedule says whether pour's daily close is scheduled. A failed read is said, never fails the page.
+func (o *opsServer) closeSchedule(ctx context.Context) string {
+	s, err := o.Pour.GetCloseSchedule(ctx, &pourv1.GetCloseScheduleRequest{})
+	switch {
+	case err != nil:
+		slog.Warn("dashboard: read the close schedule", "err", err)
+		return "Pour did not say whether a daily close is scheduled."
+	case !s.GetScheduled():
+		return "No daily close is scheduled: a day closes when someone closes it."
+	case s.GetPaused():
+		return "A daily close is scheduled but paused."
+	case s.GetNextCloseTime() == nil:
+		return "A daily close is scheduled."
+	}
+	return "A daily close is scheduled, next at " + s.GetNextCloseTime().AsTime().UTC().Format("2006-01-02 15:04") + " UTC."
+}
+
+// closeNowAction is the days page's Close the day now; its confirm step reuses the day actions' form.
+var closeNowAction = dayAction{Label: "Close the day now",
+	Explain: "Pour cuts the open business day at the network now and starts its close, as the daily schedule does. A second click closes once."}
+
+// closeNow runs Close the day now. Without confirm=yes it only draws the confirm step. Confirmed, it sends pour the
+// nominal time the page minted, under the key ops:close:<nominal time>: pour closes once per nominal time, and Once
+// makes a double click or concurrent clicks one call that all see the same outcome.
+func (o *opsServer) closeNow(w http.ResponseWriter, r *http.Request) {
+	at := r.PostFormValue("at")
+	nominal, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		http.Error(w, "This form is not one the ops pages send. Go back to the days and try again.", http.StatusBadRequest)
+		return
+	}
+	f := confirmForm{Action: "close", At: at, dayAction: closeNowAction}
+	if r.PostFormValue("confirm") != "yes" {
+		render(w, r, opsShell("Confirm", opsDaysPath, confirmStep(f)))
+		return
+	}
+	key := "ops:close:" + nominal.UTC().Format(time.RFC3339)
+	slog.Info("dashboard: ops click", "key", key)
+	msg, err := o.once.Do(key, func() (string, error) {
+		// Not the request's context: once sent, a click finishes even if the browser leaves, and others may wait on it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), callBudget)
+		defer cancel()
+		res, err := o.Pour.CloseNow(ctx, &pourv1.CloseNowRequest{NominalTime: timestamppb.New(nominal)})
+		slog.Info("dashboard: ops action", "key", key, "err", err)
+		if err != nil {
+			return "", from("pour", err)
+		}
+		return "Closing " + res.GetBusinessDate() + " as " + res.GetWorkflowId() + ". The days page shows how the close goes.", nil
+	})
+	if err != nil {
+		render(w, r, opsShell(f.Label, opsDaysPath, outcomePanel("", serviceTrouble(err), opsDaysPath)))
+		return
+	}
+	render(w, r, opsShell(f.Label, opsDaysPath, outcomePanel(msg, "", opsDaysPath)))
 }
 
 // dayAction is what a button on the days page does.

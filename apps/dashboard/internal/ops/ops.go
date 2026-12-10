@@ -24,8 +24,8 @@ type Ledger interface {
 	ListHolds(ctx context.Context, in *ledgerv1.ListHoldsRequest, opts ...grpc.CallOption) (*ledgerv1.ListHoldsResponse, error)
 }
 
-// Pour is the part of pour's gRPC client the ops view reads the days and a payment's clearing with, and recovers a
-// blocked day through.
+// Pour is the part of pour's gRPC client the ops view reads the days, the close schedule and a payment's clearing with,
+// closes the open day through, and recovers a blocked day through.
 type Pour interface {
 	ListBatches(ctx context.Context, in *pourv1.ListBatchesRequest, opts ...grpc.CallOption) (*pourv1.ListBatchesResponse, error)
 	GetBatch(ctx context.Context, in *pourv1.GetBatchRequest, opts ...grpc.CallOption) (*pourv1.GetBatchResponse, error)
@@ -33,6 +33,8 @@ type Pour interface {
 	RetrySettlement(ctx context.Context, in *pourv1.RetrySettlementRequest, opts ...grpc.CallOption) (*pourv1.RetrySettlementResponse, error)
 	ResolveUnverified(ctx context.Context, in *pourv1.ResolveUnverifiedRequest, opts ...grpc.CallOption) (*pourv1.ResolveUnverifiedResponse, error)
 	ListClearingRecords(ctx context.Context, in *pourv1.ListClearingRecordsRequest, opts ...grpc.CallOption) (*pourv1.ListClearingRecordsResponse, error)
+	CloseNow(ctx context.Context, in *pourv1.CloseNowRequest, opts ...grpc.CallOption) (*pourv1.CloseNowResponse, error)
+	GetCloseSchedule(ctx context.Context, in *pourv1.GetCloseScheduleRequest, opts ...grpc.CallOption) (*pourv1.GetCloseScheduleResponse, error)
 }
 
 // Recon is the part of recon's gRPC client the ops view lists and resolves exceptions with, and reads a day's run from.
