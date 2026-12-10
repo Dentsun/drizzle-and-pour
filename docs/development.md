@@ -36,7 +36,7 @@ CI ([ADR 0025](adr/0025-ci-pipeline.md)) gives a pull request into `dev` the fas
 - `make test-burst-report` runs the three same-card burst report tests (twenty taps on one card, each with its trace) at card-auth's production budgets. They skip under `make test-e2e` and `DRIZZLE_E2E_EXTERNAL=1`, which set other budgets, so this is how they run. Needs the host stack and no `DRIZZLE_CARD_AUTH_*` budget variables in the shell.
 - `make test-chaos` runs the crash tests on a fresh stack. It kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second run) and checks that the money still moves once.
 - `make test-ui` runs the Playwright browser tests against a running dashboard (default `http://127.0.0.1:8092`).
-- `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049).
+- `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049). It then runs a same-card burst, 50 taps at 25 a second on one card funded for one, and fails unless exactly one is approved, every other tap is declined 51 (no 91, no missing reply) and p99 is at or under 100 ms.
 - `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist.
 
 ## The demo script
