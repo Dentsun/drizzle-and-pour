@@ -17,7 +17,7 @@ templ apiClientsBody(p apiClientsPage) {
 		</div>
 		if p.Created != nil {
 			<section id="client-created" class="panel">
-				@band("check", "API client created", "")
+				@band("API client created", "")
 				<div class="panel-body">
 					<span class="t-label muted">Client ID</span>
 					<code id="client-created-id" class="address">{ p.Created.ID }</code>
@@ -32,7 +32,7 @@ templ apiClientsBody(p apiClientsPage) {
 			</section>
 		}
 		<section id="create-client" class="panel">
-			@band("wallet", "Create an API client", "Scope: sub-accounts. It can manage sub-accounts and read your account, nothing else.")
+			@band("Create an API client", "Scope: sub-accounts. It can manage sub-accounts and read your account, nothing else.")
 			<div class="panel-body">
 				<form id="create-client-form" class="funds-form" method="post" action="/api-clients" hx-post="/api-clients" hx-target="#api-clients" hx-swap="outerHTML" hx-sync="this:drop">
 					<input type="hidden" name="idem" value={ p.Idem }/>
@@ -48,7 +48,7 @@ templ apiClientsBody(p apiClientsPage) {
 			</div>
 		</section>
 		<section id="client-list" class="panel">
-			@band("activity", "Your API clients", "")
+			@band("Your API clients", "")
 			if p.ListError != "" {
 				<p class="notice" role="alert">{ p.ListError }</p>
 			} else if len(p.Clients) == 0 {

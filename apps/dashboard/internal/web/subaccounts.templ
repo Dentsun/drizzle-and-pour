@@ -11,6 +11,7 @@ templ subaccountsBody(p subaccountsPage) {
 				<h1 class="t-title">Sub-accounts</h1>
 				<p class="lede">Money set aside for sub-accounts. Separate from your main Available balance.</p>
 			</div>
+			<a id="new-subaccount" class="btn btn-accent" href="/sub-accounts/new">New sub-account</a>
 		</div>
 		<div class="setaside">
 			<div>
@@ -100,7 +101,7 @@ templ subaccountsBody(p subaccountsPage) {
 // late second click sends nothing; "Move more money" reloads the page, which renders a form with a new key and a fresh list.
 templ movePanel(f moveForm) {
 	<section id="move" class="panel">
-		@band("wallet", "Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
+		@band("Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
 		<div class="panel-body">
 			if f.Done != nil {
 				<p id="move-done" role="status">

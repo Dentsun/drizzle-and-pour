@@ -2,7 +2,9 @@ package contracts_test
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,14 +33,18 @@ func loadAcquirerContract(t *testing.T) *openapi3.T {
 	return doc
 }
 
+// postOperations collects the POST operations. A path whose only operation is a GET (the payout list) is not one of
+// them; a path with neither is a mistake.
 func postOperations(t *testing.T, doc *openapi3.T) map[string]*openapi3.Operation {
 	t.Helper()
 	ops := map[string]*openapi3.Operation{}
 	for path, item := range doc.Paths.Map() {
-		if item.Post == nil {
-			t.Fatalf("%s has no POST operation", path)
+		switch {
+		case item.Post != nil:
+			ops[path] = item.Post
+		case item.Get == nil:
+			t.Fatalf("%s has no POST or GET operation", path)
 		}
-		ops[path] = item.Post
 	}
 	return ops
 }
@@ -186,8 +192,8 @@ func TestAcquirerContract_CurrencyIsUppercaseISO4217(t *testing.T) {
 			t.Errorf("%s.currency pattern %q must accept USD and reject usd and US", schema, p.Pattern)
 		}
 	})
-	if seen != 2 {
-		t.Fatalf("found %d currency fields, want 2 (token bounds, authorization)", seen)
+	if seen != 3 {
+		t.Fatalf("found %d currency fields, want 3 (token bounds, authorization, payout)", seen)
 	}
 }
 
@@ -296,5 +302,84 @@ func walkProperties(doc *openapi3.T, visit func(schema, name string, p *openapi3
 			}
 		}
 		walk(sname, s.Value)
+	}
+}
+
+const payoutsPath = "/v1/acquirer/payouts"
+
+func TestAcquirerContract_PayoutsIsAMerchantGetWithARequiredDateRange(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	item := doc.Paths.Value(payoutsPath)
+	if item == nil || item.Get == nil {
+		t.Fatalf("%s needs a GET operation", payoutsPath)
+	}
+	if len(item.Operations()) != 1 {
+		t.Errorf("%s must be a GET only, got %d operations", payoutsPath, len(item.Operations()))
+	}
+	op := item.Get
+	if op.Security == nil || len(*op.Security) != 1 || (*op.Security)[0]["merchantApiKey"] == nil {
+		t.Errorf("%s must be secured by merchantApiKey", payoutsPath)
+	}
+	for _, name := range []string{"from", "to"} {
+		p := op.Parameters.GetByInAndName("query", name)
+		if p == nil || !p.Required || p.Schema == nil || !p.Schema.Value.Type.Is("string") || p.Schema.Value.Format != "date" {
+			t.Errorf("%s: %s must be a required query parameter of format date", payoutsPath, name)
+		}
+	}
+	if op.Parameters.GetByInAndName("header", "Idempotency-Key") != nil {
+		t.Errorf("%s is a read and takes no Idempotency-Key", payoutsPath)
+	}
+	for _, code := range []string{"200", "400", "401", "503"} {
+		if op.Responses.Value(code) == nil {
+			t.Errorf("%s must document %s", payoutsPath, code)
+		}
+	}
+	list := op.Responses.Value("200").Value.Content.Get("application/json").Schema
+	if list.Ref != "#/components/schemas/PayoutList" {
+		t.Errorf("%s 200 must be a PayoutList, got %q", payoutsPath, list.Ref)
+	}
+}
+
+func TestAcquirerContract_PayoutListsCaptureAndRefundLifecycles(t *testing.T) {
+	doc := loadAcquirerContract(t)
+	list := doc.Components.Schemas["PayoutList"]
+	if list == nil || list.Value.Properties["payouts"] == nil || list.Value.Properties["payouts"].Value.Items.Ref != "#/components/schemas/Payout" {
+		t.Fatal("PayoutList needs payouts, an array of Payout")
+	}
+	payout := doc.Components.Schemas["Payout"]
+	if payout == nil {
+		t.Fatal("missing Payout")
+	}
+	required := map[string]bool{}
+	for _, r := range payout.Value.Required {
+		required[r] = true
+	}
+	for _, f := range []string{"business_date", "status", "currency", "captures_minor", "refunds_minor", "interchange_minor",
+		"fee_minor", "payout_minor", "payout_address", "tx_hash", "capture_lifecycle_ids", "refund_lifecycle_ids"} {
+		if payout.Value.Properties[f] == nil || !required[f] {
+			t.Errorf("Payout.%s must be a required property", f)
+		}
+	}
+	var statuses []string
+	for _, v := range payout.Value.Properties["status"].Value.Enum {
+		statuses = append(statuses, fmt.Sprint(v))
+	}
+	if want := []string{"pending", "sent", "confirmed", "reverted", "no_address", "nothing_due"}; !slices.Equal(statuses, want) {
+		t.Errorf("Payout.status enum %v, want %v", statuses, want)
+	}
+	for _, f := range []string{"captures_minor", "refunds_minor", "interchange_minor", "fee_minor", "payout_minor"} {
+		if p := payout.Value.Properties[f].Value; !p.Type.Is("integer") || p.Format != "int64" {
+			t.Errorf("Payout.%s must be integer, format int64", f)
+		}
+	}
+	for _, f := range []string{"interchange_minor", "payout_minor"} {
+		if payout.Value.Properties[f].Value.Min != nil {
+			t.Errorf("Payout.%s may be negative and takes no minimum", f)
+		}
+	}
+	for _, f := range []string{"capture_lifecycle_ids", "refund_lifecycle_ids"} {
+		if p := payout.Value.Properties[f].Value; !p.Type.Is("array") || p.Items.Ref != "#/components/schemas/LifecycleId" {
+			t.Errorf("Payout.%s must be an array of LifecycleId", f)
+		}
 	}
 }

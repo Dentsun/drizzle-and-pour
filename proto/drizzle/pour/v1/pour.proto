@@ -56,6 +56,37 @@ service PourService {
   // their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
   // not_unverified); Unavailable when treasury or Temporal does not answer.
   rpc ResolveUnverified(ResolveUnverifiedRequest) returns (ResolveUnverifiedResponse);
+  // CloseNow closes the open business day now, as the daily-close schedule's action does: it cuts the day at
+  // network-sim under "close-day:<nominal_time>" (RFC 3339, whole seconds), starts DailyClose for the date that comes
+  // back as "daily-close-<date>", and returns that date and workflow ID once the close has started, without waiting
+  // for it to finish. nominal_time (required) is the idempotency key: a repeat with the same time, at whole seconds,
+  // cuts once and returns the same date. A close of that date already started (an operator's CloseDay) counts as done.
+  // InvalidArgument without a nominal_time; Unavailable when Temporal does not answer, or the close has not started
+  // within the call's deadline (the run goes on), so the caller retries with the same nominal_time.
+  rpc CloseNow(CloseNowRequest) returns (CloseNowResponse);
+  // GetCloseSchedule says whether the daily-close Temporal schedule exists and, if so, whether it is paused and when
+  // it next closes a day. It only reads. Unavailable when Temporal does not answer.
+  rpc GetCloseSchedule(GetCloseScheduleRequest) returns (GetCloseScheduleResponse);
+}
+
+message CloseNowRequest {
+  // When the operator asked; the page that offers the button mints it when drawn.
+  google.protobuf.Timestamp nominal_time = 1;
+}
+
+message CloseNowResponse {
+  string business_date = 1;
+  string workflow_id = 2;
+}
+
+message GetCloseScheduleRequest {}
+
+message GetCloseScheduleResponse {
+  // False when there is no daily-close schedule: days close only when someone closes them.
+  bool scheduled = 1;
+  bool paused = 2;
+  // The schedule's next close; unset when it has none to come (paused, or no schedule).
+  google.protobuf.Timestamp next_close_time = 3;
 }
 
 message CloseDayRequest {

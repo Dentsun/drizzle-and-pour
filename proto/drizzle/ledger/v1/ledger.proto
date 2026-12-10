@@ -36,6 +36,8 @@ service LedgerService {
   rpc ListHolds(ListHoldsRequest) returns (ListHoldsResponse);
   // TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
   rpc TrialBalance(TrialBalanceRequest) returns (TrialBalanceResponse);
+  // SummarizeCustomer sums the stored balances of a customer's main account and every agent sub-account in one read.
+  rpc SummarizeCustomer(SummarizeCustomerRequest) returns (SummarizeCustomerResponse);
 }
 
 // LedgerError is the one detail attached to every refusal that has a drizzle.common.v1.Reason (see status.WithDetails).
@@ -256,6 +258,9 @@ message ListHoldsRequest {
   bool newest_first = 4;
   // Only holds in this status; unspecified for all.
   HoldStatus status = 5;
+  // Only this payment's hold: at most one comes back, with no next page. Refused together with account_id, status or
+  // page_token.
+  string lifecycle_id = 6;
 }
 
 message ListHoldsResponse {
@@ -275,4 +280,21 @@ message TrialBalanceResponse {
   int64 credit_normal_minor = 2;
   bool balanced = 3;
   repeated Balance accounts = 4;
+}
+
+message SummarizeCustomerRequest {
+  // The main account's code, customer:<id>; its sub-accounts are the accounts coded customer:<id>:agent:<agent>.
+  string account_code = 1;
+}
+
+message SummarizeCustomerResponse {
+  string currency = 1;
+  // The main account's stored balance, as GetBalance returns it.
+  Balance main = 2;
+  // Sum of posted_minor over the main account and every sub-account.
+  int64 total_posted_minor = 3;
+  // Sum of held_minor (active holds) over the same accounts.
+  int64 total_held_minor = 4;
+  // How many sub-accounts the totals include: every one the ledger has, closed ones (which hold nothing) too.
+  int32 subaccount_count = 5;
 }

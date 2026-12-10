@@ -60,6 +60,14 @@ type (
 		Mode     string `json:"mode"`
 		balance
 	}
+	// balanceSummary is accounts-api's one-read answer for the whole customer: Total and Pending cover the main account and
+	// every sub-account, Available the main account alone. A page shows these and never adds up rows itself.
+	balanceSummary struct {
+		Available   int64 `json:"available_minor"`
+		Total       int64 `json:"total_minor"`
+		Pending     int64 `json:"pending_minor"`
+		Subaccounts int   `json:"subaccount_count"`
+	}
 	// cardSummary is a sub-account's open card as accounts-api shows it: the last four digits and the status, never the number.
 	cardSummary struct {
 		Last4  string `json:"last4"`
@@ -241,6 +249,13 @@ func (c *client) account(ctx context.Context, bearer, id string) (account, error
 	return a, err
 }
 
+// balanceSummary reads Available, Total and Pending for the account from one accounts-api call.
+func (c *client) balanceSummary(ctx context.Context, bearer, id string) (balanceSummary, error) {
+	var b balanceSummary
+	err := c.call(ctx, http.MethodGet, "/v1/accounts/"+url.PathEscape(id)+"/balance-summary", bearer, "", nil, &b)
+	return b, err
+}
+
 // setMode sets the account mode, usd or usdc_visible.
 func (c *client) setMode(ctx context.Context, bearer, id, mode string) error {
 	return c.call(ctx, http.MethodPatch, "/v1/accounts/"+url.PathEscape(id), bearer, "", map[string]string{"mode": mode}, nil)
@@ -262,6 +277,31 @@ func (c *client) moveMoney(ctx context.Context, bearer, key, subaccountID, route
 		Amount int64 `json:"amount_minor"`
 	}{cents}
 	return c.call(ctx, http.MethodPost, "/v1/sub-accounts/"+url.PathEscape(subaccountID)+"/"+route, bearer, key, in, nil)
+}
+
+// newSubaccount is what the New sub-account form sends. A limit of 0 is left out, so accounts-api's default applies.
+type newSubaccount struct {
+	Name                    string
+	PerTxnMinor, DailyMinor int64
+}
+
+// createSubaccount creates a sub-account, and its card, under reference, which accounts-api keys on (it ignores an
+// Idempotency-Key): the same reference and body return the stored sub-account. It returns the new sub-account's ID and
+// decodes nothing else: the reply of the call that made it holds the card number, which the dashboard never shows or keeps.
+func (c *client) createSubaccount(ctx context.Context, bearer, accountID, reference string, in newSubaccount) (string, error) {
+	body := struct {
+		Name        string `json:"name"`
+		Reference   string `json:"reference"`
+		PerTxnMinor int64  `json:"per_txn_limit_minor,omitempty"`
+		DailyMinor  int64  `json:"daily_limit_minor,omitempty"`
+	}{in.Name, reference, in.PerTxnMinor, in.DailyMinor}
+	var out struct {
+		Subaccount struct {
+			ID string `json:"id"`
+		} `json:"subaccount"`
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/accounts/"+url.PathEscape(accountID)+"/sub-accounts", bearer, "", body, &out)
+	return out.Subaccount.ID, err
 }
 
 // bankTransfer is bank-sim's record of an inbound transfer; its webhook to accounts-api is what moves the balance.

@@ -42,6 +42,8 @@ type fakeAccounts struct {
 	keys         map[string]bool
 	calls        []string
 	account      string              // JSON of GET /v1/accounts/{id}
+	summary      string              // JSON of GET /v1/accounts/{id}/balance-summary
+	summaryFails int                 // when not 0, the status the balance summary answers instead
 	subaccounts  map[string]string   // the account's whole sub-account list under "", as {"subaccounts":[...]}, newest first; see listSubaccounts
 	activity     map[string]string   // GET /v1/accounts/{id}/transactions by cursor
 	subDetail    map[string]string   // GET /v1/sub-accounts/{id} by id; an id not here is another customer's or unknown, a 404
@@ -54,6 +56,9 @@ type fakeAccounts struct {
 	movements    map[string]movement // sub-account allocations and returns by path and Idempotency-Key
 	refuseMoves  bool                // answers every new movement 422 insufficient_funds
 	movesDown    bool                // answers every movement 503, as if the move never got a reply
+	creations    map[string]creation // sub-accounts created by reference; see createRoutes
+	createDown   bool                // answers every new sub-account 503, as if the create never got a reply
+	createRefuse bool                // answers every new sub-account 400 invalid_request
 	apiClients   []apiClient         // API clients by creation order; see apiClientRoutes
 	clientsDown  bool                // answers every new API client 503, as if the create never got a reply
 	listDown     bool                // answers the API-client list 503
@@ -63,6 +68,8 @@ type fakeAccounts struct {
 	signUps      []string            // raw bodies of POST /v1/customers
 	forwarded    []string            // X-Forwarded-For of each sign-up and log-in
 	limited      bool                // answers sign-up and log-in 429 rate_limited
+
+	activityFailFrom string // a from= value the transactions route answers 503 for
 }
 
 func newFake() *fakeAccounts {
@@ -70,12 +77,14 @@ func newFake() *fakeAccounts {
 		bearer:      "jwt-for-ada",
 		keys:        map[string]bool{},
 		account:     `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
+		summary:     `{"currency":"USD","available_minor":9845,"total_minor":12345,"pending_minor":2500,"subaccount_count":0}`,
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
 		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
 		subDetail:   map[string]string{},
 		subActivity: map[string]string{},
 		email:       `,"email":"` + testEmail + `"`,
 		movements:   map[string]movement{},
+		creations:   map[string]creation{},
 	}
 }
 
@@ -204,6 +213,16 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.account)
 		}
 	})
+	mux.HandleFunc("GET /v1/accounts/{id}/balance-summary", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r) {
+			return
+		}
+		if f.summaryFails != 0 {
+			reply(w, f.summaryFails, `{"reason":"unavailable","message":"no summary"}`)
+			return
+		}
+		reply(w, 200, f.summary)
+	})
 	mux.HandleFunc("PATCH /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
 			body, _ := io.ReadAll(r.Body)
@@ -229,9 +248,14 @@ func (f *fakeAccounts) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
-		if f.authed(w, r) {
-			reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
+		if !f.authed(w, r) {
+			return
 		}
+		if f.activityFailFrom != "" && r.URL.Query().Get("from") == f.activityFailFrom {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
+		reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
 	})
 	mux.HandleFunc("GET /v1/sub-accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
@@ -252,6 +276,7 @@ func (f *fakeAccounts) handler() http.Handler {
 		}
 	})
 	f.movementRoutes(mux)
+	f.createRoutes(mux)
 	f.apiClientRoutes(mux)
 	return mux
 }
@@ -434,9 +459,8 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 		t.Fatalf("got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	// One equation: posted 123.45 minus on hold 25.00 is available 98.45. Sub-account money is set aside apart from it:
-	// 47.00 + 1.99 available.
-	mustContain(t, body, `<span class="t-figure-xl">$98.45</span>`, `$123.45 posted <span class="op">&#x2212;</span> $25.00 on hold`,
+	// Available is the main account's 98.45. Sub-account money is set aside apart from it: 47.00 + 1.99 available.
+	mustContain(t, body, `<span class="t-figure-xl">$98<small>.45</small></span>`,
 		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
 		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
 	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {

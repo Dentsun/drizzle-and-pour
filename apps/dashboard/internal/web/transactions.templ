@@ -20,7 +20,7 @@ templ transactionsBody(p transactionsPage) {
 templ activityPanels(p transactionsPage) {
 	if p.showsHolds() {
 		<section class="panel">
-			@band("clock", "On hold", "Released or completed when the merchant settles")
+			@band("On hold", "Released or completed when the merchant settles")
 			if len(p.Holds) == 0 {
 				<p class="empty">Nothing on hold.</p>
 			}
@@ -41,9 +41,9 @@ templ activityPanels(p transactionsPage) {
 	if p.State.shows("done", "refunds") {
 		<section class="panel">
 			if p.State.Filter == "refunds" {
-				@band("check", "Refunds", "Updates live. Times in "+p.Zone+".")
+				@band("Refunds", "Updates live. Times in "+p.Zone+".")
 			} else {
-				@band("check", "Completed", "Updates live. Times in "+p.Zone+".")
+				@band("Completed", "Updates live. Times in "+p.Zone+".")
 			}
 			if len(p.Done) == 0 {
 				<p class="empty">{ p.emptyDone() }</p>

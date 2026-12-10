@@ -1,6 +1,6 @@
 // Command dashboard serves the bare-bones web pages for a Drizzle customer: sign up, log in, the account, its sub-accounts and
 // its holds and postings. It reads accounts-api and sends Add funds to bank-sim. The operator's ops view under /ops reads
-// the ledger, pour and recon over gRPC.
+// the ledger, pour and recon over gRPC, and a payment's payouts from network-sim over HTTP.
 package main
 
 import (
@@ -19,15 +19,16 @@ import (
 )
 
 const (
-	defaultAddr         = "127.0.0.1:8092"
-	defaultAccountsURL  = "http://127.0.0.1:8090"
-	defaultBankSimURL   = "http://127.0.0.1:9161"
-	defaultLedgerTarget = "127.0.0.1:9101"
-	defaultPourTarget   = "127.0.0.1:9121"
-	defaultReconTarget  = "127.0.0.1:9151"
-	shutdownGrace       = 10 * time.Second
-	readHeaderTimeout   = 5 * time.Second
-	handlerWriteTimeout = 30 * time.Second
+	defaultAddr          = "127.0.0.1:8092"
+	defaultAccountsURL   = "http://127.0.0.1:8090"
+	defaultBankSimURL    = "http://127.0.0.1:9161"
+	defaultNetworkSimURL = "http://127.0.0.1:8091"
+	defaultLedgerTarget  = "127.0.0.1:9101"
+	defaultPourTarget    = "127.0.0.1:9121"
+	defaultReconTarget   = "127.0.0.1:9151"
+	shutdownGrace        = 10 * time.Second
+	readHeaderTimeout    = 5 * time.Second
+	handlerWriteTimeout  = 30 * time.Second
 )
 
 func main() {
@@ -57,6 +58,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = closeOps() }()
+	if clients.Network, err = ops.NewNetworkSim(env("DRIZZLE_DASHBOARD_NETWORK_SIM_URL", defaultNetworkSimURL)); err != nil {
+		return err
+	}
 	h, err := web.New(web.Deps{
 		AccountsURL: env("DRIZZLE_ACCOUNTS_URL", defaultAccountsURL), BankSimURL: env("DRIZZLE_DASHBOARD_BANK_SIM_URL", defaultBankSimURL),
 		Ops: &clients, OpsAuth: os.Getenv("DRIZZLE_DASHBOARD_OPS_AUTH"), ExplorerURL: os.Getenv("DRIZZLE_DASHBOARD_EXPLORER_URL"),

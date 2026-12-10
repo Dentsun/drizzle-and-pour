@@ -89,6 +89,8 @@ The `demo-reset` ServiceAccount may only get and scale those ten Deployments and
 
 **`demo-load`, 04:00 UTC.** `jobs/load.sh` reads Ada's card from `demo-state` and posts `POST /v1/load` to network-sim: 5 taps a second for 60 seconds, $0.01 each. The Job's name is the Idempotency-Key, so a retried pod replays the run instead of tapping again. Inside the cluster no edge asks for basic auth, so the CronJob sends none. Behind an edge that asks for basic auth, the script sends `DRIZZLE_LOAD_AUTH` when it is set. The Compose fallback does not need it: its cron runs the script on the host against network-sim's loopback port.
 
+**The daily close, 05:00 UTC.** Not a CronJob: pour runs its `daily-close` Temporal schedule, set by `DRIZZLE_POUR_CLOSE_SCHEDULE` in `deploy/k8s/overlays/hosted/close-schedule.yaml` and in the Compose fallback's `pour` block. It cuts the open day at network-sim and closes it, after the reset and the load, so the load's day is settled and stays on show until the next reset. The hosted check on k3d builds on the local cluster and runs no schedule ([ADR 0126](../../docs/adr/0126-close-the-day-now-and-the-hosted-daily-close.md)).
+
 **On k3d**, after `make hosted-check`, start either job now with `kubectl --context k3d-drizzle-hosted -n drizzle create job <name> --from=cronjob/<demo-reset or demo-load>`. The k3d tests do the same:
 
 - `TestK3d_ResetTwiceReturnsToSeed`: after a second reset, a visitor's sign-up and tap are gone and the counts equal the seed's.

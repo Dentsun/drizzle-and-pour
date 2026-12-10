@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025 and 0026, which are superseded for their triggers (0025 by 0026, 0026 by 0113), 0109, whose production-budget race assertion is superseded by 0119, and 0047, whose mark budget is superseded by 0123. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
+Read this index first, then open only the ADRs your task depends on. Every ADR here is accepted except 0025 and 0026, which are superseded for their triggers (0025 by 0026, 0026 by 0113), 0109, whose production-budget race assertion is superseded by 0119, 0047, whose mark budget is superseded by 0123, and 0079, whose glass, header-band and copied-tokens rules are superseded by 0129. Numbers are local to this repo: allowance and shop3 have their own ADRs with the same numbers and different meanings, so cite as "drizzle ADR 0010" outside this repo.
 
 Some ADRs name working files that are not in this repository: the design spec, `docs/plan.md`, `docs/deps.md`, `docs/environment.md`, `docs/decisions-pending.md` and `CLAUDE.md`. They are local files (ADRs 0003, 0004 and 0108), and each ADR stands without them.
 
@@ -159,6 +159,15 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0121 API clients get a dashboard page (closes the Connect gap, issue 112; builds on 0058)
 - 0122 Dashboard times are shown in the viewer's time zone (a `tz` cookie set by a static script; builds on 0058)
 - 0123 card-auth: the void mark gets 250 ms, and its pool is never pinged (supersedes the mark budget of 0047)
+- 0124 Balance summary: Available, Total and Pending from one ledger read over a customer's accounts
+- 0125 The dashboard creates sub-accounts: one sub-account, one card and one move per form (the create already issues the card; builds on 0043 and 0120)
+
+## Sprint 8 decisions
+
+- 0126 Close the day now, and the hosted demo's daily close (builds on 0076)
+- 0127 Acquirer payout: network-sim pays each merchant after the day settles (store-signed-before-send, one transfer per merchant and day)
+- 0128 Ops payment page: hops from the services that own them; the payout read is a network-sim control-API read by lifecycle ID, the hold a `lifecycle_id` filter on the ledger's `ListHolds`
+- 0129 Dashboard design refresh: refreshed Drizzle tokens, white cards and underline nav, two radii, a CSS droplet mark and a 14-day balance sparkline (supersedes the glass, header-band and copied-tokens rules of 0079)
 
 ## Release CI fixes
 

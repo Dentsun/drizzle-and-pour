@@ -1,0 +1,15 @@
+# The hosted demo closes a day on its own once a day (ADR 0126); Compose and the local cluster do not, because their
+# tests and scenarios close days themselves. 05:00 UTC: after the demo reset (02:00), Allowance's reset (03:00) and the
+# nightly load (04:00, at most 15 minutes), so the close settles the load's traffic and its day stays on show.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pour
+spec:
+  template:
+    spec:
+      containers:
+        - name: pour
+          env:
+            - name: DRIZZLE_POUR_CLOSE_SCHEDULE
+              value: "0 5 * * *"

@@ -158,7 +158,7 @@ func TestAddFunds_Concurrent_OneBankTransfer(t *testing.T) {
 func TestAddFunds_BalanceUnchangedUntilWebhook(t *testing.T) {
 	g := newRig(t)
 	before := g.get("/account").Body.String()
-	mustContain(t, before, "$98.45")
+	mustContain(t, before, "$98<small>.45</small>")
 	rec := g.addFunds(formIdem, "25.00")
 	mustContain(t, rec.Body.String(), "Pending", "$25.00", "bt_1")
 	g.fake.mu.Lock()
@@ -169,7 +169,7 @@ func TestAddFunds_BalanceUnchangedUntilWebhook(t *testing.T) {
 			t.Errorf("Add funds called accounts-api with %s; only the bank's webhook may change the balance", c)
 		}
 	}
-	mustContain(t, g.get("/account").Body.String(), "$98.45")
+	mustContain(t, g.get("/account").Body.String(), "$98<small>.45</small>")
 
 	// The webhook applied: accounts-api now reports the new balance, and the page shows it.
 	g.fake.account = `{"id":"` + accountID + `","currency":"USD","mode":"usd","posted_minor":14845,"held_minor":2500,"available_minor":12345}`
@@ -403,7 +403,7 @@ func TestAccountView_USDCVisible_AddressUnavailable_KeepsThePage(t *testing.T) {
 	g := newRig(t)
 	g.fake.account = `{"id":"` + accountID + `","currency":"USD","mode":"usdc_visible","posted_minor":12345,"held_minor":2500,"available_minor":9845}`
 	body := g.get("/account").Body.String()
-	mustContain(t, body, "$98.45", "could not be loaded")
+	mustContain(t, body, "$98<small>.45</small>", "could not be loaded")
 }
 
 func TestModeSwitch_PatchesTheModeTheFormNames(t *testing.T) {

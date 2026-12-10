@@ -21,6 +21,9 @@ func subaccountHref(id string) string { return subaccountsPath + "/" + url.PathE
 func subaccountState(id string, q url.Values) transactionsState {
 	st := parseTransactionsState(q)
 	st.Filter, st.Path = "all", subaccountHref(id)
+	if _, known := noticeText[q.Get("notice")]; known {
+		st.Notice = q.Get("notice")
+	}
 	return st
 }
 
@@ -28,6 +31,9 @@ type subaccountDetail struct {
 	Sub      subaccount
 	Currency string
 	Activity transactionsPage
+	// Notice is what the page says about the create that led here; NoticeOK is true when nothing went wrong.
+	Notice   string
+	NoticeOK bool
 }
 
 // subaccountView is one sub-account: its card, its balance, the holds it has on now and the postings that followed.
@@ -53,7 +59,8 @@ func (s *server) subaccountView(id string) pageView {
 		if err != nil {
 			return nil, err
 		}
-		return subaccountBody(subaccountDetail{Sub: sub, Currency: acct.Currency, Activity: newTransactionsPage(st, acct.Currency, act, now, map[string]string{sub.ID: sub.Name})}), nil // its own transfers all name itself
+		return subaccountBody(subaccountDetail{Sub: sub, Currency: acct.Currency, Activity: newTransactionsPage(st, acct.Currency, act, now, map[string]string{sub.ID: sub.Name}), // its own transfers all name itself
+			Notice: noticeText[st.Notice], NoticeOK: st.Notice == noticeCreated}), nil
 	}
 }
 

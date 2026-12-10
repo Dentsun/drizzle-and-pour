@@ -232,6 +232,45 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/balance-summary:
+    get:
+      operationId: getBalanceSummary
+      summary: Available, total and pending across the main account and every sub-account, from one ledger read.
+      description: >-
+        Customer token only (a client token is 403). available_minor is the main account's available balance, what
+        can be spent now; it can be negative, as on the account. total_minor is the sum of the posted balances of the
+        main account and every sub-account. pending_minor is the sum of their active holds, the part of the total not
+        cleared yet, so total_minor minus pending_minor is what is spendable across all of them. subaccount_count is how
+        many sub-accounts the total covers: closed ones count (they hold nothing), and one still being created does not
+        until it has a ledger account. The ledger computes every figure in one read, so they always agree; a page never
+        adds up rows itself.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceSummary'
+              example:
+                currency: USD
+                available_minor: 3900
+                total_minor: 10000
+                pending_minor: 1000
+                subaccount_count: 3
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /v1/accounts/{id}/cards:
     post:
       operationId: issueCard
@@ -1032,6 +1071,27 @@ components:
         overdrawn:
           type: boolean
           description: True when available_minor is below zero. Computed at read time, never stored.
+    BalanceSummary:
+      type: object
+      required: [currency, available_minor, total_minor, pending_minor, subaccount_count]
+      properties:
+        currency:
+          type: string
+        available_minor:
+          type: integer
+          format: int64
+          description: The main account's posted minus held. Can be negative, as on the account.
+        total_minor:
+          type: integer
+          format: int64
+          description: Sum of the posted balances of the main account and every sub-account.
+        pending_minor:
+          type: integer
+          format: int64
+          description: Sum of the active holds on the main account and every sub-account.
+        subaccount_count:
+          type: integer
+          description: How many sub-accounts total_minor and pending_minor cover.
     AccountPatch:
       type: object
       additionalProperties: false

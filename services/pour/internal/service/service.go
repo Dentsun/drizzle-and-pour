@@ -78,6 +78,51 @@ func (s *Service) CloseDay(ctx context.Context, req *pourv1.CloseDayRequest) (*p
 	return &pourv1.CloseDayResponse{Batch: batchOf(b)}, nil
 }
 
+// CloseNow runs the CloseNow workflow under the nominal time's workflow ID and waits for the date it closed. As in
+// CloseDay, Temporal hands back the running or completed run for that ID, so a repeat cuts once and answers alike; a
+// deadline that passes first leaves the run going, and the caller's retry joins it.
+func (s *Service) CloseNow(ctx context.Context, req *pourv1.CloseNowRequest) (*pourv1.CloseNowResponse, error) {
+	ts := req.GetNominalTime()
+	if !ts.IsValid() || ts.GetSeconds() <= 0 { // unset, or the proto default of 1970
+		return nil, status.Error(codes.InvalidArgument, "nominal_time is required")
+	}
+	// The cut key holds whole seconds, so the workflow does too: two times in one second are one close.
+	nominal := ts.AsTime().UTC().Truncate(time.Second)
+	run, err := s.temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                    dayclose.CloseNowWorkflowID(nominal),
+		TaskQueue:             s.taskQueue,
+		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, dayclose.CloseNow, nominal)
+	if err != nil {
+		slog.Warn("pour: start close now", "nominal_time", nominal, "err", err)
+		return nil, status.Error(codes.Unavailable, "could not start the close; retry")
+	}
+	var date string
+	if err := run.Get(ctx, &date); err != nil {
+		slog.Warn("pour: close now", "nominal_time", nominal, "err", err)
+		return nil, status.Error(codes.Unavailable, "the close has not started yet; retry with the same nominal time")
+	}
+	return &pourv1.CloseNowResponse{BusinessDate: date, WorkflowId: dayclose.WorkflowID(date)}, nil
+}
+
+// GetCloseSchedule describes the daily-close schedule; a schedule Temporal does not have is none.
+func (s *Service) GetCloseSchedule(ctx context.Context, _ *pourv1.GetCloseScheduleRequest) (*pourv1.GetCloseScheduleResponse, error) {
+	d, err := s.temporal.ScheduleClient().GetHandle(ctx, dayclose.ScheduleID).Describe(ctx)
+	var none *serviceerror.NotFound
+	if errors.As(err, &none) {
+		return &pourv1.GetCloseScheduleResponse{}, nil
+	}
+	if err != nil {
+		slog.Warn("pour: describe the daily-close schedule", "err", err)
+		return nil, status.Error(codes.Unavailable, "could not read the daily-close schedule; retry")
+	}
+	out := &pourv1.GetCloseScheduleResponse{Scheduled: true, Paused: d.Schedule.State != nil && d.Schedule.State.Paused}
+	if next := d.Info.NextActionTimes; len(next) > 0 && !out.Paused {
+		out.NextCloseTime = timestamppb.New(next[0])
+	}
+	return out, nil
+}
+
 // GetBatch returns the date's batch, or NotFound when the date was never closed.
 func (s *Service) GetBatch(ctx context.Context, req *pourv1.GetBatchRequest) (*pourv1.GetBatchResponse, error) {
 	date, err := parseDate(req.GetBusinessDate())

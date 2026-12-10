@@ -65,14 +65,14 @@ func TestZone_AccountRangeStartsAtTheViewersMidnight(t *testing.T) {
 	if strings.Contains(body, "Yesterday, 13:00") {
 		t.Error("a posting made before the viewer's midnight is not in the Today range")
 	}
-	if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-12-06") {
+	if calls := g.rangeCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-12-06") {
 		t.Errorf("the account page made %v, want one call from the UTC day that holds Tokyo's midnight", calls)
 	}
 
 	// West of Greenwich the viewer's midnight is later than UTC's: 08:00 UTC in Los Angeles.
 	g.forgetCalls()
 	g.getIn("/account?range=7d", "America/Los_Angeles")
-	if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-11-29") {
+	if calls := g.rangeCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-11-29") {
 		t.Errorf("the account page made %v, want from=2026-11-29", calls)
 	}
 }

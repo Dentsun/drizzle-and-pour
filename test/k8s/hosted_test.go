@@ -294,6 +294,7 @@ func TestHostedOverlay_HardensTheServices(t *testing.T) {
 		literal("pour", "DRIZZLE_OPS_AUTH_REQUIRED", "1")
 		literal("recon", "DRIZZLE_OPS_AUTH_REQUIRED", "1")
 		fromSecret("dashboard", "DRIZZLE_DASHBOARD_OPS_AUTH", "drizzle-app")
+		literal("dashboard", "DRIZZLE_DASHBOARD_NETWORK_SIM_URL", "http://network-sim:8091")
 		literal("accounts-api", "DRIZZLE_TRUST_FORWARDED_FOR", "1")
 		literal("accounts-api", "DRIZZLE_TRUSTED_PROXIES", "10.42.0.0/16")
 		fromSecret("network-sim", "DRIZZLE_NETWORK_SIM_MERCHANT_KEYS", "drizzle-app")

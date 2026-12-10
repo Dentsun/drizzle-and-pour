@@ -383,6 +383,31 @@ func TestListTransactions_NewestFirst_PagesDescendingWithoutGaps(t *testing.T) {
 	}
 }
 
+func TestListHolds_ByLifecycle_OneHoldOrNoneAndRefusesOtherFilters(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	e.mustPlace(t, "h1", alice, "L1", 10)
+	e.mustPlace(t, "h2", alice, "L2", 20)
+
+	got, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{LifecycleId: "L2"})
+	if err != nil || len(got.Holds) != 1 || got.Holds[0].LifecycleId != "L2" || got.NextPageToken != "" {
+		t.Fatalf("hold of L2 = %v, %v; want exactly that hold and no next page", got, err)
+	}
+	none, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{LifecycleId: "L9"})
+	if err != nil || len(none.Holds) != 0 {
+		t.Fatalf("hold of an unknown lifecycle = %v, %v; want an empty list", none, err)
+	}
+	for name, req := range map[string]*ledgerv1.ListHoldsRequest{
+		"account":    {LifecycleId: "L2", AccountId: alice},
+		"status":     {LifecycleId: "L2", Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE},
+		"page token": {LifecycleId: "L2", PageToken: "x"},
+	} {
+		if _, err := e.client.ListHolds(ctxT(t), req); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("lifecycle with %s: %v, want InvalidArgument", name, err)
+		}
+	}
+}
+
 func TestListHolds_ByAccountAndStatus(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 1000)
