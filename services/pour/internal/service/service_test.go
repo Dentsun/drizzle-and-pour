@@ -1,13 +1,21 @@
 package service_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"testing"
+	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
@@ -120,5 +128,150 @@ func TestOpsReads_RefuseWithoutCredentials(t *testing.T) {
 	}
 	if _, err := pourv1.NewPourServiceClient(operator).ListClearingRecords(t.Context(), req); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("ListClearingRecords with credentials: %v, want InvalidArgument from the handler", err)
+	}
+}
+
+// fakeTemporal answers the calls CloseNow and GetCloseSchedule make; every other method panics (the nil interface).
+type fakeTemporal struct {
+	client.Client
+	client.ScheduleHandle
+	started   []client.StartWorkflowOptions
+	args      []any
+	startErr  error
+	date      string
+	schedule  *client.ScheduleDescription
+	describeE error
+}
+
+func (f *fakeTemporal) ExecuteWorkflow(_ context.Context, o client.StartWorkflowOptions, _ any, args ...any) (client.WorkflowRun, error) {
+	f.started, f.args = append(f.started, o), append(f.args, args...)
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	return fakeRun{date: f.date}, nil
+}
+
+func (f *fakeTemporal) ScheduleClient() client.ScheduleClient { return fakeSchedules{f: f} }
+
+// fakeSchedules hands out the fake's one schedule handle.
+type fakeSchedules struct {
+	client.ScheduleClient
+	f *fakeTemporal
+}
+
+func (s fakeSchedules) GetHandle(_ context.Context, id string) client.ScheduleHandle {
+	if id != "daily-close" {
+		panic("unexpected schedule " + id)
+	}
+	return s.f
+}
+
+func (f *fakeTemporal) Describe(context.Context) (*client.ScheduleDescription, error) {
+	return f.schedule, f.describeE
+}
+
+// fakeRun is a started CloseNow run; an empty date makes Get wait until the context ends, as a close not started yet.
+type fakeRun struct {
+	client.WorkflowRun
+	date string
+}
+
+func (r fakeRun) Get(ctx context.Context, out any) error {
+	if r.date == "" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	*out.(*string) = r.date
+	return nil
+}
+
+var closeNominal = time.Date(2026, 12, 6, 0, 5, 0, 987_000_000, time.UTC)
+
+func TestCloseNow_StartsTheRunKeyedByTheNominalTime(t *testing.T) {
+	tc := &fakeTemporal{date: "2026-12-05"}
+	s := service.New(nil, tc, "pour-q", clock.System(), nil)
+	res, err := s.CloseNow(t.Context(), &pourv1.CloseNowRequest{NominalTime: timestamppb.New(closeNominal)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.GetBusinessDate() != "2026-12-05" || res.GetWorkflowId() != "daily-close-2026-12-05" {
+		t.Fatalf("CloseNow = %v, want 2026-12-05 as daily-close-2026-12-05", res)
+	}
+	o := tc.started[0]
+	if o.ID != "close-now-2026-12-06T00:05:00Z" || o.TaskQueue != "pour-q" ||
+		o.WorkflowIDReusePolicy != enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY || o.WorkflowExecutionErrorWhenAlreadyStarted {
+		t.Fatalf("started %+v, want close-now-<nominal> on pour-q, rerun only after a failure, joining a started run", o)
+	}
+	if got, ok := tc.args[0].(time.Time); !ok || !got.Equal(closeNominal.Truncate(time.Second)) {
+		t.Fatalf("CloseNow workflow given %v, want the nominal time at whole seconds", tc.args[0])
+	}
+}
+
+// Without a nominal time every caller would share one key; the check comes before Temporal is touched.
+func TestCloseNow_NoNominalTime_InvalidArgument(t *testing.T) {
+	s := service.New(nil, nil, "unused", clock.System(), nil)
+	for _, ts := range []*timestamppb.Timestamp{nil, {}, {Seconds: 1, Nanos: -1}} {
+		if _, err := s.CloseNow(t.Context(), &pourv1.CloseNowRequest{NominalTime: ts}); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("CloseNow(%v): %v, want InvalidArgument", ts, err)
+		}
+	}
+}
+
+func TestCloseNow_TemporalDownOrSlow_Unavailable(t *testing.T) {
+	req := &pourv1.CloseNowRequest{NominalTime: timestamppb.New(closeNominal)}
+	down := service.New(nil, &fakeTemporal{startErr: errors.New("connection refused")}, "q", clock.System(), nil)
+	if _, err := down.CloseNow(t.Context(), req); status.Code(err) != codes.Unavailable {
+		t.Errorf("CloseNow with Temporal down: %v, want Unavailable", err)
+	}
+	slow := service.New(nil, &fakeTemporal{}, "q", clock.System(), nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := slow.CloseNow(ctx, req); status.Code(err) != codes.Unavailable {
+		t.Errorf("CloseNow whose close has not started by the deadline: %v, want Unavailable", err)
+	}
+}
+
+func TestGetCloseSchedule_ReportsTheSchedule(t *testing.T) {
+	next := time.Date(2026, 12, 10, 5, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		fake *fakeTemporal
+		want *pourv1.GetCloseScheduleResponse
+		code codes.Code
+	}{
+		{"none", &fakeTemporal{describeE: serviceerror.NewNotFound("schedule not found")}, &pourv1.GetCloseScheduleResponse{}, codes.OK},
+		{"on", &fakeTemporal{schedule: &client.ScheduleDescription{Schedule: client.Schedule{State: &client.ScheduleState{}},
+			Info: client.ScheduleInfo{NextActionTimes: []time.Time{next, next.AddDate(0, 0, 1)}}}},
+			&pourv1.GetCloseScheduleResponse{Scheduled: true, NextCloseTime: timestamppb.New(next)}, codes.OK},
+		{"paused", &fakeTemporal{schedule: &client.ScheduleDescription{Schedule: client.Schedule{State: &client.ScheduleState{Paused: true}}}},
+			&pourv1.GetCloseScheduleResponse{Scheduled: true, Paused: true}, codes.OK},
+		{"temporal down", &fakeTemporal{describeE: serviceerror.NewUnavailable("connection refused")}, nil, codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := service.New(nil, tc.fake, "q", clock.System(), nil).GetCloseSchedule(t.Context(), &pourv1.GetCloseScheduleRequest{})
+			if status.Code(err) != tc.code || (tc.want != nil && !proto.Equal(got, tc.want)) {
+				t.Fatalf("GetCloseSchedule = %v, %v; want %v, %v", got, err, tc.want, tc.code)
+			}
+		})
+	}
+}
+
+// The new RPCs sit behind the ops authentication like the others.
+func TestCloseNowAndSchedule_RefuseWithoutCredentials(t *testing.T) {
+	anonymous, operator := opsauthtest.Serve(t, func(s *grpc.Server) {
+		pourv1.RegisterPourServiceServer(s, service.New(nil, &fakeTemporal{describeE: serviceerror.NewNotFound("none")}, "q", clock.System(), nil))
+	})
+	ctx := t.Context()
+	if _, err := pourv1.NewPourServiceClient(anonymous).CloseNow(ctx, &pourv1.CloseNowRequest{}); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("CloseNow without credentials: %v, want Unauthenticated", err)
+	}
+	if _, err := pourv1.NewPourServiceClient(anonymous).GetCloseSchedule(ctx, &pourv1.GetCloseScheduleRequest{}); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("GetCloseSchedule without credentials: %v, want Unauthenticated", err)
+	}
+	if _, err := pourv1.NewPourServiceClient(operator).CloseNow(ctx, &pourv1.CloseNowRequest{}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("CloseNow with credentials: %v, want InvalidArgument from the handler", err)
+	}
+	if _, err := pourv1.NewPourServiceClient(operator).GetCloseSchedule(ctx, &pourv1.GetCloseScheduleRequest{}); err != nil {
+		t.Errorf("GetCloseSchedule with credentials: %v", err)
 	}
 }
