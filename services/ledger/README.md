@@ -8,7 +8,7 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Interfaces
 
-- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand). `Reason` and `Money` are shared types from `proto/drizzle/common/v1/common.proto` (package `drizzle.common.v1`, ADR 0028), so other services use them without importing the ledger's package.
+- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`, `SummarizeCustomer`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand). `Reason` and `Money` are shared types from `proto/drizzle/common/v1/common.proto` (package `drizzle.common.v1`, ADR 0028), so other services use them without importing the ledger's package.
 - **Calls:** Nothing.
 - **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` through the outbox (see Events below).
 
@@ -120,6 +120,8 @@ All three are read-only and run in `REPEATABLE READ, READ ONLY` transactions (AD
 - **Tests of the filters above:** `TestListTransactions_ByAccount_OnlyThatAccountsTransactions`, `TestListTransactions_NewestFirst_PagesDescendingWithoutGaps`, `TestListHolds_ByAccountAndStatus`.
 
 Tests: `TestTrialBalance_AsOfIgnoresLaterPostings`, `TestTrialBalance_FutureAsOfIsRefused`, `TestGetBalance_AsOfRebuildsPostedFromEntries`.
+
+- **`SummarizeCustomer(account_code)`** (ADR 0124) takes a main account code, `customer:<id>`, and returns that account's stored balance plus the sums of `posted_minor` and `held_minor` over it and every sub-account (`customer:<id>:agent:<sub-account>`, closed ones included), and how many sub-accounts that is. One statement, so one snapshot; a sum beyond `int64` fails rather than wraps, and accounts in more than one currency are refused. Sub-accounts are found as a byte range of codes on the `code collate "C"` index (migration 00005), never by `LIKE`, so `_` or `%` in a code cannot pull in another customer. A sub-account code or a system code is `InvalidArgument`; an unknown main code is `NotFound`. Tests: `TestSummarizeCustomer_MainAndThreeSubaccountsWithHolds`, `TestSummarizeCustomer_NoSubaccounts`, `TestSummarizeCustomer_OnlyThatCustomersAccounts`, `TestSummarizeCustomer_RefusesUnknownAndNonMainCodes`, `TestProperty_SummaryEqualsSumOfBalances`.
 
 ## Invariant checking
 

@@ -15,7 +15,9 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/services/accounts-api/internal/api"
 )
 
-func summaryPath(c customer) string { return "/v1/accounts/" + c.AccountID.String() + "/balance-summary" }
+func summaryPath(c customer) string {
+	return "/v1/accounts/" + c.AccountID.String() + "/balance-summary"
+}
 
 func (e *env) summary(t *testing.T, c customer) api.BalanceSummary {
 	t.Helper()

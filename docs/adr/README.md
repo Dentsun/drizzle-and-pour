@@ -159,6 +159,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0121 API clients get a dashboard page (closes the Connect gap, issue 112; builds on 0058)
 - 0122 Dashboard times are shown in the viewer's time zone (a `tz` cookie set by a static script; builds on 0058)
 - 0123 card-auth: the void mark gets 250 ms, and its pool is never pinged (supersedes the mark budget of 0047)
+- 0124 Balance summary: Available, Total and Pending from one ledger read over a customer's accounts
 
 ## Release CI fixes
 
