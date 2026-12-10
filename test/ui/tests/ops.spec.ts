@@ -93,9 +93,13 @@ test('a payment opens from the timeline and names its hops in order', async ({ p
   await expect(page.getByRole('heading', { level: 1, name: 'Payment' })).toBeVisible();
   const hops = page.locator('li.hop');
   await expect(hops.first()).toContainText('Authorized');
-  await expect(hops.filter({ hasText: 'Settled to the network' })).toHaveCount(1);
-  await expect(hops.filter({ hasText: 'Paid out to the merchant' })).toHaveCount(1);
-  await expect(hops.filter({ hasText: 'Reconciled' })).toHaveCount(1);
+  // A payment refunded on a later day has a second Settled, Paid out and Reconciled, so the order is asserted, not a count.
+  const names = await hops.locator('.name').allTextContents();
+  const order = ['Authorized', 'Captured', 'Cleared', 'Settled to the network', 'Paid out to the merchant', 'Reconciled'].map((n) => names.indexOf(n));
+  expect(order.every((i) => i >= 0), `hops ${names.join(', ')}`).toBe(true);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
+  // Compose points the dashboard at network-sim, so the payout hop never says it could not ask.
+  await expect(page.locator('main')).not.toContainText(/network-sim did not answer|not connected to network-sim/);
   await page.locator('#back').click();
   await expect(page).toHaveURL(/\/ops\/timeline$/);
   expect(problems).toEqual([]);
