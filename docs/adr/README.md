@@ -163,6 +163,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 ## Sprint 8 decisions
 
 - 0127 Acquirer payout: network-sim pays each merchant after the day settles (store-signed-before-send, one transfer per merchant and day)
+- 0128 Ops payment page: hops from the services that own them; the payout read is a network-sim control-API read by lifecycle ID, the hold a `lifecycle_id` filter on the ledger's `ListHolds`
 
 ## Release CI fixes
 

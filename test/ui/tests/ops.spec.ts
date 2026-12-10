@@ -75,3 +75,28 @@ test('the confirm step comes before the call, and Cancel goes back', async ({ pa
   await expect(page).toHaveURL(/\/ops\/days$/);
   expect(dialogs).toEqual([]);
 });
+
+// A fresh stack has no card payment, so the spec below skips there; a run that made one first (an e2e card tap) sets
+// DRIZZLE_UI_EXPECT_PAYMENT=1, and then a missing payment fails it.
+test('a payment opens from the timeline and names its hops in order', async ({ page }) => {
+  const problems = watchForErrors(page);
+  await page.goto('/ops/timeline');
+  const link = page.locator('a[id^="payment-"]').first();
+  const found = (await link.count()) > 0;
+  if (process.env.DRIZZLE_UI_EXPECT_PAYMENT === '1') {
+    expect(found, 'DRIZZLE_UI_EXPECT_PAYMENT=1 but /ops/timeline lists no payment').toBe(true);
+  }
+  test.skip(!found, 'no card payment in this stack');
+  const lifecycle = (await link.textContent()) ?? '';
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`/ops/timeline/${lifecycle}$`));
+  await expect(page.getByRole('heading', { level: 1, name: 'Payment' })).toBeVisible();
+  const hops = page.locator('li.hop');
+  await expect(hops.first()).toContainText('Authorized');
+  await expect(hops.filter({ hasText: 'Settled to the network' })).toHaveCount(1);
+  await expect(hops.filter({ hasText: 'Paid out to the merchant' })).toHaveCount(1);
+  await expect(hops.filter({ hasText: 'Reconciled' })).toHaveCount(1);
+  await page.locator('#back').click();
+  await expect(page).toHaveURL(/\/ops\/timeline$/);
+  expect(problems).toEqual([]);
+});
