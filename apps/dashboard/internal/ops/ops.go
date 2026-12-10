@@ -42,11 +42,13 @@ type Recon interface {
 	ResolveException(ctx context.Context, in *reconv1.ResolveExceptionRequest, opts ...grpc.CallOption) (*reconv1.ResolveExceptionResponse, error)
 }
 
-// Clients are the three services the ops view talks to.
+// Clients are the services the ops view talks to: the ledger, pour and recon over gRPC, and network-sim over HTTP for
+// the payouts. A nil Network leaves the payout hop of a payment unanswered.
 type Clients struct {
-	Ledger Ledger
-	Pour   Pour
-	Recon  Recon
+	Ledger  Ledger
+	Pour    Pour
+	Recon   Recon
+	Network Network
 }
 
 // Dial opens lazy plaintext connections to the three ops ports, which are local or on the demo network (like

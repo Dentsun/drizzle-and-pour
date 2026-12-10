@@ -184,7 +184,10 @@ templ timelineBody(rows []timelineRow, shown int) {
 					<div class="row-main">
 						<span class="name">{ r.Stage }</span>
 						<span class="caption">{ "Authorized " + r.Started + " · last change " + r.Changed }</span>
-						<span class="ref">{ r.Lifecycle + " · account " + r.Account }</span>
+						<span class="ref">
+							<a id={ "payment-" + r.Lifecycle } class="link" href={ templ.SafeURL(r.Href) }>{ r.Lifecycle }</a>
+							{ " · account " + r.Account }
+						</span>
 						<ol class="chips stages" aria-label="Stages reached">
 							for _, s := range r.Stages {
 								<li class="chip" data-done={ strconv.FormatBool(s.Done) }>
@@ -203,6 +206,52 @@ templ timelineBody(rows []timelineRow, shown int) {
 					</div>
 				</div>
 			}
+		</section>
+	</div>
+}
+
+// paymentBody is one card payment's hops in order, each with what it moved and where there is one its transaction.
+templ paymentBody(p paymentPage) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Payment</h1>
+			<a id="back" class="link" href="/ops/timeline">Back to the timeline</a>
+		</div>
+		<section class="panel">
+			@band("activity", "Follow the money", "Times in UTC.")
+			<p class="panel-body"><span class="ref">{ p.Lifecycle + " · account " + p.Account }</span></p>
+			<ol class="hops">
+				for _, h := range p.Hops {
+					<li class="hop" data-done={ strconv.FormatBool(h.Done) } data-hop={ h.Slug }>
+						<div class="row">
+							<div class="row-main">
+								<span class="name">{ h.Name }</span>
+								if h.Done {
+									<span class="caption">{ hopWhen(h) }</span>
+								} else {
+									<span class="caption status-warn">{ "Pending" + hopDay(h) }</span>
+								}
+								if h.To != "" {
+									<span class="ref">{ "To " + h.To }</span>
+								}
+								if h.HashLink != "" {
+									<a class="ref link" href={ templ.URL(h.HashLink) } rel="noreferrer">{ h.Hash }</a>
+								} else if h.Hash != "" {
+									<span class="ref">{ h.Hash }</span>
+								}
+								if h.Note != "" {
+									<span class="caption">{ h.Note }</span>
+								}
+							</div>
+							<div class="row-side">
+								if h.Amount != "" {
+									<span class="amount">{ h.Amount }</span>
+								}
+							</div>
+						</div>
+					</li>
+				}
+			</ol>
 		</section>
 	</div>
 }

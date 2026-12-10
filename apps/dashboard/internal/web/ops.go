@@ -73,6 +73,7 @@ func addOps(mux *http.ServeMux, page func(string, http.HandlerFunc), c ops.Clien
 	route("GET /ops/exceptions", o.view("Exceptions", "/ops/exceptions", o.exceptions))
 	route("POST /ops/exceptions/resolve", o.resolveException)
 	route("GET /ops/timeline", o.view("Timeline", "/ops/timeline", o.timeline))
+	route("GET /ops/timeline/{lifecycle}", o.paymentPage)
 	return nil
 }
 
@@ -176,12 +177,18 @@ func (o *opsServer) days(ctx context.Context, _ url.Values) (templ.Component, er
 			Retry:             blocked && (reason == "transfer_failed" || reason == "transfer_cancelled"),
 			ResolveUnverified: blocked && reason == "transfer_unverified",
 		}
-		if o.explorer != "" && txHash.MatchString(row.Hash) {
-			row.HashLink = o.explorer + "/tx/" + row.Hash
-		}
+		row.HashLink = o.txLink(row.Hash)
 		rows = append(rows, row)
 	}
 	return daysBody(rows, opsDaysShown), nil
+}
+
+// txLink is the explorer link of a transaction hash, or "" when no explorer is set or hash is not 32 bytes of hex.
+func (o *opsServer) txLink(hash string) string {
+	if o.explorer == "" || !txHash.MatchString(hash) {
+		return ""
+	}
+	return o.explorer + "/tx/" + hash
 }
 
 // dayAction is what a button on the days page does.
@@ -382,8 +389,8 @@ type stage struct {
 
 // timelineRow is one card payment: its hold, the stage it has reached and all five stages.
 type timelineRow struct {
-	Lifecycle, Account, Stage, Authorized, Captured, Started, Changed string
-	Stages                                                            []stage
+	Lifecycle, Href, Account, Stage, Authorized, Captured, Started, Changed string
+	Stages                                                                  []stage
 }
 
 // timeline lists the newest card payments from the ledger's holds, newest first, each with five stages: authorized
@@ -397,7 +404,7 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 		return nil, from("ledger", err)
 	}
 	now := o.now().UTC() // the ops pages say Times in UTC
-	days := dayStages{o: o, batches: map[string]bool{}, runs: map[string]bool{}}
+	days := dayStages{o: o, batches: map[string]*pourv1.Batch{}, runs: map[string]bool{}}
 	rows := make([]timelineRow, 0, len(res.GetHolds()))
 	for _, h := range res.GetHolds() {
 		stages, err := days.stages(ctx, h)
@@ -405,7 +412,7 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 			return nil, err
 		}
 		rows = append(rows, timelineRow{
-			Lifecycle: h.GetLifecycleId(), Account: h.GetAccountId(), Stage: stageName(h.GetStatus(), stages),
+			Lifecycle: h.GetLifecycleId(), Href: "/ops/timeline/" + url.PathEscape(h.GetLifecycleId()), Account: h.GetAccountId(), Stage: stageName(h.GetStatus(), stages),
 			Authorized: FormatMoney(h.GetAuthorizedMinor(), "USD"), Captured: FormatMoney(h.GetCapturedMinor(), "USD"),
 			Started: when(h.GetCreatedAt().AsTime(), now), Changed: when(h.GetUpdatedAt().AsTime(), now), Stages: stages,
 		})
@@ -416,8 +423,9 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 // dayStages reads the later stages of payments, keeping what a business date says so a page asks pour and recon once
 // per date, not once per payment.
 type dayStages struct {
-	o             *opsServer
-	batches, runs map[string]bool // settled, and has a run, by business date
+	o       *opsServer
+	batches map[string]*pourv1.Batch // pour's batch by business date; nil when pour has none
+	runs    map[string]bool          // has a recon run, by business date
 }
 
 func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error) {
@@ -447,16 +455,21 @@ func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error
 	return out, nil
 }
 
-func (d dayStages) settled(ctx context.Context, date string) (bool, error) {
-	if done, ok := d.batches[date]; ok {
-		return done, nil
+func (d dayStages) batch(ctx context.Context, date string) (*pourv1.Batch, error) {
+	if b, ok := d.batches[date]; ok {
+		return b, nil
 	}
 	res, err := d.o.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
 	if err != nil && status.Code(err) != codes.NotFound {
-		return false, from("pour", err)
+		return nil, from("pour", err)
 	}
-	d.batches[date] = res.GetBatch().GetStatus() == "settled"
+	d.batches[date] = res.GetBatch()
 	return d.batches[date], nil
+}
+
+func (d dayStages) settled(ctx context.Context, date string) (bool, error) {
+	b, err := d.batch(ctx, date)
+	return b.GetStatus() == "settled", err
 }
 
 func (d dayStages) reconciled(ctx context.Context, date, lifecycle string) (bool, error) {

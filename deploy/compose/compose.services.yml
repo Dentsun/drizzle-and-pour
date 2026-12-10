@@ -417,6 +417,8 @@ services:
       DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
       DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
       DRIZZLE_DASHBOARD_BANK_SIM_URL: http://bank-sim:9161
+      # The ops payment page reads a payment's merchant payout from network-sim's control API (ADR 0128).
+      DRIZZLE_DASHBOARD_NETWORK_SIM_URL: http://network-sim:8091
       DRIZZLE_LEDGER_TARGET: ledger:9101
       DRIZZLE_POUR_TARGET: pour:9121
       DRIZZLE_RECON_TARGET: recon:9151

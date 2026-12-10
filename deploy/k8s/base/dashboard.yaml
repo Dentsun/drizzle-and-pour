@@ -27,6 +27,8 @@ spec:
               value: http://accounts-api:8090
             - name: DRIZZLE_DASHBOARD_BANK_SIM_URL
               value: http://bank-sim:9161
+            - name: DRIZZLE_DASHBOARD_NETWORK_SIM_URL
+              value: http://network-sim:8091
             - name: DRIZZLE_LEDGER_TARGET
               value: ledger:9101
             - name: DRIZZLE_POUR_TARGET
