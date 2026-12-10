@@ -126,7 +126,7 @@ func daysBody(rows []dayRow, shown int, closeAt, schedule string) templ.Componen
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
-		templ_7745c5c3_Err = band("Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
+		templ_7745c5c3_Err = band("Day close", "The newest "+strconv.Itoa(shown)+" business dates, a close dated after today included. Times in UTC.").Render(ctx, templ_7745c5c3_Buffer)
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
