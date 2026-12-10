@@ -44,31 +44,51 @@ func EnsureSchedule(ctx context.Context, sc client.ScheduleClient, cronSpec stri
 	})
 }
 
-// ScheduledClose is the schedule's action: it cuts the open day at network-sim, keyed by the schedule's nominal time
-// so a retry cuts once, then starts DailyClose for the date that came back. It waits only for the close to start,
-// because a blocked day can wait for days; the close outlives it. A close already started (an operator's CloseDay got
-// there first) is success.
+// ScheduledClose is the schedule's action: closeAt with the schedule's nominal time.
 func ScheduledClose(ctx workflow.Context) error {
 	nominal, ok := workflow.GetTypedSearchAttributes(ctx).GetTime(scheduledStartTime)
 	if !ok {
 		return temporal.NewNonRetryableApplicationError("ScheduledClose runs only from the daily-close schedule", "not_scheduled", nil)
 	}
+	_, err := closeAt(ctx, nominal)
+	return err
+}
+
+// CloseNowWorkflowID is the one workflow ID of an operator's close-now at a nominal time, which makes the time its
+// idempotency key: a repeat joins or returns the same run.
+func CloseNowWorkflowID(nominal time.Time) string {
+	return "close-now-" + nominal.UTC().Format(time.RFC3339)
+}
+
+// CloseNow is the operator's close-now: closeAt with the nominal time the operator's page minted. It returns the
+// business date it closed.
+func CloseNow(ctx workflow.Context, nominal time.Time) (string, error) {
+	if nominal.IsZero() {
+		return "", temporal.NewNonRetryableApplicationError("CloseNow needs a nominal time", "no_nominal_time", nil)
+	}
+	return closeAt(ctx, nominal)
+}
+
+// closeAt cuts the open day at network-sim, keyed by the nominal time so a retry cuts once, then starts DailyClose for
+// the date that came back, on the caller's task queue. It waits only for the close to start, because a blocked day can
+// wait for days; the close outlives it. A close already started (an operator's CloseDay got there first) is success.
+func closeAt(ctx workflow.Context, nominal time.Time) (string, error) {
 	ctx = workflow.WithActivityOptions(ctx, closeActivityOptions)
 	var a *Activities
 	var businessDate string
 	if err := workflow.ExecuteActivity(ctx, a.CutDay, "close-day:"+nominal.UTC().Format(time.RFC3339)).Get(ctx, &businessDate); err != nil {
-		return err
+		return "", err
 	}
 	child := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-		WorkflowID: WorkflowID(businessDate), TaskQueue: TaskQueue,
+		WorkflowID:            WorkflowID(businessDate),
 		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
 		ParentClosePolicy:     enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
 	err := workflow.ExecuteChildWorkflow(child, DailyClose, businessDate).GetChildWorkflowExecution().Get(ctx, nil)
-	if temporal.IsWorkflowExecutionAlreadyStartedError(err) {
-		return nil
+	if err != nil && !temporal.IsWorkflowExecutionAlreadyStartedError(err) {
+		return "", err
 	}
-	return err
+	return businessDate, nil
 }
 
 // CutDay asks network-sim to cut the open business date (POST /v1/days/close) under idempotencyKey and returns the

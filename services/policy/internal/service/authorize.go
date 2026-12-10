@@ -20,7 +20,8 @@ import (
 // The spender is read and the rules before the daily limit are evaluated before the transaction: the read model is
 // eventually consistent by design, so the spender is a plain read either way. Then one READ COMMITTED transaction
 // claims the key and writes. The advisory lock on (lifecycle, stan) is the idempotency claim: a concurrent duplicate
-// waits there and then reads the committed decision, so its own evaluation is thrown away. The last statement takes
+// waits there and then reads the committed decision, so its own evaluation is thrown away. A tombstone under the key
+// (a Release got there first) stores a LIFECYCLE_REVERSED decline and reserves nothing (ADR 0116). The last statement takes
 // the daily limit, inserts the reservation and stores the decision at once, so the spender's limit_usage row is held
 // for the commit alone. The limit is taken before the new reservation row is inserted and no existing reservation row
 // is ever locked after it, because Release and the event route lock a reservation first and the limit counter second
@@ -62,6 +63,12 @@ func authorize(ctx context.Context, q *db.Queries, in input, spender *db.Spender
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
+	}
+	switch released, err := q.TombstoneExists(ctx, db.TombstoneExistsParams{LifecycleID: in.lifecycleID, Stan: in.stan}); {
+	case err != nil:
+		return nil, err
+	case released:
+		return record(ctx, q, in, spender, []ruleResult{{rule: ruleNotReleased, reason: commonv1.Reason_REASON_LIFECYCLE_REVERSED}})
 	}
 	if !results[len(results)-1].passed {
 		return record(ctx, q, in, spender, results)

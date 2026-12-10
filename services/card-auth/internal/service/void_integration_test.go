@@ -8,11 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	commonv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/common/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
+	policyv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/policy/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/cardauthtest"
 )
@@ -94,7 +96,7 @@ func TestVoid_TwoReplicas_OneEffect(t *testing.T) {
 		e.pendingVoid(i, 450)
 	}
 	// A second replica: its own handler and pool on the same database and the same downstream services.
-	other, err := New(e.db.AppPool(2), clock.System(), e.policyClient, e.ledgerClient, e.opts)
+	other, err := New(e.db.AppPool(2), e.db.AppPool(2), clock.System(), e.policyClient, e.ledgerClient, e.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +129,77 @@ func TestVoid_TwoReplicas_OneEffect(t *testing.T) {
 	}
 	if e.ledger.Funds() != 1_000_000 {
 		t.Errorf("funds %d, want every hold released once", e.ledger.Funds())
+	}
+}
+
+// A burst on one card while every connection of the handler's main pool is taken, as a busy burst takes them. Each
+// tap's policy call fails, so each one is marked void within the production mark budget: every tap must still get its
+// 91 and leave a void_pending row.
+func TestMarkVoid_NotStarvedByABurstOnOneCard(t *testing.T) {
+	const taps = 20
+	opts := realOptions()
+	opts.Deadline, opts.PolicyBudget, opts.MarkBudget = time.Second, 500*time.Millisecond, 20*time.Millisecond
+	e := newEnv(t, 1_000_000, opts)
+	e.warmMarkPool()
+
+	var (
+		pinOnce sync.Once
+		mu      sync.Mutex
+		pinned  []*pgxpool.Conn
+	)
+	unpin := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range pinned {
+			c.Release()
+		}
+		pinned = nil
+	}
+	t.Cleanup(unpin)
+	e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
+		pinOnce.Do(func() {
+			// Every tap must have claimed its row first, or a claim would wait on the pinned pool instead.
+			for n, until := 0, time.Now().Add(5*time.Second); n < taps && time.Now().Before(until); time.Sleep(time.Millisecond) {
+				_ = e.db.Owner.QueryRow(context.Background(), "select count(*) from auth_messages").Scan(&n)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			for range e.h.pool.Config().MaxConns {
+				c, err := e.h.pool.Acquire(context.Background())
+				if err != nil {
+					t.Errorf("pin a connection: %v", err)
+					return
+				}
+				pinned = append(pinned, c)
+			}
+		})
+		return nil, status.Error(codes.Unavailable, "policy down")
+	})
+
+	replies := make([]string, taps)
+	var wg sync.WaitGroup
+	for i := range taps {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p := tap{lifecycle: lc(i + 1), stan: stanOf(i + 1), amount: 450}
+			got, err := e.oneShot(p.msg)()
+			if err != nil {
+				got = "no reply: " + err.Error()
+			}
+			replies[i] = got
+		}()
+	}
+	wg.Wait()
+	unpin()
+
+	for i, c := range replies {
+		if c != "91/" {
+			t.Errorf("tap %d: %s, want 91", i+1, c)
+		}
+		p := tap{stan: stanOf(i + 1)}
+		if row := e.row(p.key()); row.Status != statusVoidPending {
+			t.Errorf("tap %d: row %s, want void_pending", i+1, row.Status)
+		}
 	}
 }

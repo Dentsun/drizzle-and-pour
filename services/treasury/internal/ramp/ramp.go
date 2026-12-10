@@ -20,7 +20,8 @@ import (
 // ErrTypeFailed is the non-retryable error of an order's third counted failure; the run ends Failed with it.
 const ErrTypeFailed = "ramp_failed"
 
-// ErrFailed is a counted provider failure: a bank refusal (any 4xx), or a provider transfer that can never complete.
+// ErrFailed is a counted provider failure: a bank refusal (any 4xx), a provider transfer that can never complete, or a
+// failure injected into the mock provider.
 var ErrFailed = errors.New("ramp: provider failure")
 
 // ErrPending is a provider transfer that is not final yet; it is retried and not counted.

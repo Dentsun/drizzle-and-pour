@@ -33,26 +33,43 @@ var testNow = time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
 // fakeAccounts is an accounts-api stand-in. It checks the bearer, counts the customers it creates by Idempotency-Key and
 // serves whatever pages the test sets.
 type fakeAccounts struct {
-	mu          sync.Mutex
-	bearer      string // the one token it accepts
-	expired     bool   // answers every authenticated call 401
-	logInErr    bool   // answers log-in 503
-	meDown      bool   // answers GET /v1/me 503
-	created     int    // customers created
-	keys        map[string]bool
-	calls       []string
-	account     string // JSON of GET /v1/accounts/{id}
-	subaccounts map[string]string
-	activity    map[string]string   // GET /v1/accounts/{id}/transactions by cursor
-	email       string              // the JSON fragment /v1/me adds after account_ids
-	address     string              // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
-	patches     []string            // bodies of PATCH /v1/accounts/{id}
-	movements   map[string]movement // sub-account allocations and returns by path and Idempotency-Key
-	refuseMoves bool                // answers every new movement 422 insufficient_funds
-	movesDown   bool                // answers every movement 503, as if the move never got a reply
-	signUps     []string            // raw bodies of POST /v1/customers
-	forwarded   []string            // X-Forwarded-For of each sign-up and log-in
-	limited     bool                // answers sign-up and log-in 429 rate_limited
+	mu           sync.Mutex
+	bearer       string // the one token it accepts
+	expired      bool   // answers every authenticated call 401
+	logInErr     bool   // answers log-in 503
+	meDown       bool   // answers GET /v1/me 503
+	created      int    // customers created
+	keys         map[string]bool
+	calls        []string
+	account      string              // JSON of GET /v1/accounts/{id}
+	summary      string              // JSON of GET /v1/accounts/{id}/balance-summary
+	summaryFails int                 // when not 0, the status the balance summary answers instead
+	subaccounts  map[string]string   // the account's whole sub-account list under "", as {"subaccounts":[...]}, newest first; see listSubaccounts
+	activity     map[string]string   // GET /v1/accounts/{id}/transactions by cursor
+	subDetail    map[string]string   // GET /v1/sub-accounts/{id} by id; an id not here is another customer's or unknown, a 404
+	subActivity  map[string]string   // GET /v1/sub-accounts/{id}/transactions by id, or id and ":" and the cursor
+	subDown      bool                // answers the sub-account routes 503
+	subForbidden bool                // answers the sub-account routes 403
+	email        string              // the JSON fragment /v1/me adds after account_ids
+	address      string              // GET /v1/accounts/{id}/deposit-address; empty answers 404, as accounts-api does in usd
+	patches      []string            // bodies of PATCH /v1/accounts/{id}
+	movements    map[string]movement // sub-account allocations and returns by path and Idempotency-Key
+	refuseMoves  bool                // answers every new movement 422 insufficient_funds
+	movesDown    bool                // answers every movement 503, as if the move never got a reply
+	creations    map[string]creation // sub-accounts created by reference; see createRoutes
+	createDown   bool                // answers every new sub-account 503, as if the create never got a reply
+	createRefuse bool                // answers every new sub-account 400 invalid_request
+	apiClients   []apiClient         // API clients by creation order; see apiClientRoutes
+	clientsDown  bool                // answers every new API client 503, as if the create never got a reply
+	listDown     bool                // answers the API-client list 503
+	listExpired  bool                // answers the API-client list 401, as if the session ended after a create
+	revokeDown   bool                // answers every revoke 503
+	revokes      int                 // clients revoked, a repeat not counted
+	signUps      []string            // raw bodies of POST /v1/customers
+	forwarded    []string            // X-Forwarded-For of each sign-up and log-in
+	limited      bool                // answers sign-up and log-in 429 rate_limited
+
+	activityFailFrom string // a from= value the transactions route answers 503 for
 }
 
 func newFake() *fakeAccounts {
@@ -60,10 +77,14 @@ func newFake() *fakeAccounts {
 		bearer:      "jwt-for-ada",
 		keys:        map[string]bool{},
 		account:     `{"id":"` + accountID + `","currency":"USD","status":"active","posted_minor":12345,"held_minor":2500,"available_minor":9845}`,
+		summary:     `{"currency":"USD","available_minor":9845,"total_minor":12345,"pending_minor":2500,"subaccount_count":0}`,
 		subaccounts: map[string]string{"": `{"subaccounts":[]}`},
 		activity:    map[string]string{"": `{"holds":[],"transactions":[]}`},
+		subDetail:   map[string]string{},
+		subActivity: map[string]string{},
 		email:       `,"email":"` + testEmail + `"`,
 		movements:   map[string]movement{},
+		creations:   map[string]creation{},
 	}
 }
 
@@ -94,6 +115,30 @@ func (f *fakeAccounts) limit(w http.ResponseWriter, r *http.Request) bool {
 		reply(w, 429, `{"reason":"rate_limited","message":"too many"}`)
 	}
 	return f.limited
+}
+
+// inBusinessDates keeps the transactions of an activity page whose business_date is within the request's from and to
+// (both included), as accounts-api does; a request with neither gets the page as it is.
+func inBusinessDates(page string, q url.Values) string {
+	from, to := q.Get("from"), q.Get("to")
+	if from == "" && to == "" {
+		return page
+	}
+	var p map[string]json.RawMessage
+	var txs []map[string]any
+	if json.Unmarshal([]byte(page), &p) != nil || json.Unmarshal(p["transactions"], &txs) != nil {
+		return page
+	}
+	kept := []map[string]any{}
+	for _, tx := range txs {
+		d, _ := tx["business_date"].(string)
+		if (from == "" || d >= from) && (to == "" || d <= to) {
+			kept = append(kept, tx)
+		}
+	}
+	p["transactions"], _ = json.Marshal(kept)
+	out, _ := json.Marshal(p)
+	return string(out)
 }
 
 func reply(w http.ResponseWriter, status int, body string) {
@@ -168,6 +213,16 @@ func (f *fakeAccounts) handler() http.Handler {
 			reply(w, 200, f.account)
 		}
 	})
+	mux.HandleFunc("GET /v1/accounts/{id}/balance-summary", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r) {
+			return
+		}
+		if f.summaryFails != 0 {
+			reply(w, f.summaryFails, `{"reason":"unavailable","message":"no summary"}`)
+			return
+		}
+		reply(w, 200, f.summary)
+	})
 	mux.HandleFunc("PATCH /v1/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
 			body, _ := io.ReadAll(r.Body)
@@ -189,16 +244,55 @@ func (f *fakeAccounts) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/sub-accounts", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.subaccounts[r.URL.Query().Get("cursor")])
+			reply(w, 200, f.listSubaccounts(r.URL.Query()))
 		}
 	})
 	mux.HandleFunc("GET /v1/accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
+		if !f.authed(w, r) {
+			return
+		}
+		if f.activityFailFrom != "" && r.URL.Query().Get("from") == f.activityFailFrom {
+			reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+			return
+		}
+		reply(w, 200, inBusinessDates(f.activity[r.URL.Query().Get("cursor")], r.URL.Query()))
+	})
+	mux.HandleFunc("GET /v1/sub-accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if f.authed(w, r) {
-			reply(w, 200, f.activity[r.URL.Query().Get("cursor")])
+			f.subReply(w, f.subDetail[r.PathValue("id")])
+		}
+	})
+	mux.HandleFunc("GET /v1/sub-accounts/{id}/transactions", func(w http.ResponseWriter, r *http.Request) {
+		if f.authed(w, r) {
+			key := r.PathValue("id")
+			if c := r.URL.Query().Get("cursor"); c != "" {
+				key += ":" + c
+				if _, ok := f.subActivity[key]; !ok && !f.subDown { // a cursor accounts-api never issued is a 400, as in life
+					reply(w, 400, `{"reason":"invalid_request","message":"invalid cursor"}`)
+					return
+				}
+			}
+			f.subReply(w, f.subActivity[key])
 		}
 	})
 	f.movementRoutes(mux)
+	f.createRoutes(mux)
+	f.apiClientRoutes(mux)
 	return mux
+}
+
+// subReply answers a sub-account route with body, a 503 when the fake is down and a 404 for no body.
+func (f *fakeAccounts) subReply(w http.ResponseWriter, body string) {
+	switch {
+	case f.subDown:
+		reply(w, 503, `{"reason":"unavailable","message":"down"}`)
+	case f.subForbidden:
+		reply(w, 403, `{"reason":"forbidden","message":"not yours"}`)
+	case body == "":
+		reply(w, 404, `{"reason":"not_found","message":"no such sub-account"}`)
+	default:
+		reply(w, 200, body)
+	}
 }
 
 type rig struct {
@@ -365,9 +459,8 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 		t.Fatalf("got %d", rec.Code)
 	}
 	body := rec.Body.String()
-	// One equation: posted 123.45 minus on hold 25.00 is available 98.45. Sub-account money is set aside apart from it:
-	// 47.00 + 1.99 available.
-	mustContain(t, body, `<span class="t-figure-xl">$98.45</span>`, `$123.45 posted <span class="op">&#x2212;</span> $25.00 on hold`,
+	// Available is the main account's 98.45. Sub-account money is set aside apart from it: 47.00 + 1.99 available.
+	mustContain(t, body, `<span class="t-figure-xl">$98<small>.45</small></span>`,
 		"$48.99 set aside across 2. Separate from Available above.", `<span class="t-figure-lg">$47.00</span>`, `<span class="t-figure-lg">$1.99</span>`,
 		`hx-get="/account?order=newest&amp;range=7d&amp;sort=newest" hx-trigger="every 2s"`)
 	if strings.Contains(body, "Held by sub-accounts") || strings.Contains(body, "$10.01") {
@@ -375,13 +468,11 @@ func TestAccount_RendersTheBalancesItIsGiven(t *testing.T) {
 	}
 }
 
-func TestAccount_SubaccountListCutOff_SaysTheTotalIsShort(t *testing.T) {
+func TestAccount_ShelfShorterThanTheList_SaysTheTotalIsMore(t *testing.T) {
 	g := newRig(t)
-	g.fake.subaccounts[""] = `{"subaccounts":[],"next_cursor":"p2"}`
-	g.fake.subaccounts["p2"] = `{"subaccounts":[],"next_cursor":"p3"}`
-	g.fake.subaccounts["p3"] = `{"subaccounts":[],"next_cursor":"p4"}`
-	g.fake.subaccounts["p4"] = `{"subaccounts":[],"next_cursor":"p5"}`
-	mustContain(t, g.get("/account").Body.String(), "set aside across the newest 0; the total may be higher")
+	g.fake.subaccounts[""] = manySubaccounts(9)
+	// Six cards of 1.00 on the shelf, nine sub-accounts in all.
+	mustContain(t, g.get("/account").Body.String(), "$6.00 set aside across the 6 shown; 9 sub-accounts in all.")
 }
 
 func TestAccount_NoSubaccounts_ShowsZeroSetAside(t *testing.T) {
@@ -389,10 +480,11 @@ func TestAccount_NoSubaccounts_ShowsZeroSetAside(t *testing.T) {
 	mustContain(t, g.get("/account").Body.String(), "$0.00 set aside across 0.", "No sub-accounts yet.", "No activity in this range.", "Showing 0 of 0")
 }
 
-func TestSubaccounts_RendersEachSubAccountAcrossPages(t *testing.T) {
+func TestSubaccounts_RendersEachSubAccount(t *testing.T) {
 	g := newRig(t)
-	g.fake.subaccounts[""] = `{"subaccounts":[{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}}],"next_cursor":"page2"}`
-	g.fake.subaccounts["page2"] = `{"subaccounts":[{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
+	g.fake.subaccounts[""] = `{"subaccounts":[
+		{"id":"a1","name":"Shopper","status":"active","balance":{"posted_minor":5000,"held_minor":300,"available_minor":4700}},
+		{"id":"a2","name":"Booker <b>","status":"closing","balance":{"posted_minor":-5,"held_minor":0,"available_minor":-5}}]}`
 	body := g.get("/sub-accounts").Body.String()
 	mustContain(t, body, "Shopper", "$47.00", "$3.00 on hold", "Booker &lt;b&gt;", `<span class="status">Closing</span>`, minus+"$0.05", "Showing 2 of 2")
 	if strings.Contains(body, "<b>") {
@@ -484,9 +576,9 @@ func TestPages_FailedCall_ReplacesTheWholeBoxAndKeepsTheQuery(t *testing.T) {
 	g := newRig(t)
 	g.fake.meDown = true
 	for p, poll := range map[string]string{
-		"/account?range=30d&order=oldest&sort=balance": "/account?order=oldest&amp;range=30d&amp;sort=balance",
-		"/sub-accounts?filter=frozen&q=ads":            "/sub-accounts?filter=frozen&amp;q=ads&amp;show=20&amp;sort=newest",
-		"/transactions?filter=refunds":                 "/transactions?filter=refunds",
+		"/account?range=30d&order=oldest&sort=recent": "/account?order=oldest&amp;range=30d&amp;sort=recent",
+		"/sub-accounts?filter=frozen&q=ads":           "/sub-accounts?filter=frozen&amp;q=ads&amp;sort=newest",
+		"/transactions?filter=refunds":                "/transactions?filter=refunds",
 	} {
 		rec := g.do("GET", p, nil, g.fake.bearer, "HX-Request", "true")
 		body := rec.Body.String()

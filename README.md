@@ -1,41 +1,45 @@
 # Drizzle and Pour
 
-A card issuer processor that settles in USDC. **Drizzle** approves or declines each card tap in real time against its own double-entry ledger. **Pour** clears the day's spending, settles it with the card network in USDC and reconciles the ledger against the clearing file and the chain. The cardholder sees a USD account and a normal card; the stablecoin only moves underneath.
+A card issuer processor that settles in USDC. It approves each card tap in real time against a double-entry ledger, then pays the day's net to the card network on chain.
 
-It is a portfolio project. It runs end to end on a local chain and a simulated card network and bank, and it is testnet only: no real cards, no real money.
+> ⚠️ **Testnet and local only.** Not for mainnet or real money. Built as a personal experiment: everything runs locally on Anvil and simulated networks today; live testnet deployment is the next phase.
 
-## Why it is interesting
+## What it is
 
-- **Money stays correct when things repeat or crash.** A repeated tap, a repeated posting or a repeated on-chain transfer has the effect of one. Chaos tests kill treasury, the ledger and pour at chosen points and check that the money still moves once.
-- **Checks happen where the data is.** The ledger refuses a hold that would take available funds below zero inside the same statement, so two taps cannot both pass a check that only one of them can afford (INV-4).
-- **The invariants are tested, not just stated.** Every ledger transaction balances, the trial balance is zero, entries are append-only, and reconciliation matches ledger, clearing file and chain each day (INV-1 to INV-9, listed in [AGENTS.md](AGENTS.md)).
-- **Real protocols.** ISO 8583 over TCP for the card network, gRPC with Buf-managed protobuf contracts, a transactional outbox streamed to Kafka by Debezium, Temporal workflows for the day close, and a signer that keeps keys in an HSM behind PKCS#11, reached by treasury over mutual TLS.
+Drizzle and Pour is a stablecoin-settled card issuer processor. **Drizzle** approves or declines each card tap in real time against its own double-entry ledger. **Pour** clears the day's spending, settles it with the card network in USDC and reconciles the ledger against the clearing file, the chain and the bank. The cardholder sees a USD account and a normal card. The stablecoin only moves underneath. The card network, the bank and the merchants are simulators that speak the real protocols, so the whole loop runs on one machine.
 
-## What you can run
+## Capabilities
 
-`make demo` starts the stack in Docker Compose and plays one customer's story through the `drizzlectl` CLI: she signs up, a bank transfer funds her account, a coffee is held and then cleared with a tip, three taps are declined, a repeated send is recognised, and the day closes with the net paid in USDC on a local chain. The script prints links to the dashboard, the ops view, Grafana and the Temporal UI. Steps are in [docs/demo-script.md](docs/demo-script.md).
+What works today:
 
-The same stack runs hosted on one small VM: [docs/hosting.md](docs/hosting.md).
+- **Real-time authorization.** ISO 8583 over TCP: authorizations, incrementals, partial and full reversals, and duplicate handling. One decision per tap, with a 100 ms p99 target checked by the load test.
+- **Holds that cannot overdraw.** The ledger checks available funds in the same statement that places the hold, so two taps cannot spend the same dollar (INV-4).
+- **The card lifecycle.** Tips, partial and multiple clearings, force posts, hold expiry, refunds and interchange.
+- **Daily settlement in USDC.** Pour fetches the clearing file, posts it and checks the net against the network's advice. Treasury pays it on a local Anvil chain, signed by a service that keeps its keys in SoftHSM2. A failed transfer has a retry path.
+- **Close the day now.** A button on the dashboard's ops view, and `drizzlectl close-day`, close the business day on demand. Locally that is the only way a day closes; the hosted setup also closes it on a daily schedule.
+- **Merchants get paid.** After a day settles, `network-sim` pays each merchant its share in USDC, one transfer per merchant and day.
+- **A dashboard.** Sign up, add funds by a simulated bank transfer and watch the balance move. The balance summary shows Available, Total and Pending, with a 14-day sparkline of the main balance.
+- **Sub-accounts from the dashboard.** Create a sub-account with its own card and spending limits, and move money to it and back. The same API serves Allowance.
+- **Follow the money.** The ops view lists the days, the trial balance, reconciliation exceptions and recent payments. One page per payment shows each hop in order: authorized, captured, cleared, settled, paid out to the merchant and reconciled.
+- **USD accounts.** Fund by a simulated ACH transfer or by sending testnet USDC, with a just-in-time ramp behind the scenes.
+- **Daily reconciliation.** The ledger, the clearing file, the chain and the bank are matched each day, with an exception queue.
+- **Safe to repeat and to crash.** A repeated tap, posting or transfer has the effect of one. Chaos tests kill treasury, the ledger and pour at chosen points and check that the money still moves once. The nine money invariants (INV-1 to INV-9, listed in [AGENTS.md](AGENTS.md)) each have a test.
+- **Operations.** Grafana dashboards and alerts, traces in Tempo, and the `drizzlectl` command line.
 
-## Where it fits
+Every service, interface and setting is listed in [docs/reference.md](docs/reference.md).
 
-Two sibling projects call this one:
+## How it works
 
-- **Allowance** is a spending gateway for AI agents. Each agent gets its own USDC wallet for x402 sellers, and connecting a card issuer adds a card to it. Drizzle is the first issuer; the card comes through Drizzle's sub-account API.
-- **Shop3** is a storefront for AI agents. It sells goods in USD by card through ACP-shaped checkout sessions, and NFTs in USDC over x402. It charges cards through Drizzle's acquirer API on `network-sim`.
+Two paths share one ledger.
 
-The ecosystem diagram is in [docs/architecture.md](docs/architecture.md).
-
-## Two paths: Drizzle and Pour
-
-| Name | What it does | When | Services |
+| Path | What it does | When | Services |
 | --- | --- | --- | --- |
 | **Drizzle** | Authorization: one decision per tap | Real time, target under 100 ms at p99 | `card-auth`, `policy`, `accounts-api`, and holds in `ledger` |
 | **Pour** | Clearing, settlement, treasury, reconciliation | Next day and day close | `pour`, `treasury`, `signer`, `recon`, and postings in `ledger` |
 
-## System overview
+### System overview
 
-Each box is a component in this repository. The simulated outside world is grouped on its own. Arrows point from caller to callee.
+Each box is a component in this repository. The simulated outside world is grouped on its own. Arrows point from caller to callee. Only the main calls are drawn; [docs/reference.md](docs/reference.md#what-the-overview-leaves-out) lists the rest.
 
 ```mermaid
 flowchart LR
@@ -71,6 +75,7 @@ flowchart LR
   allow --> api
   shop -->|"acquirer API"| net
   apps --> api
+  apps -->|"payout of a payment"| net
   pr -->|"clearing file, advice"| net
   pr -->|"postings"| led
   pr --> tre
@@ -81,11 +86,7 @@ flowchart LR
   rec -->|"statement"| bank
 ```
 
-Only the main calls are drawn. Left out to keep the picture readable: `accounts-api` asks `treasury` for deposit addresses, `treasury` posts to the ledger and uses `bank-sim` for the ramp, `pour` calls `policy`, `recon` reads from `treasury`, and the apps also call `pour` and fund accounts in the ledger as an operator.
-
-Events are not drawn either. Each service that changes money or cards writes an event to its own outbox table; Debezium streams them to Kafka, and `policy`, `accounts-api` and `recon` consume them. Other read-only and ops calls are not drawn: for example `recon` reads the settlement advice from `network-sim`, the dashboard sends its Add funds transfers to `bank-sim` and reads the ledger, pour and recon over ops gRPC, and `drizzlectl` drives most of the components. The event topics are in [docs/architecture.md](docs/architecture.md).
-
-## Drizzle: one tap
+### One tap
 
 ```mermaid
 sequenceDiagram
@@ -105,19 +106,21 @@ sequenceDiagram
   Note over C,L: No decision within 80 ms answers 91. The row is marked void_pending first, then a loop releases the hold and the reservation.
 ```
 
-## Pour: one day close
+### One day close
 
 ```mermaid
 sequenceDiagram
-  participant O as drizzlectl or the daily schedule
+  participant O as drizzlectl, Close the day now or the daily schedule
   participant PR as pour
   participant N as network-sim
   participant L as ledger
   participant T as treasury
   participant S as signer
   participant R as recon
+  participant M as merchant wallet
   O->>N: close the business day (cut the clearing file)
   O->>PR: CloseDay (business date)
+  Note over O,PR: Close the day now (CloseNow) and the daily schedule run inside pour, which cuts the day and then starts the close.
   PR->>N: fetch the clearing file
   PR->>L: capture each purchase, post each refund
   PR->>L: expire the holds still open at the end of the day
@@ -128,105 +131,66 @@ sequenceDiagram
   T->>T: submit, wait for 10 confirmations
   PR->>L: post the settlement
   PR->>R: run reconciliation for the day
+  N->>N: see the net 10 blocks deep, mark the day settled
+  N->>M: pay each merchant its share in USDC, one transfer per merchant and day
   Note over PR,R: A blocked day waits for an operator: drizzlectl resume-day, retry-settlement or resolve-unverified.
 ```
 
-The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Full state lists are in [docs/architecture.md](docs/architecture.md).
+The net is purchases less refunds less interchange. A net of zero settles with nothing paid, and a negative net is a receivable. Once the net arrives, network-sim pays each merchant its captures less refunds less interchange less the acquirer fee (0.50% of captures, rounded down to the cent). The state lists are in [docs/architecture.md](docs/architecture.md).
 
-## Repository layout
+## Quick start
 
-One Go module, laid out so each component reads like its own repository ([ADR 0001](docs/adr/0001-service-centric-monorepo-layout.md)). Every component folder has a README covering its job, interfaces, data and failure modes.
+You need Docker, Make, Go and a POSIX shell (Git Bash on Windows). Everything runs locally.
 
-```text
-services/        the eight Drizzle and Pour services
-  <svc>/
-    cmd/<svc>/   entry point
-    internal/    private code: no other component can import it
-    db/          the service's own migrations and queries
-    README.md
-sims/            network-sim and bank-sim: the simulated outside world
-apps/            dashboard and drizzlectl
-platform/        shared Go packages, no business rules
-proto/, gen/     gRPC and event contracts, generated code
-contracts/       Foundry project for the mock USDC token
-deploy/          Docker Compose, Kustomize manifests (k8s) and the hosted overlay
-test/            end-to-end, chaos, contracts, k8s, load, observability, stack, docs and browser (ui) suites
-docs/            the demo script, the scenarios by test name, hosting, and the architecture notes
-docs/adr/        architecture decision records
+```sh
+git clone https://github.com/Dentsun/drizzle-and-pour.git
+cd drizzle-and-pour
+make demo
 ```
 
-Boundary rules are in [AGENTS.md](AGENTS.md). The design record is [DECISIONS_AND_ARCHITECTURE.md](DECISIONS_AND_ARCHITECTURE.md), and the terms are in [GLOSSARY.md](GLOSSARY.md).
-
-## What v1 covers
-
-- ISO 8583 authorizations (0100 and 0110, 0400 and 0410, 0800) over TCP, with holds, increments, partial and full reversals, duplicate handling and concurrency safety.
-- The card lifecycle: tips, incrementals, partial and multiple clearings, force posts, hold expiry, reversals and refunds.
-- Interchange, earned the way an issuer earns it: `network-sim` prices each purchase at the day's cut from a rule table (agent card, ticket size, merchant category, card presence), and a refund takes back its share. The rates are modelled, not real (ADR 0088, 0099, 0100).
-- Daily net settlement paid in USDC on the local chain or Base Sepolia, with confirmation tracking and a retry path for a failed transfer (ADR 0074, 0081).
-- USD account mode: fund by a mock ACH transfer or by sending testnet USDC, with a just-in-time ramp behind the scenes (ADR 0089 to 0091).
-- Daily reconciliation of ledger, clearing file, chain and bank, with an exception queue and invariant INV-8 (ADR 0075, 0092).
-- Sub-accounts with their own card range, spending rules and an acquirer API that an outside merchant calls from its server. The payer's browser sends the card straight to `network-sim` for a one-time token (ADR 0077, 0087, 0101).
-- Idempotency and crash safety, shown by the chaos tests (`make test-chaos`).
-- Operations: an ops view on the dashboard, Grafana dashboards and alerts, traces in Tempo, and the `drizzlectl` CLI.
-- Hosting: one k3s node or one VM with Compose behind Caddy, with mutual TLS between treasury and signer, basic auth at the edge and nightly resets of the demo data (ADR 0083, 0103 to 0105).
-
-## Run the demo
-
-For the video, [docs/demo-script.md](docs/demo-script.md) has the steps, what to say, and the test behind each; [docs/scenarios.md](docs/scenarios.md) lists every acceptance scenario by test name.
-
-`make demo` starts the whole local stack in Compose (Postgres, Kafka, Temporal, the observability stack, Anvil with the mock token and every service), builds `drizzlectl` into `bin/` and runs [`scripts/demo.sh`](scripts/demo.sh). It needs Docker, Make and a POSIX shell (Git Bash on Windows). The script calls `drizzlectl` and nothing else, and tells one story ([ADR 0093](docs/adr/0093-make-demo-is-a-script-over-drizzlectl.md)):
+`make demo` starts Postgres, Kafka, Temporal, the observability stack, an Anvil chain with a mock USDC token and every service in Docker Compose. It builds `drizzlectl` into `bin/` and plays one customer's story:
 
 1. Ada signs up and gets a card.
-2. Her bank sends $100.00 by ACH, and the script waits until it is posted.
-3. She taps $4.50 for a coffee, and the issuer holds it.
+2. Her bank sends $100.00 by ACH.
+3. She taps $4.50 for a coffee. The issuer holds it.
 4. Three taps are declined: more than she has, a blocked category, over her daily limit.
 5. The same coffee sent three more times is still one purchase.
-6. The merchant clears it at $5.40 with a tip, the day is closed, and treasury pays the net in USDC on the local chain.
-7. The script prints her balance and the links: the dashboard (sign in as `ada@example.test`; the generated password is in the state file the script names), the ops view, Grafana and the Temporal UI.
+6. The merchant clears it at $5.40 with a tip, the day closes and treasury pays the net in USDC.
 
-Running it again is safe. Sign-up replays by email, the bank transfer, the coffee tap and the clearing record carry keys derived from Ada's account and card, and the closed day is remembered, so the second run repeats the checks and changes nothing. The API shows a card number once, so the script keeps the card, the password and the closed day in an owner-only file under `~/.config/drizzlectl-demo/` (set `DRIZZLE_DEMO_STATE` to move it). After `make down STACKS="postgres kafka temporal obs chain services"` the file no longer matches the new database, and the story starts over. `make demo-check` checks the script's syntax and line endings and runs as part of `make test`.
+It ends by printing her balance and four links: the dashboard at `http://127.0.0.1:8092`, the ops view at `/ops/days`, Grafana and the Temporal UI. Sign in to the dashboard as `ada@example.test`. The script names the file that holds the generated password.
 
-## Host the demo
+Running `make demo` again is safe and changes nothing. To stop everything and start the story over:
 
-`docs/hosting.md` is the convention; `deploy/hosted` is the overlay (see its [README](deploy/hosted/README.md)). One command takes a bare Ubuntu arm64 VM to Drizzle, Allowance and Shop3 on one k3s node: `deploy/hosted/install/deploy.sh` ([install README](deploy/hosted/install/README.md)), after `make hosted-secrets` writes the Secrets and prints the basic-auth password once. A host where k3s does not fit runs the same stack on Compose behind Caddy (`deploy/hosted/compose/install.sh`).
+```sh
+make down STACKS="postgres kafka temporal obs chain services"
+```
 
-Public: the dashboard, `accounts-api`, the acquirer API on `network-sim` and read-only Grafana. Behind one basic-auth password: the Temporal UI, the rest of `network-sim` and the dashboard's `/ops`. The table in `docs/hosting.md` is the only list of exposed paths, and `test/k8s` fails when the manifests and that table differ.
+To check the code, run `make lint` and `make test`. The other checks are in [docs/development.md](docs/development.md).
 
-What is not yet run: the k3d check, the VM install, Let's Encrypt and the Base Sepolia settlement. `docs/hosting.md` lists what else is still to do.
+## Part of a three-project ecosystem
+
+| Project | What it is | How it connects |
+| --- | --- | --- |
+| **Drizzle and Pour** (this repository) | Card issuer processor | Issues the cards and runs the acquirer API |
+| [Allowance](https://github.com/Dentsun/allowance) | A spending gateway for AI agents. Each agent gets its own USDC wallet for x402 sellers, and a connected card issuer adds a card to it | Calls this project's sub-account API. Drizzle is the first issuer |
+| [Shop3](https://github.com/Dentsun/shop3) | A storefront for AI agents. It sells goods in USD by card through ACP-shaped checkout sessions, and NFTs in USDC over x402 | Charges cards through the acquirer API on `network-sim` |
+
+The ecosystem diagram is in [docs/architecture.md](docs/architecture.md).
+
+## Documentation
+
+- [docs/reference.md](docs/reference.md): the services, apps and simulators, the public APIs, and what v1 covers and leaves out.
+- [docs/development.md](docs/development.md): repository layout, tests and checks, hosting, contributing rules and milestones.
+- [docs/architecture.md](docs/architecture.md): events, state machines and the tables each service owns.
+- [docs/demo-script.md](docs/demo-script.md) and [docs/scenarios.md](docs/scenarios.md): the demo steps and every acceptance scenario, each with its test.
+- [docs/hosting.md](docs/hosting.md): hosting the stack on one small VM.
+- [docs/ledger-design.md](docs/ledger-design.md): how the ledger works.
+- [docs/adr/README.md](docs/adr/README.md): the architecture decision records.
+- [AGENTS.md](AGENTS.md), [DECISIONS_AND_ARCHITECTURE.md](DECISIONS_AND_ARCHITECTURE.md) and [GLOSSARY.md](GLOSSARY.md): the rules, the design record and the terms.
 
 ## Stack
 
-Go monorepo, PostgreSQL 18, gRPC with Buf, Kafka with a transactional outbox and Debezium, Temporal workflows, `moov-io/iso8583`, `go-ethereum` with Anvil and a mock USDC contract (Foundry), SoftHSM2 for keys, Caddy for the Compose fallback's edge, OpenTelemetry with Tempo, Prometheus and Grafana, `templ` and htmx for the dashboard, and Playwright for the browser tests. The module's libraries are in `go.mod`, and the decisions behind them are in [docs/adr/README.md](docs/adr/README.md).
-
-## Checks
-
-CI ([ADR 0025](docs/adr/0025-ci-pipeline.md)) runs generated-code, lint, unit and integration checks on release pull requests into `main` only ([ADR 0026](docs/adr/0026-ci-runs-only-on-release-pull-requests.md)). Run them locally before every pull request into `dev`:
-
-- `make tools` once, then `make check-gen` (generated code is current), `make lint` and `make test`.
-- `make up STACKS="postgres temporal obs"` starts only the named Compose parts before `make test-int`.
-- `make up STACKS="postgres kafka temporal obs services"` starts the Drizzle services as containers (opt-in; see [deploy/compose](deploy/compose/README.md)). Then `DRIZZLE_E2E_EXTERNAL=1 make test-e2e` runs the end-to-end scenarios against them. `make test-e2e` alone starts the services itself.
-- `make test-chaos` runs the crash tests on a fresh stack. It kills treasury, the ledger and pour at their crash points (`DRIZZLE_*_CRASH_POINT`, one exit each, a marker file stops a second run) and checks that the money still moves once.
-- `make load` runs 100 taps a second for five minutes against the real services and fails if p99 is over 100 ms, p50 is over 25 ms, any tap errors or declines, or the ledger's invariant check breaks (ADR 0049). It then runs a same-card burst, 50 taps at 25 a second on one card funded for one, and fails unless exactly one is approved, every other tap is declined 51 (no 91, no missing reply) and p99 is at or under 100 ms.
-- `go test ./test/docs/...` checks that the Markdown cites no private spec, names only `make` targets and `DRIZZLE_` variables that exist, and that the scenario list and the demo script name only tests that exist.
-
-`drizzlectl close-day` closes a business day by hand: it cuts the clearing file at `network-sim` and has `pour` post it.
-
-## Milestones
-
-| Milestone | Scope | Status |
-| --- | --- | --- |
-| M0 | Foundations: Compose stacks, platform packages, CI, spikes | Built |
-| M1 | Ledger | Built |
-| M2 | Authorization (Drizzle) | Built |
-| M3 | Clearing (Pour, part 1) | Built |
-| M4 | Treasury | Built |
-| M5 | Settlement and reconciliation (Pour, part 2) | Built |
-| M6 | USD account mode, ACH and ramp | Built |
-| M7 | Demo, hosting and operations | Built; the k3d check, the VM install and testnet runs are still to do |
-
-## Out of scope for v1
-
-Agent payments (Allowance), self-custody funding, real money or mainnet, KYC and AML, EMV, PIN and 3-D Secure, disputes and chargebacks, multi-currency, high availability.
+Go monorepo, PostgreSQL 18, gRPC with Buf, Kafka with a transactional outbox and Debezium, Temporal workflows, `moov-io/iso8583`, `go-ethereum` with Anvil and a mock USDC contract (Foundry), SoftHSM2 for keys, OpenTelemetry with Tempo, Prometheus and Grafana, `templ` and htmx for the dashboard.
 
 ## Licence
 

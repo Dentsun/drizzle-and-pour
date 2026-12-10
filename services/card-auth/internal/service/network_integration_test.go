@@ -52,7 +52,7 @@ func TestServer_HandlerPanic_ConnectionSurvives(t *testing.T) {
 	logs := captureLogs(t)
 	e := newEnv(t, 1_000_000, roomyOptions())
 	// A handler whose policy client is nil panics when it calls it: a programming error the server must survive.
-	broken, err := New(e.db.AppPool(2), clock.System(), nil, e.ledgerClient, e.opts)
+	broken, err := New(e.db.AppPool(2), e.db.AppPool(2), clock.System(), nil, e.ledgerClient, e.opts)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -123,7 +123,9 @@ type ListExceptionsRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
 	// open or resolved.
-	Status        string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	Status string `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	// Only exceptions that name this payment's lifecycle in their detail. Empty means any.
+	LifecycleId   string `protobuf:"bytes,3,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -172,6 +174,13 @@ func (x *ListExceptionsRequest) GetStatus() string {
 	return ""
 }
 
+func (x *ListExceptionsRequest) GetLifecycleId() string {
+	if x != nil {
+		return x.LifecycleId
+	}
+	return ""
+}
+
 type ListExceptionsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Exceptions    []*Exception           `protobuf:"bytes,1,rep,name=exceptions,proto3" json:"exceptions,omitempty"`
@@ -216,6 +225,94 @@ func (x *ListExceptionsResponse) GetExceptions() []*Exception {
 	return nil
 }
 
+type GetRunRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRunRequest) Reset() {
+	*x = GetRunRequest{}
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRunRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRunRequest) ProtoMessage() {}
+
+func (x *GetRunRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRunRequest.ProtoReflect.Descriptor instead.
+func (*GetRunRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GetRunRequest) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
+type GetRunResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Run           *ReconRun              `protobuf:"bytes,1,opt,name=run,proto3" json:"run,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetRunResponse) Reset() {
+	*x = GetRunResponse{}
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRunResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRunResponse) ProtoMessage() {}
+
+func (x *GetRunResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRunResponse.ProtoReflect.Descriptor instead.
+func (*GetRunResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *GetRunResponse) GetRun() *ReconRun {
+	if x != nil {
+		return x.Run
+	}
+	return nil
+}
+
 type ResolveExceptionRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -227,7 +324,7 @@ type ResolveExceptionRequest struct {
 
 func (x *ResolveExceptionRequest) Reset() {
 	*x = ResolveExceptionRequest{}
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[4]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -239,7 +336,7 @@ func (x *ResolveExceptionRequest) String() string {
 func (*ResolveExceptionRequest) ProtoMessage() {}
 
 func (x *ResolveExceptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[4]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -252,7 +349,7 @@ func (x *ResolveExceptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveExceptionRequest.ProtoReflect.Descriptor instead.
 func (*ResolveExceptionRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{4}
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ResolveExceptionRequest) GetId() string {
@@ -285,7 +382,7 @@ type ResolveExceptionResponse struct {
 
 func (x *ResolveExceptionResponse) Reset() {
 	*x = ResolveExceptionResponse{}
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[5]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -297,7 +394,7 @@ func (x *ResolveExceptionResponse) String() string {
 func (*ResolveExceptionResponse) ProtoMessage() {}
 
 func (x *ResolveExceptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[5]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -310,7 +407,7 @@ func (x *ResolveExceptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveExceptionResponse.ProtoReflect.Descriptor instead.
 func (*ResolveExceptionResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{5}
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ResolveExceptionResponse) GetException() *Exception {
@@ -337,7 +434,7 @@ type ReconRun struct {
 
 func (x *ReconRun) Reset() {
 	*x = ReconRun{}
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[6]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -349,7 +446,7 @@ func (x *ReconRun) String() string {
 func (*ReconRun) ProtoMessage() {}
 
 func (x *ReconRun) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[6]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -362,7 +459,7 @@ func (x *ReconRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconRun.ProtoReflect.Descriptor instead.
 func (*ReconRun) Descriptor() ([]byte, []int) {
-	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{6}
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ReconRun) GetBusinessDate() string {
@@ -424,7 +521,7 @@ type Exception struct {
 
 func (x *Exception) Reset() {
 	*x = Exception{}
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[7]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -436,7 +533,7 @@ func (x *Exception) String() string {
 func (*Exception) ProtoMessage() {}
 
 func (x *Exception) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[7]
+	mi := &file_drizzle_recon_v1_recon_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -449,7 +546,7 @@ func (x *Exception) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Exception.ProtoReflect.Descriptor instead.
 func (*Exception) Descriptor() ([]byte, []int) {
-	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{7}
+	return file_drizzle_recon_v1_recon_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Exception) GetId() string {
@@ -525,14 +622,19 @@ const file_drizzle_recon_v1_recon_proto_rawDesc = "" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12'\n" +
 	"\x0fidempotency_key\x18\x02 \x01(\tR\x0eidempotencyKey\";\n" +
 	"\vRunResponse\x12,\n" +
-	"\x03run\x18\x01 \x01(\v2\x1a.drizzle.recon.v1.ReconRunR\x03run\"T\n" +
+	"\x03run\x18\x01 \x01(\v2\x1a.drizzle.recon.v1.ReconRunR\x03run\"w\n" +
 	"\x15ListExceptionsRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\"U\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12!\n" +
+	"\flifecycle_id\x18\x03 \x01(\tR\vlifecycleId\"U\n" +
 	"\x16ListExceptionsResponse\x12;\n" +
 	"\n" +
 	"exceptions\x18\x01 \x03(\v2\x1b.drizzle.recon.v1.ExceptionR\n" +
-	"exceptions\"f\n" +
+	"exceptions\"4\n" +
+	"\rGetRunRequest\x12#\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\">\n" +
+	"\x0eGetRunResponse\x12,\n" +
+	"\x03run\x18\x01 \x01(\v2\x1a.drizzle.recon.v1.ReconRunR\x03run\"f\n" +
 	"\x17ResolveExceptionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04note\x18\x02 \x01(\tR\x04note\x12'\n" +
@@ -555,10 +657,11 @@ const file_drizzle_recon_v1_recon_proto_rawDesc = "" +
 	"\x04note\x18\a \x01(\tR\x04note\x127\n" +
 	"\topened_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bopenedAt\x12;\n" +
 	"\vresolved_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"resolvedAt2\xa2\x02\n" +
+	"resolvedAt2\xef\x02\n" +
 	"\fReconService\x12B\n" +
 	"\x03Run\x12\x1c.drizzle.recon.v1.RunRequest\x1a\x1d.drizzle.recon.v1.RunResponse\x12c\n" +
-	"\x0eListExceptions\x12'.drizzle.recon.v1.ListExceptionsRequest\x1a(.drizzle.recon.v1.ListExceptionsResponse\x12i\n" +
+	"\x0eListExceptions\x12'.drizzle.recon.v1.ListExceptionsRequest\x1a(.drizzle.recon.v1.ListExceptionsResponse\x12K\n" +
+	"\x06GetRun\x12\x1f.drizzle.recon.v1.GetRunRequest\x1a .drizzle.recon.v1.GetRunResponse\x12i\n" +
 	"\x10ResolveException\x12).drizzle.recon.v1.ResolveExceptionRequest\x1a*.drizzle.recon.v1.ResolveExceptionResponseBBZ@github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1;reconv1b\x06proto3"
 
 var (
@@ -573,37 +676,42 @@ func file_drizzle_recon_v1_recon_proto_rawDescGZIP() []byte {
 	return file_drizzle_recon_v1_recon_proto_rawDescData
 }
 
-var file_drizzle_recon_v1_recon_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_drizzle_recon_v1_recon_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_drizzle_recon_v1_recon_proto_goTypes = []any{
 	(*RunRequest)(nil),               // 0: drizzle.recon.v1.RunRequest
 	(*RunResponse)(nil),              // 1: drizzle.recon.v1.RunResponse
 	(*ListExceptionsRequest)(nil),    // 2: drizzle.recon.v1.ListExceptionsRequest
 	(*ListExceptionsResponse)(nil),   // 3: drizzle.recon.v1.ListExceptionsResponse
-	(*ResolveExceptionRequest)(nil),  // 4: drizzle.recon.v1.ResolveExceptionRequest
-	(*ResolveExceptionResponse)(nil), // 5: drizzle.recon.v1.ResolveExceptionResponse
-	(*ReconRun)(nil),                 // 6: drizzle.recon.v1.ReconRun
-	(*Exception)(nil),                // 7: drizzle.recon.v1.Exception
-	(*v1.Pending)(nil),               // 8: drizzle.treasury.v1.Pending
-	(*timestamppb.Timestamp)(nil),    // 9: google.protobuf.Timestamp
+	(*GetRunRequest)(nil),            // 4: drizzle.recon.v1.GetRunRequest
+	(*GetRunResponse)(nil),           // 5: drizzle.recon.v1.GetRunResponse
+	(*ResolveExceptionRequest)(nil),  // 6: drizzle.recon.v1.ResolveExceptionRequest
+	(*ResolveExceptionResponse)(nil), // 7: drizzle.recon.v1.ResolveExceptionResponse
+	(*ReconRun)(nil),                 // 8: drizzle.recon.v1.ReconRun
+	(*Exception)(nil),                // 9: drizzle.recon.v1.Exception
+	(*v1.Pending)(nil),               // 10: drizzle.treasury.v1.Pending
+	(*timestamppb.Timestamp)(nil),    // 11: google.protobuf.Timestamp
 }
 var file_drizzle_recon_v1_recon_proto_depIdxs = []int32{
-	6, // 0: drizzle.recon.v1.RunResponse.run:type_name -> drizzle.recon.v1.ReconRun
-	7, // 1: drizzle.recon.v1.ListExceptionsResponse.exceptions:type_name -> drizzle.recon.v1.Exception
-	7, // 2: drizzle.recon.v1.ResolveExceptionResponse.exception:type_name -> drizzle.recon.v1.Exception
-	8, // 3: drizzle.recon.v1.ReconRun.pending:type_name -> drizzle.treasury.v1.Pending
-	9, // 4: drizzle.recon.v1.Exception.opened_at:type_name -> google.protobuf.Timestamp
-	9, // 5: drizzle.recon.v1.Exception.resolved_at:type_name -> google.protobuf.Timestamp
-	0, // 6: drizzle.recon.v1.ReconService.Run:input_type -> drizzle.recon.v1.RunRequest
-	2, // 7: drizzle.recon.v1.ReconService.ListExceptions:input_type -> drizzle.recon.v1.ListExceptionsRequest
-	4, // 8: drizzle.recon.v1.ReconService.ResolveException:input_type -> drizzle.recon.v1.ResolveExceptionRequest
-	1, // 9: drizzle.recon.v1.ReconService.Run:output_type -> drizzle.recon.v1.RunResponse
-	3, // 10: drizzle.recon.v1.ReconService.ListExceptions:output_type -> drizzle.recon.v1.ListExceptionsResponse
-	5, // 11: drizzle.recon.v1.ReconService.ResolveException:output_type -> drizzle.recon.v1.ResolveExceptionResponse
-	9, // [9:12] is the sub-list for method output_type
-	6, // [6:9] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	8,  // 0: drizzle.recon.v1.RunResponse.run:type_name -> drizzle.recon.v1.ReconRun
+	9,  // 1: drizzle.recon.v1.ListExceptionsResponse.exceptions:type_name -> drizzle.recon.v1.Exception
+	8,  // 2: drizzle.recon.v1.GetRunResponse.run:type_name -> drizzle.recon.v1.ReconRun
+	9,  // 3: drizzle.recon.v1.ResolveExceptionResponse.exception:type_name -> drizzle.recon.v1.Exception
+	10, // 4: drizzle.recon.v1.ReconRun.pending:type_name -> drizzle.treasury.v1.Pending
+	11, // 5: drizzle.recon.v1.Exception.opened_at:type_name -> google.protobuf.Timestamp
+	11, // 6: drizzle.recon.v1.Exception.resolved_at:type_name -> google.protobuf.Timestamp
+	0,  // 7: drizzle.recon.v1.ReconService.Run:input_type -> drizzle.recon.v1.RunRequest
+	2,  // 8: drizzle.recon.v1.ReconService.ListExceptions:input_type -> drizzle.recon.v1.ListExceptionsRequest
+	4,  // 9: drizzle.recon.v1.ReconService.GetRun:input_type -> drizzle.recon.v1.GetRunRequest
+	6,  // 10: drizzle.recon.v1.ReconService.ResolveException:input_type -> drizzle.recon.v1.ResolveExceptionRequest
+	1,  // 11: drizzle.recon.v1.ReconService.Run:output_type -> drizzle.recon.v1.RunResponse
+	3,  // 12: drizzle.recon.v1.ReconService.ListExceptions:output_type -> drizzle.recon.v1.ListExceptionsResponse
+	5,  // 13: drizzle.recon.v1.ReconService.GetRun:output_type -> drizzle.recon.v1.GetRunResponse
+	7,  // 14: drizzle.recon.v1.ReconService.ResolveException:output_type -> drizzle.recon.v1.ResolveExceptionResponse
+	11, // [11:15] is the sub-list for method output_type
+	7,  // [7:11] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_recon_v1_recon_proto_init() }
@@ -617,7 +725,7 @@ func file_drizzle_recon_v1_recon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_recon_v1_recon_proto_rawDesc), len(file_drizzle_recon_v1_recon_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

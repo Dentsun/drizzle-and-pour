@@ -25,6 +25,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/idempotencytest"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/cardauthtest"
+	"github.com/Dentsun/drizzle-and-pour/services/card-auth/internal/config"
 )
 
 func TestAuth_Approved(t *testing.T) {
@@ -91,7 +92,8 @@ func TestAuth_DeclineCodes(t *testing.T) {
 	}{
 		{commonv1.Reason_REASON_CARD_NOT_FOUND, "14"}, {commonv1.Reason_REASON_CARD_INACTIVE, "62"}, {commonv1.Reason_REASON_CARD_EXPIRED, "54"},
 		{commonv1.Reason_REASON_SPENDER_EXPIRED, "54"}, {commonv1.Reason_REASON_CURRENCY_NOT_SUPPORTED, "12"}, {commonv1.Reason_REASON_MCC_BLOCKED, "57"},
-		{commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED, "57"}, {commonv1.Reason_REASON_LIMIT_EXCEEDED, "61"}, {commonv1.Reason_REASON_UNBALANCED, "96"},
+		{commonv1.Reason_REASON_MERCHANT_NOT_ALLOWED, "57"}, {commonv1.Reason_REASON_LIMIT_EXCEEDED, "61"}, {commonv1.Reason_REASON_LIFECYCLE_REVERSED, "05"},
+		{commonv1.Reason_REASON_UNBALANCED, "96"},
 	} {
 		reason := tc.reason
 		e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
@@ -358,6 +360,116 @@ func TestAuth_MarkBudget_FromOptions_NoReplyWhenSpent(t *testing.T) {
 	}
 	if row := e.row(p.key()); row.Status == statusVoidPending {
 		t.Errorf("row is void_pending: the mark ran past its budget")
+	}
+}
+
+// A Postgres stall as long as the one that blew policy's budget must not cost the tap its 91: the mark at the
+// production default budget waits out a row lock that a 20 ms mark did not (the make load "no reply" taps).
+func TestAuth_MarkBudget_Default_91SurvivesAStall(t *testing.T) {
+	opts := realOptions()
+	opts.MarkBudget = config.DefaultMarkBudget
+	e := newEnv(t, 1_000_000, opts)
+	e.warmMarkPool()
+	p := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}
+	var stall sync.WaitGroup
+	t.Cleanup(stall.Wait)
+	e.policy.SetAuthorize(func(*policyv1.AuthorizeRequest) (*policyv1.AuthorizeResponse, error) {
+		// The row lock starts with the policy call and ends about 60 ms later: past a 20 ms mark, inside the default.
+		tx, err := e.db.Owner.Begin(context.Background())
+		if err != nil {
+			t.Error(err)
+			return nil, err
+		}
+		if _, err := tx.Exec(context.Background(), "select 1 from auth_messages where dedupe_key = $1 for update", p.key()); err != nil {
+			t.Error(err)
+			_ = tx.Rollback(context.Background())
+			return nil, err
+		}
+		stall.Add(1)
+		go func() {
+			defer stall.Done()
+			time.Sleep(60 * time.Millisecond)
+			if err := tx.Commit(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}()
+		time.Sleep(2 * e.opts.PolicyBudget)
+		return nil, status.Error(codes.DeadlineExceeded, "too late")
+	})
+
+	reply, err := trySend(e.client(), p.msg(), 2*time.Second)
+
+	if got, _ := replyCodes(reply, err); got != "91" {
+		t.Fatalf("reply %s: want a 91 after the mark waited out the stall", got)
+	}
+	if row := e.row(p.key()); row.Status != statusVoidPending || deref(row.ResponseCode) != "91" {
+		t.Fatalf("row: %+v, want void_pending with response code 91", row)
+	}
+	if len(e.outbox("")) != 0 {
+		t.Errorf("a timed-out message published an event")
+	}
+	if n := e.h.VoidPending(context.Background()); n != 1 {
+		t.Fatalf("void loop finished %d rows, want 1", n)
+	}
+	if got := len(e.ledger.Releases()); got != 1 {
+		t.Errorf("%d ledger releases, want 1", got)
+	}
+	if got := len(e.policy.Releases()); got != 1 {
+		t.Errorf("%d policy releases, want 1", got)
+	}
+}
+
+// A duplicate whose first attempt is past its deadline but still inside the mark's budget keeps waiting: the owner may
+// be marking the row void_pending, and a takeover would run the steps again. It then answers the owner's 91.
+func TestAuth_DuplicateWaiter_OwnerStillMarking_NoTakeover(t *testing.T) {
+	opts := realOptions()
+	opts.Deadline, opts.PolicyBudget, opts.LedgerBudget, opts.MarkBudget = 100*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, 400*time.Millisecond
+	e := newEnv(t, 1_000_000, opts)
+	p := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}
+	// 50 ms past the deadline: stale if the grace were a fixed 20 ms, alive while the mark may still take 400 ms.
+	e.insertRow(p.key(), kindAuth, lc(1), stanOf(1), statusInFlight, 450, time.Now().Add(-150*time.Millisecond))
+	var owner sync.WaitGroup
+	t.Cleanup(owner.Wait)
+	owner.Add(1)
+	go func() {
+		defer owner.Done()
+		time.Sleep(100 * time.Millisecond)
+		_, err := e.db.Owner.Exec(context.Background(), "update auth_messages set status = 'void_pending', response_code = '91' where dedupe_key = $1", p.key())
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+
+	reply, err := trySend(e.client(), p.msg(), 3*time.Second)
+
+	if got, _ := replyCodes(reply, err); got != "91" {
+		t.Fatalf("reply %s: want the owner's 91", got)
+	}
+	if got := len(e.policy.AuthorizeRequests()); got != 0 {
+		t.Errorf("%d policy calls: the waiter took over a row whose owner was still marking", got)
+	}
+}
+
+// A row nobody finishes is taken over once the deadline plus the mark budget has passed, and the waiter's cap leaves it
+// time to get there: it does not wait forever, and it does not give up before the takeover point.
+func TestAuth_DuplicateWaiter_DeadOwner_TakesOverAtDeadlinePlusMarkBudget(t *testing.T) {
+	opts := realOptions()
+	opts.Deadline, opts.PolicyBudget, opts.LedgerBudget, opts.MarkBudget = 100*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, 300*time.Millisecond
+	e := newEnv(t, 1_000_000, opts)
+	p := tap{lifecycle: lc(1), stan: stanOf(1), amount: 450}
+	e.insertRow(p.key(), kindAuth, lc(1), stanOf(1), statusInFlight, 450, time.Now())
+	start := time.Now()
+
+	reply, err := trySend(e.client(), p.msg(), 3*time.Second)
+
+	if got, _ := replyCodes(reply, err); got != "00" {
+		t.Fatalf("reply %s: want the takeover's 00", got)
+	}
+	if took := time.Since(start); took < opts.Deadline+opts.MarkBudget-50*time.Millisecond {
+		t.Errorf("took over after %v, before the deadline plus the mark budget", took)
+	}
+	if got := len(e.ledger.PlaceHolds()); got != 1 {
+		t.Errorf("%d PlaceHold calls, want 1", got)
 	}
 }
 

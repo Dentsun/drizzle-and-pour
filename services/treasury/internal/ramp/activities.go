@@ -145,8 +145,8 @@ func (a *Activities) advance(ctx context.Context, key, from, to string) error {
 }
 
 // failure counts err when it is a provider failure (ErrFailed), and ends the run with ErrTypeFailed on the third.
-// Anything else is returned as it is, for Temporal to retry uncounted. Each counted error is one real bank or chain
-// call, so a retry that fails again counts again.
+// Anything else is returned as it is, for Temporal to retry uncounted. Each counted error is one bank or provider call
+// (an injected mock failure included), so a retry that fails again counts again.
 func (a *Activities) failure(ctx context.Context, key string, err error) error {
 	if !errors.Is(err, ErrFailed) {
 		return err

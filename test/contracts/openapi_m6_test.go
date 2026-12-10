@@ -85,6 +85,7 @@ func TestOpenAPI_BankSimContractValid(t *testing.T) {
 
 	wantOps := map[string]string{
 		"/v1/transfers":         "POST",
+		"/v1/transfers/{id}":    "GET",
 		"/v1/returns":           "POST",
 		"/v1/debits":            "POST",
 		"/v1/statements/{date}": "GET",
@@ -112,6 +113,7 @@ func TestOpenAPI_BankSimContractValid(t *testing.T) {
 
 	requireResponses(t, operation(t, doc, "/v1/debits", "POST"), "debits", "201", "422", "503")
 	requireResponses(t, operation(t, doc, "/v1/returns", "POST"), "returns", "201", "404", "409")
+	requireResponses(t, operation(t, doc, "/v1/transfers/{id}", "GET"), "transfer read", "200", "400", "404")
 	requireResponses(t, operation(t, doc, "/v1/statements/{date}", "GET"), "statements", "200", "400")
 	requireResponses(t, operation(t, doc, "/v1/faults", "PUT"), "faults", "200", "400")
 }
@@ -262,6 +264,37 @@ func TestOpenAPI_AccountsAccountReadChangesOnlyByOverdrawn(t *testing.T) {
 	for name := range want {
 		if !required[name] {
 			t.Errorf("Account.%s must be required", name)
+		}
+	}
+}
+
+// The dashboard reads the three balance figures from one route; each is a required int64 and the route is customer only.
+func TestOpenAPI_AccountsBalanceSummaryContract(t *testing.T) {
+	doc := loadContract(t, accountsContractPath)
+	requireExamples(t, doc, "GET /v1/accounts/{id}/balance-summary")
+
+	op := operation(t, doc, "/v1/accounts/{id}/balance-summary", "GET")
+	requireResponses(t, op, "GET balance-summary", "200", "401", "403", "404", "503")
+	if !strings.Contains(strings.ToLower(op.Description), "customer token only") {
+		t.Error("balance-summary description must say a client token is refused (403)")
+	}
+
+	summary := doc.Components.Schemas["BalanceSummary"]
+	if summary == nil {
+		t.Fatal("missing schema BalanceSummary")
+	}
+	want := map[string]string{"currency": "string", "available_minor": "integer", "total_minor": "integer", "pending_minor": "integer", "subaccount_count": "integer"}
+	if len(summary.Value.Properties) != len(want) || len(summary.Value.Required) != len(want) {
+		t.Errorf("BalanceSummary has %d properties and requires %v, want exactly %v, all required", len(summary.Value.Properties), summary.Value.Required, want)
+	}
+	for name, typ := range want {
+		p := summary.Value.Properties[name]
+		if p == nil || !p.Value.Type.Is(typ) {
+			t.Errorf("BalanceSummary.%s must be %s", name, typ)
+			continue
+		}
+		if strings.HasSuffix(name, "_minor") && p.Value.Format != "int64" {
+			t.Errorf("BalanceSummary.%s must be int64", name)
 		}
 	}
 }

@@ -166,7 +166,7 @@ func (s *Sim) ForcePost(ctx context.Context, source string, in ForcePostRequest)
 }
 
 // queue inserts the record build returns for the open date, in one transaction. The date's row is updated first, which
-// serialises it with every other queued record and with the cut: a record queued after the cut lands in the next date,
+// serialises it with every other queued record, a merchant's reversal and the cut: a record queued after the cut lands in the next date,
 // numbers never repeat, and two requests that would pass a limit together are checked one after the other. A source
 // that already made a record returns it and changes nothing, once same confirms the record is for this request: a stale
 // claim taken over by another body must not be answered with the first body's record.
@@ -205,7 +205,8 @@ func (s *Sim) queue(ctx context.Context, source string, same func(db.ClearingRec
 }
 
 // approved returns an approved authorization, its merchant and the most it can still be captured for: its amount, or
-// the lowest total a partial reversal left. Another merchant's authorization is not found.
+// the lowest total a partial reversal left. A reversal still on the wire counts as approved. Another merchant's
+// authorization is not found.
 func approved(ctx context.Context, q *db.Queries, merchant, lifecycleID string) (db.Authorization, db.Merchant, int64, error) {
 	a, err := q.GetAuthorization(ctx, lifecycleID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && merchant != "" && a.MerchantID != merchant) {
@@ -218,7 +219,7 @@ func approved(ctx context.Context, q *db.Queries, merchant, lifecycleID string) 
 		return db.Authorization{}, db.Merchant{}, 0, fmt.Errorf("%w: the authorization was not approved", ErrInvalidState)
 	}
 	limit := a.AmountMinor
-	totals, err := q.AnsweredReversals(ctx, lifecycleID)
+	totals, err := q.StandingReversals(ctx, lifecycleID)
 	if err != nil {
 		return db.Authorization{}, db.Merchant{}, 0, err
 	}

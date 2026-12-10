@@ -22,6 +22,201 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type CloseNowRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// When the operator asked; the page that offers the button mints it when drawn.
+	NominalTime   *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=nominal_time,json=nominalTime,proto3" json:"nominal_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CloseNowRequest) Reset() {
+	*x = CloseNowRequest{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloseNowRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloseNowRequest) ProtoMessage() {}
+
+func (x *CloseNowRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloseNowRequest.ProtoReflect.Descriptor instead.
+func (*CloseNowRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *CloseNowRequest) GetNominalTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NominalTime
+	}
+	return nil
+}
+
+type CloseNowResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	WorkflowId    string                 `protobuf:"bytes,2,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CloseNowResponse) Reset() {
+	*x = CloseNowResponse{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CloseNowResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CloseNowResponse) ProtoMessage() {}
+
+func (x *CloseNowResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CloseNowResponse.ProtoReflect.Descriptor instead.
+func (*CloseNowResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CloseNowResponse) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
+func (x *CloseNowResponse) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+type GetCloseScheduleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCloseScheduleRequest) Reset() {
+	*x = GetCloseScheduleRequest{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCloseScheduleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCloseScheduleRequest) ProtoMessage() {}
+
+func (x *GetCloseScheduleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCloseScheduleRequest.ProtoReflect.Descriptor instead.
+func (*GetCloseScheduleRequest) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{2}
+}
+
+type GetCloseScheduleResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// False when there is no daily-close schedule: days close only when someone closes them.
+	Scheduled bool `protobuf:"varint,1,opt,name=scheduled,proto3" json:"scheduled,omitempty"`
+	Paused    bool `protobuf:"varint,2,opt,name=paused,proto3" json:"paused,omitempty"`
+	// The schedule's next close; unset when it has none to come (paused, or no schedule).
+	NextCloseTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=next_close_time,json=nextCloseTime,proto3" json:"next_close_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCloseScheduleResponse) Reset() {
+	*x = GetCloseScheduleResponse{}
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCloseScheduleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCloseScheduleResponse) ProtoMessage() {}
+
+func (x *GetCloseScheduleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCloseScheduleResponse.ProtoReflect.Descriptor instead.
+func (*GetCloseScheduleResponse) Descriptor() ([]byte, []int) {
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *GetCloseScheduleResponse) GetScheduled() bool {
+	if x != nil {
+		return x.Scheduled
+	}
+	return false
+}
+
+func (x *GetCloseScheduleResponse) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
+}
+
+func (x *GetCloseScheduleResponse) GetNextCloseTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NextCloseTime
+	}
+	return nil
+}
+
 type CloseDayRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -31,7 +226,7 @@ type CloseDayRequest struct {
 
 func (x *CloseDayRequest) Reset() {
 	*x = CloseDayRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[0]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -43,7 +238,7 @@ func (x *CloseDayRequest) String() string {
 func (*CloseDayRequest) ProtoMessage() {}
 
 func (x *CloseDayRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[0]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -56,7 +251,7 @@ func (x *CloseDayRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseDayRequest.ProtoReflect.Descriptor instead.
 func (*CloseDayRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{0}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CloseDayRequest) GetBusinessDate() string {
@@ -75,7 +270,7 @@ type CloseDayResponse struct {
 
 func (x *CloseDayResponse) Reset() {
 	*x = CloseDayResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[1]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -87,7 +282,7 @@ func (x *CloseDayResponse) String() string {
 func (*CloseDayResponse) ProtoMessage() {}
 
 func (x *CloseDayResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[1]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -100,7 +295,7 @@ func (x *CloseDayResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseDayResponse.ProtoReflect.Descriptor instead.
 func (*CloseDayResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{1}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *CloseDayResponse) GetBatch() *Batch {
@@ -119,7 +314,7 @@ type GetBatchRequest struct {
 
 func (x *GetBatchRequest) Reset() {
 	*x = GetBatchRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[2]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -131,7 +326,7 @@ func (x *GetBatchRequest) String() string {
 func (*GetBatchRequest) ProtoMessage() {}
 
 func (x *GetBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[2]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -144,7 +339,7 @@ func (x *GetBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBatchRequest.ProtoReflect.Descriptor instead.
 func (*GetBatchRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{2}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetBatchRequest) GetBusinessDate() string {
@@ -163,7 +358,7 @@ type GetBatchResponse struct {
 
 func (x *GetBatchResponse) Reset() {
 	*x = GetBatchResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[3]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -175,7 +370,7 @@ func (x *GetBatchResponse) String() string {
 func (*GetBatchResponse) ProtoMessage() {}
 
 func (x *GetBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[3]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -188,7 +383,7 @@ func (x *GetBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBatchResponse.ProtoReflect.Descriptor instead.
 func (*GetBatchResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{3}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *GetBatchResponse) GetBatch() *Batch {
@@ -207,7 +402,7 @@ type ResumeDayRequest struct {
 
 func (x *ResumeDayRequest) Reset() {
 	*x = ResumeDayRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -219,7 +414,7 @@ func (x *ResumeDayRequest) String() string {
 func (*ResumeDayRequest) ProtoMessage() {}
 
 func (x *ResumeDayRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[4]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -232,7 +427,7 @@ func (x *ResumeDayRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeDayRequest.ProtoReflect.Descriptor instead.
 func (*ResumeDayRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{4}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ResumeDayRequest) GetBusinessDate() string {
@@ -251,7 +446,7 @@ type ResumeDayResponse struct {
 
 func (x *ResumeDayResponse) Reset() {
 	*x = ResumeDayResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -263,7 +458,7 @@ func (x *ResumeDayResponse) String() string {
 func (*ResumeDayResponse) ProtoMessage() {}
 
 func (x *ResumeDayResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[5]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -276,7 +471,7 @@ func (x *ResumeDayResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeDayResponse.ProtoReflect.Descriptor instead.
 func (*ResumeDayResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{5}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ResumeDayResponse) GetBatch() *Batch {
@@ -287,15 +482,18 @@ func (x *ResumeDayResponse) GetBatch() *Batch {
 }
 
 type ListClearingRecordsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	BusinessDate  string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required unless lifecycle_id is set.
+	BusinessDate string `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	// Only this payment's records. Empty means every record of the date.
+	LifecycleId   string `protobuf:"bytes,2,opt,name=lifecycle_id,json=lifecycleId,proto3" json:"lifecycle_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListClearingRecordsRequest) Reset() {
 	*x = ListClearingRecordsRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -307,7 +505,7 @@ func (x *ListClearingRecordsRequest) String() string {
 func (*ListClearingRecordsRequest) ProtoMessage() {}
 
 func (x *ListClearingRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[6]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -320,12 +518,19 @@ func (x *ListClearingRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClearingRecordsRequest.ProtoReflect.Descriptor instead.
 func (*ListClearingRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{6}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ListClearingRecordsRequest) GetBusinessDate() string {
 	if x != nil {
 		return x.BusinessDate
+	}
+	return ""
+}
+
+func (x *ListClearingRecordsRequest) GetLifecycleId() string {
+	if x != nil {
+		return x.LifecycleId
 	}
 	return ""
 }
@@ -339,7 +544,7 @@ type ListClearingRecordsResponse struct {
 
 func (x *ListClearingRecordsResponse) Reset() {
 	*x = ListClearingRecordsResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -351,7 +556,7 @@ func (x *ListClearingRecordsResponse) String() string {
 func (*ListClearingRecordsResponse) ProtoMessage() {}
 
 func (x *ListClearingRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[7]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -364,7 +569,7 @@ func (x *ListClearingRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListClearingRecordsResponse.ProtoReflect.Descriptor instead.
 func (*ListClearingRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{7}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ListClearingRecordsResponse) GetRecords() []*ClearingRecord {
@@ -385,7 +590,7 @@ type ListBatchesRequest struct {
 
 func (x *ListBatchesRequest) Reset() {
 	*x = ListBatchesRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -397,7 +602,7 @@ func (x *ListBatchesRequest) String() string {
 func (*ListBatchesRequest) ProtoMessage() {}
 
 func (x *ListBatchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[8]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -410,7 +615,7 @@ func (x *ListBatchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBatchesRequest.ProtoReflect.Descriptor instead.
 func (*ListBatchesRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{8}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ListBatchesRequest) GetFrom() string {
@@ -436,7 +641,7 @@ type ListBatchesResponse struct {
 
 func (x *ListBatchesResponse) Reset() {
 	*x = ListBatchesResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -448,7 +653,7 @@ func (x *ListBatchesResponse) String() string {
 func (*ListBatchesResponse) ProtoMessage() {}
 
 func (x *ListBatchesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[9]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -461,7 +666,7 @@ func (x *ListBatchesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListBatchesResponse.ProtoReflect.Descriptor instead.
 func (*ListBatchesResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{9}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ListBatchesResponse) GetBatches() []*Batch {
@@ -506,7 +711,7 @@ type Batch struct {
 
 func (x *Batch) Reset() {
 	*x = Batch{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[10]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -518,7 +723,7 @@ func (x *Batch) String() string {
 func (*Batch) ProtoMessage() {}
 
 func (x *Batch) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[10]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -531,7 +736,7 @@ func (x *Batch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Batch.ProtoReflect.Descriptor instead.
 func (*Batch) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{10}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Batch) GetBusinessDate() string {
@@ -622,13 +827,15 @@ type ClearingRecord struct {
 	// and a record not yet posted.
 	MatchKind           string `protobuf:"bytes,10,opt,name=match_kind,json=matchKind,proto3" json:"match_kind,omitempty"`
 	LedgerTransactionId string `protobuf:"bytes,11,opt,name=ledger_transaction_id,json=ledgerTransactionId,proto3" json:"ledger_transaction_id,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// The business date of the file the record came from, YYYY-MM-DD.
+	BusinessDate  string `protobuf:"bytes,12,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ClearingRecord) Reset() {
 	*x = ClearingRecord{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[11]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -640,7 +847,7 @@ func (x *ClearingRecord) String() string {
 func (*ClearingRecord) ProtoMessage() {}
 
 func (x *ClearingRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[11]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -653,7 +860,7 @@ func (x *ClearingRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearingRecord.ProtoReflect.Descriptor instead.
 func (*ClearingRecord) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{11}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ClearingRecord) GetFileId() string {
@@ -733,6 +940,13 @@ func (x *ClearingRecord) GetLedgerTransactionId() string {
 	return ""
 }
 
+func (x *ClearingRecord) GetBusinessDate() string {
+	if x != nil {
+		return x.BusinessDate
+	}
+	return ""
+}
+
 type RetrySettlementRequest struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	BusinessDate string                 `protobuf:"bytes,1,opt,name=business_date,json=businessDate,proto3" json:"business_date,omitempty"`
@@ -746,7 +960,7 @@ type RetrySettlementRequest struct {
 
 func (x *RetrySettlementRequest) Reset() {
 	*x = RetrySettlementRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -758,7 +972,7 @@ func (x *RetrySettlementRequest) String() string {
 func (*RetrySettlementRequest) ProtoMessage() {}
 
 func (x *RetrySettlementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[12]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -771,7 +985,7 @@ func (x *RetrySettlementRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetrySettlementRequest.ProtoReflect.Descriptor instead.
 func (*RetrySettlementRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{12}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RetrySettlementRequest) GetBusinessDate() string {
@@ -804,7 +1018,7 @@ type RetrySettlementResponse struct {
 
 func (x *RetrySettlementResponse) Reset() {
 	*x = RetrySettlementResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -816,7 +1030,7 @@ func (x *RetrySettlementResponse) String() string {
 func (*RetrySettlementResponse) ProtoMessage() {}
 
 func (x *RetrySettlementResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[13]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -829,7 +1043,7 @@ func (x *RetrySettlementResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetrySettlementResponse.ProtoReflect.Descriptor instead.
 func (*RetrySettlementResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{13}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RetrySettlementResponse) GetBatch() *Batch {
@@ -852,7 +1066,7 @@ type ResolveUnverifiedRequest struct {
 
 func (x *ResolveUnverifiedRequest) Reset() {
 	*x = ResolveUnverifiedRequest{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -864,7 +1078,7 @@ func (x *ResolveUnverifiedRequest) String() string {
 func (*ResolveUnverifiedRequest) ProtoMessage() {}
 
 func (x *ResolveUnverifiedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[14]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -877,7 +1091,7 @@ func (x *ResolveUnverifiedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveUnverifiedRequest.ProtoReflect.Descriptor instead.
 func (*ResolveUnverifiedRequest) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{14}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ResolveUnverifiedRequest) GetBusinessDate() string {
@@ -914,7 +1128,7 @@ type ResolveUnverifiedResponse struct {
 
 func (x *ResolveUnverifiedResponse) Reset() {
 	*x = ResolveUnverifiedResponse{}
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -926,7 +1140,7 @@ func (x *ResolveUnverifiedResponse) String() string {
 func (*ResolveUnverifiedResponse) ProtoMessage() {}
 
 func (x *ResolveUnverifiedResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[15]
+	mi := &file_drizzle_pour_v1_pour_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -939,7 +1153,7 @@ func (x *ResolveUnverifiedResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveUnverifiedResponse.ProtoReflect.Descriptor instead.
 func (*ResolveUnverifiedResponse) Descriptor() ([]byte, []int) {
-	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{15}
+	return file_drizzle_pour_v1_pour_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ResolveUnverifiedResponse) GetBatch() *Batch {
@@ -967,7 +1181,18 @@ var File_drizzle_pour_v1_pour_proto protoreflect.FileDescriptor
 
 const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\n" +
-	"\x1adrizzle/pour/v1/pour.proto\x12\x0fdrizzle.pour.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"6\n" +
+	"\x1adrizzle/pour/v1/pour.proto\x12\x0fdrizzle.pour.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"P\n" +
+	"\x0fCloseNowRequest\x12=\n" +
+	"\fnominal_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\vnominalTime\"X\n" +
+	"\x10CloseNowResponse\x12#\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x1f\n" +
+	"\vworkflow_id\x18\x02 \x01(\tR\n" +
+	"workflowId\"\x19\n" +
+	"\x17GetCloseScheduleRequest\"\x94\x01\n" +
+	"\x18GetCloseScheduleResponse\x12\x1c\n" +
+	"\tscheduled\x18\x01 \x01(\bR\tscheduled\x12\x16\n" +
+	"\x06paused\x18\x02 \x01(\bR\x06paused\x12B\n" +
+	"\x0fnext_close_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\rnextCloseTime\"6\n" +
 	"\x0fCloseDayRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"@\n" +
 	"\x10CloseDayResponse\x12,\n" +
@@ -979,9 +1204,10 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\x10ResumeDayRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"A\n" +
 	"\x11ResumeDayResponse\x12,\n" +
-	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"A\n" +
+	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\"d\n" +
 	"\x1aListClearingRecordsRequest\x12#\n" +
-	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\"X\n" +
+	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12!\n" +
+	"\flifecycle_id\x18\x02 \x01(\tR\vlifecycleId\"X\n" +
 	"\x1bListClearingRecordsResponse\x129\n" +
 	"\arecords\x18\x01 \x03(\v2\x1f.drizzle.pour.v1.ClearingRecordR\arecords\"8\n" +
 	"\x12ListBatchesRequest\x12\x12\n" +
@@ -1001,7 +1227,7 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\atx_hash\x18\t \x01(\tR\x06txHash\x129\n" +
 	"\n" +
 	"updated_at\x18\n" +
-	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xdf\x02\n" +
+	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\x84\x03\n" +
 	"\x0eClearingRecord\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\tR\x06fileId\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x05R\x03seq\x12!\n" +
@@ -1015,7 +1241,8 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\n" +
 	"match_kind\x18\n" +
 	" \x01(\tR\tmatchKind\x122\n" +
-	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId\"z\n" +
+	"\x15ledger_transaction_id\x18\v \x01(\tR\x13ledgerTransactionId\x12#\n" +
+	"\rbusiness_date\x18\f \x01(\tR\fbusinessDate\"z\n" +
 	"\x16RetrySettlementRequest\x12#\n" +
 	"\rbusiness_date\x18\x01 \x01(\tR\fbusinessDate\x12\x12\n" +
 	"\x04note\x18\x02 \x01(\tR\x04note\x12'\n" +
@@ -1029,7 +1256,7 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\x19ResolveUnverifiedResponse\x12,\n" +
 	"\x05batch\x18\x01 \x01(\v2\x16.drizzle.pour.v1.BatchR\x05batch\x12'\n" +
 	"\x0ftransfer_status\x18\x02 \x01(\tR\x0etransferStatus\x12*\n" +
-	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey2\xa1\x05\n" +
+	"\x11cancel_intent_key\x18\x03 \x01(\tR\x0fcancelIntentKey2\xdb\x06\n" +
 	"\vPourService\x12O\n" +
 	"\bCloseDay\x12 .drizzle.pour.v1.CloseDayRequest\x1a!.drizzle.pour.v1.CloseDayResponse\x12O\n" +
 	"\bGetBatch\x12 .drizzle.pour.v1.GetBatchRequest\x1a!.drizzle.pour.v1.GetBatchResponse\x12R\n" +
@@ -1037,7 +1264,9 @@ const file_drizzle_pour_v1_pour_proto_rawDesc = "" +
 	"\x13ListClearingRecords\x12+.drizzle.pour.v1.ListClearingRecordsRequest\x1a,.drizzle.pour.v1.ListClearingRecordsResponse\x12X\n" +
 	"\vListBatches\x12#.drizzle.pour.v1.ListBatchesRequest\x1a$.drizzle.pour.v1.ListBatchesResponse\x12d\n" +
 	"\x0fRetrySettlement\x12'.drizzle.pour.v1.RetrySettlementRequest\x1a(.drizzle.pour.v1.RetrySettlementResponse\x12j\n" +
-	"\x11ResolveUnverified\x12).drizzle.pour.v1.ResolveUnverifiedRequest\x1a*.drizzle.pour.v1.ResolveUnverifiedResponseB@Z>github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pourv1b\x06proto3"
+	"\x11ResolveUnverified\x12).drizzle.pour.v1.ResolveUnverifiedRequest\x1a*.drizzle.pour.v1.ResolveUnverifiedResponse\x12O\n" +
+	"\bCloseNow\x12 .drizzle.pour.v1.CloseNowRequest\x1a!.drizzle.pour.v1.CloseNowResponse\x12g\n" +
+	"\x10GetCloseSchedule\x12(.drizzle.pour.v1.GetCloseScheduleRequest\x1a).drizzle.pour.v1.GetCloseScheduleResponseB@Z>github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pourv1b\x06proto3"
 
 var (
 	file_drizzle_pour_v1_pour_proto_rawDescOnce sync.Once
@@ -1051,54 +1280,64 @@ func file_drizzle_pour_v1_pour_proto_rawDescGZIP() []byte {
 	return file_drizzle_pour_v1_pour_proto_rawDescData
 }
 
-var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_drizzle_pour_v1_pour_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_drizzle_pour_v1_pour_proto_goTypes = []any{
-	(*CloseDayRequest)(nil),             // 0: drizzle.pour.v1.CloseDayRequest
-	(*CloseDayResponse)(nil),            // 1: drizzle.pour.v1.CloseDayResponse
-	(*GetBatchRequest)(nil),             // 2: drizzle.pour.v1.GetBatchRequest
-	(*GetBatchResponse)(nil),            // 3: drizzle.pour.v1.GetBatchResponse
-	(*ResumeDayRequest)(nil),            // 4: drizzle.pour.v1.ResumeDayRequest
-	(*ResumeDayResponse)(nil),           // 5: drizzle.pour.v1.ResumeDayResponse
-	(*ListClearingRecordsRequest)(nil),  // 6: drizzle.pour.v1.ListClearingRecordsRequest
-	(*ListClearingRecordsResponse)(nil), // 7: drizzle.pour.v1.ListClearingRecordsResponse
-	(*ListBatchesRequest)(nil),          // 8: drizzle.pour.v1.ListBatchesRequest
-	(*ListBatchesResponse)(nil),         // 9: drizzle.pour.v1.ListBatchesResponse
-	(*Batch)(nil),                       // 10: drizzle.pour.v1.Batch
-	(*ClearingRecord)(nil),              // 11: drizzle.pour.v1.ClearingRecord
-	(*RetrySettlementRequest)(nil),      // 12: drizzle.pour.v1.RetrySettlementRequest
-	(*RetrySettlementResponse)(nil),     // 13: drizzle.pour.v1.RetrySettlementResponse
-	(*ResolveUnverifiedRequest)(nil),    // 14: drizzle.pour.v1.ResolveUnverifiedRequest
-	(*ResolveUnverifiedResponse)(nil),   // 15: drizzle.pour.v1.ResolveUnverifiedResponse
-	(*timestamppb.Timestamp)(nil),       // 16: google.protobuf.Timestamp
+	(*CloseNowRequest)(nil),             // 0: drizzle.pour.v1.CloseNowRequest
+	(*CloseNowResponse)(nil),            // 1: drizzle.pour.v1.CloseNowResponse
+	(*GetCloseScheduleRequest)(nil),     // 2: drizzle.pour.v1.GetCloseScheduleRequest
+	(*GetCloseScheduleResponse)(nil),    // 3: drizzle.pour.v1.GetCloseScheduleResponse
+	(*CloseDayRequest)(nil),             // 4: drizzle.pour.v1.CloseDayRequest
+	(*CloseDayResponse)(nil),            // 5: drizzle.pour.v1.CloseDayResponse
+	(*GetBatchRequest)(nil),             // 6: drizzle.pour.v1.GetBatchRequest
+	(*GetBatchResponse)(nil),            // 7: drizzle.pour.v1.GetBatchResponse
+	(*ResumeDayRequest)(nil),            // 8: drizzle.pour.v1.ResumeDayRequest
+	(*ResumeDayResponse)(nil),           // 9: drizzle.pour.v1.ResumeDayResponse
+	(*ListClearingRecordsRequest)(nil),  // 10: drizzle.pour.v1.ListClearingRecordsRequest
+	(*ListClearingRecordsResponse)(nil), // 11: drizzle.pour.v1.ListClearingRecordsResponse
+	(*ListBatchesRequest)(nil),          // 12: drizzle.pour.v1.ListBatchesRequest
+	(*ListBatchesResponse)(nil),         // 13: drizzle.pour.v1.ListBatchesResponse
+	(*Batch)(nil),                       // 14: drizzle.pour.v1.Batch
+	(*ClearingRecord)(nil),              // 15: drizzle.pour.v1.ClearingRecord
+	(*RetrySettlementRequest)(nil),      // 16: drizzle.pour.v1.RetrySettlementRequest
+	(*RetrySettlementResponse)(nil),     // 17: drizzle.pour.v1.RetrySettlementResponse
+	(*ResolveUnverifiedRequest)(nil),    // 18: drizzle.pour.v1.ResolveUnverifiedRequest
+	(*ResolveUnverifiedResponse)(nil),   // 19: drizzle.pour.v1.ResolveUnverifiedResponse
+	(*timestamppb.Timestamp)(nil),       // 20: google.protobuf.Timestamp
 }
 var file_drizzle_pour_v1_pour_proto_depIdxs = []int32{
-	10, // 0: drizzle.pour.v1.CloseDayResponse.batch:type_name -> drizzle.pour.v1.Batch
-	10, // 1: drizzle.pour.v1.GetBatchResponse.batch:type_name -> drizzle.pour.v1.Batch
-	10, // 2: drizzle.pour.v1.ResumeDayResponse.batch:type_name -> drizzle.pour.v1.Batch
-	11, // 3: drizzle.pour.v1.ListClearingRecordsResponse.records:type_name -> drizzle.pour.v1.ClearingRecord
-	10, // 4: drizzle.pour.v1.ListBatchesResponse.batches:type_name -> drizzle.pour.v1.Batch
-	16, // 5: drizzle.pour.v1.Batch.updated_at:type_name -> google.protobuf.Timestamp
-	10, // 6: drizzle.pour.v1.RetrySettlementResponse.batch:type_name -> drizzle.pour.v1.Batch
-	10, // 7: drizzle.pour.v1.ResolveUnverifiedResponse.batch:type_name -> drizzle.pour.v1.Batch
-	0,  // 8: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
-	2,  // 9: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
-	4,  // 10: drizzle.pour.v1.PourService.ResumeDay:input_type -> drizzle.pour.v1.ResumeDayRequest
-	6,  // 11: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
-	8,  // 12: drizzle.pour.v1.PourService.ListBatches:input_type -> drizzle.pour.v1.ListBatchesRequest
-	12, // 13: drizzle.pour.v1.PourService.RetrySettlement:input_type -> drizzle.pour.v1.RetrySettlementRequest
-	14, // 14: drizzle.pour.v1.PourService.ResolveUnverified:input_type -> drizzle.pour.v1.ResolveUnverifiedRequest
-	1,  // 15: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
-	3,  // 16: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
-	5,  // 17: drizzle.pour.v1.PourService.ResumeDay:output_type -> drizzle.pour.v1.ResumeDayResponse
-	7,  // 18: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
-	9,  // 19: drizzle.pour.v1.PourService.ListBatches:output_type -> drizzle.pour.v1.ListBatchesResponse
-	13, // 20: drizzle.pour.v1.PourService.RetrySettlement:output_type -> drizzle.pour.v1.RetrySettlementResponse
-	15, // 21: drizzle.pour.v1.PourService.ResolveUnverified:output_type -> drizzle.pour.v1.ResolveUnverifiedResponse
-	15, // [15:22] is the sub-list for method output_type
-	8,  // [8:15] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	20, // 0: drizzle.pour.v1.CloseNowRequest.nominal_time:type_name -> google.protobuf.Timestamp
+	20, // 1: drizzle.pour.v1.GetCloseScheduleResponse.next_close_time:type_name -> google.protobuf.Timestamp
+	14, // 2: drizzle.pour.v1.CloseDayResponse.batch:type_name -> drizzle.pour.v1.Batch
+	14, // 3: drizzle.pour.v1.GetBatchResponse.batch:type_name -> drizzle.pour.v1.Batch
+	14, // 4: drizzle.pour.v1.ResumeDayResponse.batch:type_name -> drizzle.pour.v1.Batch
+	15, // 5: drizzle.pour.v1.ListClearingRecordsResponse.records:type_name -> drizzle.pour.v1.ClearingRecord
+	14, // 6: drizzle.pour.v1.ListBatchesResponse.batches:type_name -> drizzle.pour.v1.Batch
+	20, // 7: drizzle.pour.v1.Batch.updated_at:type_name -> google.protobuf.Timestamp
+	14, // 8: drizzle.pour.v1.RetrySettlementResponse.batch:type_name -> drizzle.pour.v1.Batch
+	14, // 9: drizzle.pour.v1.ResolveUnverifiedResponse.batch:type_name -> drizzle.pour.v1.Batch
+	4,  // 10: drizzle.pour.v1.PourService.CloseDay:input_type -> drizzle.pour.v1.CloseDayRequest
+	6,  // 11: drizzle.pour.v1.PourService.GetBatch:input_type -> drizzle.pour.v1.GetBatchRequest
+	8,  // 12: drizzle.pour.v1.PourService.ResumeDay:input_type -> drizzle.pour.v1.ResumeDayRequest
+	10, // 13: drizzle.pour.v1.PourService.ListClearingRecords:input_type -> drizzle.pour.v1.ListClearingRecordsRequest
+	12, // 14: drizzle.pour.v1.PourService.ListBatches:input_type -> drizzle.pour.v1.ListBatchesRequest
+	16, // 15: drizzle.pour.v1.PourService.RetrySettlement:input_type -> drizzle.pour.v1.RetrySettlementRequest
+	18, // 16: drizzle.pour.v1.PourService.ResolveUnverified:input_type -> drizzle.pour.v1.ResolveUnverifiedRequest
+	0,  // 17: drizzle.pour.v1.PourService.CloseNow:input_type -> drizzle.pour.v1.CloseNowRequest
+	2,  // 18: drizzle.pour.v1.PourService.GetCloseSchedule:input_type -> drizzle.pour.v1.GetCloseScheduleRequest
+	5,  // 19: drizzle.pour.v1.PourService.CloseDay:output_type -> drizzle.pour.v1.CloseDayResponse
+	7,  // 20: drizzle.pour.v1.PourService.GetBatch:output_type -> drizzle.pour.v1.GetBatchResponse
+	9,  // 21: drizzle.pour.v1.PourService.ResumeDay:output_type -> drizzle.pour.v1.ResumeDayResponse
+	11, // 22: drizzle.pour.v1.PourService.ListClearingRecords:output_type -> drizzle.pour.v1.ListClearingRecordsResponse
+	13, // 23: drizzle.pour.v1.PourService.ListBatches:output_type -> drizzle.pour.v1.ListBatchesResponse
+	17, // 24: drizzle.pour.v1.PourService.RetrySettlement:output_type -> drizzle.pour.v1.RetrySettlementResponse
+	19, // 25: drizzle.pour.v1.PourService.ResolveUnverified:output_type -> drizzle.pour.v1.ResolveUnverifiedResponse
+	1,  // 26: drizzle.pour.v1.PourService.CloseNow:output_type -> drizzle.pour.v1.CloseNowResponse
+	3,  // 27: drizzle.pour.v1.PourService.GetCloseSchedule:output_type -> drizzle.pour.v1.GetCloseScheduleResponse
+	19, // [19:28] is the sub-list for method output_type
+	10, // [10:19] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_drizzle_pour_v1_pour_proto_init() }
@@ -1112,7 +1351,7 @@ func file_drizzle_pour_v1_pour_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_drizzle_pour_v1_pour_proto_rawDesc), len(file_drizzle_pour_v1_pour_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   16,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

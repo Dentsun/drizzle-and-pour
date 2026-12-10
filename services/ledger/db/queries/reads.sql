@@ -32,12 +32,16 @@ select e.transaction_id, a.code, e.direction, e.amount_minor
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id > @after
+   and (sqlc.narg('from_date')::date is null or t.business_date >= sqlc.narg('from_date'))
+   and (sqlc.narg('to_date')::date is null or t.business_date <= sqlc.narg('to_date'))
  order by t.id limit @page_size::int;
 
 -- name: ListTransactionsBefore :many
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id < @before
+   and (sqlc.narg('from_date')::date is null or t.business_date >= sqlc.narg('from_date'))
+   and (sqlc.narg('to_date')::date is null or t.business_date <= sqlc.narg('to_date'))
  order by t.id desc limit @page_size::int;
 
 -- name: ListAccountTransactionsAfter :many
@@ -45,10 +49,17 @@ select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses
 -- transactions are fetched by primary key, so the cost is the page's own rows whatever else the ledger holds (ADR 0041).
 -- A join here lets the planner seq-scan transactions under a generic plan. distinct: one transaction may have
 -- several entries on the account.
+-- The business-date range is checked inside the page of IDs, so a page is full whenever the account has more in range.
+-- shortcut: a range with few rows on an account with a long history walks that account's entries (one primary-key probe
+-- each); add a (business_date, id) index and drive from it when an account's history makes that slow.
 select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses, t.created_at
   from transactions t
  where t.id = any(array(select distinct e.transaction_id from entries e
                          where e.account_id = @account_id and e.transaction_id > @after
+                           and (sqlc.narg('from_date')::date is null and sqlc.narg('to_date')::date is null
+                                or exists (select 1 from transactions x where x.id = e.transaction_id
+                                              and (sqlc.narg('from_date')::date is null or x.business_date >= sqlc.narg('from_date'))
+                                              and (sqlc.narg('to_date')::date is null or x.business_date <= sqlc.narg('to_date'))))
                          order by e.transaction_id limit @page_size::int))
  order by t.id;
 
@@ -57,21 +68,26 @@ select t.id, t.idempotency_key, t.type, t.business_date, t.reference, t.reverses
   from transactions t
  where t.id = any(array(select distinct e.transaction_id from entries e
                          where e.account_id = @account_id and e.transaction_id < @before
+                           and (sqlc.narg('from_date')::date is null and sqlc.narg('to_date')::date is null
+                                or exists (select 1 from transactions x where x.id = e.transaction_id
+                                              and (sqlc.narg('from_date')::date is null or x.business_date >= sqlc.narg('from_date'))
+                                              and (sqlc.narg('to_date')::date is null or x.business_date <= sqlc.narg('to_date'))))
                          order by e.transaction_id desc limit @page_size::int))
  order by t.id desc;
 
 -- name: ListHoldsAfter :many
+-- The hold listings leave out pending rows: no hold has landed for them yet.
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id > @after
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id limit @page_size::int;
 
 -- name: ListHoldsBefore :many
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where id < @before
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id desc limit @page_size::int;
 
 -- name: ListAccountHoldsAfter :many
@@ -79,7 +95,7 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = @account_id and id > @after
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id limit @page_size::int;
 
 -- name: ListAccountHoldsBefore :many
@@ -87,5 +103,5 @@ select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_mino
 select id, account_id, lifecycle_id, authorized_minor, captured_minor, held_minor, status, expires_at, created_at, updated_at
   from holds
  where account_id = @account_id and id < @before
-   and (sqlc.narg('status')::text is null or status = sqlc.narg('status'))
+   and (sqlc.narg('status')::text is null and status <> 'pending' or status = sqlc.narg('status'))
  order by id desc limit @page_size::int;

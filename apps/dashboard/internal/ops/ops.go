@@ -24,26 +24,33 @@ type Ledger interface {
 	ListHolds(ctx context.Context, in *ledgerv1.ListHoldsRequest, opts ...grpc.CallOption) (*ledgerv1.ListHoldsResponse, error)
 }
 
-// Pour is the part of pour's gRPC client the ops view reads the days with and recovers a blocked day through.
+// Pour is the part of pour's gRPC client the ops view reads the days, the close schedule and a payment's clearing with,
+// closes the open day through, and recovers a blocked day through.
 type Pour interface {
 	ListBatches(ctx context.Context, in *pourv1.ListBatchesRequest, opts ...grpc.CallOption) (*pourv1.ListBatchesResponse, error)
 	GetBatch(ctx context.Context, in *pourv1.GetBatchRequest, opts ...grpc.CallOption) (*pourv1.GetBatchResponse, error)
 	ResumeDay(ctx context.Context, in *pourv1.ResumeDayRequest, opts ...grpc.CallOption) (*pourv1.ResumeDayResponse, error)
 	RetrySettlement(ctx context.Context, in *pourv1.RetrySettlementRequest, opts ...grpc.CallOption) (*pourv1.RetrySettlementResponse, error)
 	ResolveUnverified(ctx context.Context, in *pourv1.ResolveUnverifiedRequest, opts ...grpc.CallOption) (*pourv1.ResolveUnverifiedResponse, error)
+	ListClearingRecords(ctx context.Context, in *pourv1.ListClearingRecordsRequest, opts ...grpc.CallOption) (*pourv1.ListClearingRecordsResponse, error)
+	CloseNow(ctx context.Context, in *pourv1.CloseNowRequest, opts ...grpc.CallOption) (*pourv1.CloseNowResponse, error)
+	GetCloseSchedule(ctx context.Context, in *pourv1.GetCloseScheduleRequest, opts ...grpc.CallOption) (*pourv1.GetCloseScheduleResponse, error)
 }
 
-// Recon is the part of recon's gRPC client the ops view lists and resolves exceptions with.
+// Recon is the part of recon's gRPC client the ops view lists and resolves exceptions with, and reads a day's run from.
 type Recon interface {
+	GetRun(ctx context.Context, in *reconv1.GetRunRequest, opts ...grpc.CallOption) (*reconv1.GetRunResponse, error)
 	ListExceptions(ctx context.Context, in *reconv1.ListExceptionsRequest, opts ...grpc.CallOption) (*reconv1.ListExceptionsResponse, error)
 	ResolveException(ctx context.Context, in *reconv1.ResolveExceptionRequest, opts ...grpc.CallOption) (*reconv1.ResolveExceptionResponse, error)
 }
 
-// Clients are the three services the ops view talks to.
+// Clients are the services the ops view talks to: the ledger, pour and recon over gRPC, and network-sim over HTTP for
+// the payouts. A nil Network leaves the payout hop of a payment unanswered.
 type Clients struct {
-	Ledger Ledger
-	Pour   Pour
-	Recon  Recon
+	Ledger  Ledger
+	Pour    Pour
+	Recon   Recon
+	Network Network
 }
 
 // Dial opens lazy plaintext connections to the three ops ports, which are local or on the demo network (like
@@ -97,8 +104,8 @@ const (
 // forgotten, so the click can be sent again.
 //
 // shortcut: memory of one process, the newest 1024 keys; a restart forgets them. Safe because each action is idempotent
-// at its service as well (pour's retry and resolve-unverified keys, ResumeDay's repeat rule) and a click on a changed
-// day is refused as stale. Move it to a table if the dashboard ever runs as more than one replica.
+// at its service as well (pour's retry and resolve-unverified keys, ResumeDay's repeat rule, CloseNow's nominal time)
+// and a click on a changed day is refused as stale. Move it to a table if the dashboard ever runs as more than one replica.
 type Once struct {
 	// Now is the clock; nil means time.Now.
 	Now   func() time.Time

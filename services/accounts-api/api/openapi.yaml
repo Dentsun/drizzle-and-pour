@@ -164,7 +164,8 @@ paths:
       summary: Active holds and posted transactions, newest first, with cursor paging.
       description: >-
         Holds are listed on the first page only (no cursor). Pass next_cursor as cursor to continue; it is absent on
-        the last page.
+        the last page. from and to keep the transactions whose business date lies in that range, both days included;
+        the cursor continues inside the same range, so send the same from and to with it.
       parameters:
         - $ref: '#/components/parameters/AccountId'
         - name: limit
@@ -180,6 +181,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ActivityFrom'
+        - $ref: '#/components/parameters/ActivityTo'
       responses:
         '200':
           description: One page.
@@ -217,6 +220,45 @@ paths:
                 $ref: '#/components/schemas/DepositAddress'
               example:
                 address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{id}/balance-summary:
+    get:
+      operationId: getBalanceSummary
+      summary: Available, total and pending across the main account and every sub-account, from one ledger read.
+      description: >-
+        Customer token only (a client token is 403). available_minor is the main account's available balance, what
+        can be spent now; it can be negative, as on the account. total_minor is the sum of the posted balances of the
+        main account and every sub-account. pending_minor is the sum of their active holds, the part of the total not
+        cleared yet, so total_minor minus pending_minor is what is spendable across all of them. subaccount_count is how
+        many sub-accounts the total covers: closed ones count (they hold nothing), and one still being created does not
+        until it has a ledger account. The ledger computes every figure in one read, so they always agree; a page never
+        adds up rows itself.
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceSummary'
+              example:
+                currency: USD
+                available_minor: 3900
+                total_minor: 10000
+                pending_minor: 1000
+                subaccount_count: 3
         '400':
           $ref: '#/components/responses/Error'
         '401':
@@ -352,8 +394,11 @@ paths:
           $ref: '#/components/responses/Error'
     get:
       operationId: listSubaccounts
-      summary: The account's sub-accounts with their balances, newest first, with cursor paging.
-      description: Open to a client token with the sub-accounts scope.
+      summary: The account's sub-accounts with their balances, with filter, search, sort and cursor paging.
+      description: >-
+        Open to a client token with the sub-accounts scope. Newest first unless sort says otherwise. The filter, search and
+        sort run on the sub-accounts and their card activity, which this service owns; balances come from the ledger, so
+        there is no sort by balance. A cursor is valid for the sort that issued it.
       parameters:
         - $ref: '#/components/parameters/AccountId'
         - name: limit
@@ -367,9 +412,34 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: The next_cursor of the previous page.
+          description: >-
+            The next_cursor of the previous page. A bare sub-account ID, the cursor older versions issued, is still
+            accepted with the default sort.
           schema:
             type: string
+        - name: status
+          in: query
+          required: false
+          description: Only sub-accounts in this status. Absent for all.
+          schema:
+            type: string
+            enum: [pending, active, frozen, closing, closed]
+        - name: q
+          in: query
+          required: false
+          description: Only sub-accounts whose name contains this text, ignoring case. At most 100 characters.
+          schema:
+            type: string
+            maxLength: 100
+        - name: sort
+          in: query
+          required: false
+          description: >-
+            newest (default): newest created first. recent: most recently used card first, never used last. active: most
+            card transactions in the last seven days first. Ties break newest first.
+          schema:
+            type: string
+            enum: [newest, recent, active]
       responses:
         '200':
           description: One page.
@@ -491,6 +561,8 @@ paths:
           required: false
           schema:
             type: string
+        - $ref: '#/components/parameters/ActivityFrom'
+        - $ref: '#/components/parameters/ActivityTo'
       responses:
         '200':
           description: One page.
@@ -838,6 +910,22 @@ components:
       name: X-Drizzle-Signature
       description: 'sha256= and the lowercase hex HMAC-SHA256 of the raw body, keyed by the shared webhook secret.'
   parameters:
+    ActivityFrom:
+      name: from
+      in: query
+      required: false
+      description: Only transactions on or after this business date (YYYY-MM-DD, UTC). Not after to.
+      schema:
+        type: string
+        format: date
+    ActivityTo:
+      name: to
+      in: query
+      required: false
+      description: Only transactions on or before this business date (YYYY-MM-DD, UTC).
+      schema:
+        type: string
+        format: date
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -983,6 +1071,27 @@ components:
         overdrawn:
           type: boolean
           description: True when available_minor is below zero. Computed at read time, never stored.
+    BalanceSummary:
+      type: object
+      required: [currency, available_minor, total_minor, pending_minor, subaccount_count]
+      properties:
+        currency:
+          type: string
+        available_minor:
+          type: integer
+          format: int64
+          description: The main account's posted minus held. Can be negative, as on the account.
+        total_minor:
+          type: integer
+          format: int64
+          description: Sum of the posted balances of the main account and every sub-account.
+        pending_minor:
+          type: integer
+          format: int64
+          description: Sum of the active holds on the main account and every sub-account.
+        subaccount_count:
+          type: integer
+          description: How many sub-accounts total_minor and pending_minor cover.
     AccountPatch:
       type: object
       additionalProperties: false
@@ -1423,7 +1532,7 @@ components:
           description: The client's scopes, separated by spaces.
     SubaccountList:
       type: object
-      required: [subaccounts]
+      required: [subaccounts, matched, counts]
       properties:
         subaccounts:
           type: array
@@ -1431,7 +1540,23 @@ components:
             $ref: '#/components/schemas/Subaccount'
         next_cursor:
           type: string
-          description: Absent on the last page.
+          description: Absent on the last page. Opaque, so send it back unchanged with the same status, q and sort.
+        matched:
+          type: integer
+          description: How many sub-accounts the status and q match, over all pages.
+        counts:
+          $ref: '#/components/schemas/SubaccountCounts'
+    SubaccountCounts:
+      type: object
+      description: The account's sub-accounts by status, whatever status and q the request carried.
+      required: [total, active, frozen]
+      properties:
+        total:
+          type: integer
+        active:
+          type: integer
+        frozen:
+          type: integer
     SubaccountMovementRequest:
       type: object
       required: [amount_minor]

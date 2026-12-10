@@ -29,9 +29,12 @@ func (a *app) fundACH(ctx context.Context, key, account string, cents int64) err
 		if err := a.call(ctx, "POST", a.bankSimURL+"/v1/transfers", "", "fund:"+key, body, &t); err != nil {
 			return err
 		}
-		if t.Status == "delivered" {
+		switch t.Status {
+		case "delivered":
 			a.printf("bank_transfer_id %s\nstatus %s\n", t.ID, t.Status)
 			return nil
+		case "failed":
+			return fmt.Errorf("bank transfer %s failed: accounts-api refused its webhook, so nothing was added; fund again with a new --key", t.ID)
 		}
 		select {
 		case <-ctx.Done():

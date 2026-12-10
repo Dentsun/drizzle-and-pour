@@ -43,13 +43,13 @@ func read(t *testing.T, rel string) string {
 	return string(b)
 }
 
-// readmes are the files that promise a reader something runnable: every README and the three pages under docs/ that
+// readmes are the files that promise a reader something runnable: every README and the five pages under docs/ that
 // carry commands.
 func readmes(files []string) []string {
 	var out []string
 	for _, f := range files {
 		switch {
-		case filepath.Base(f) == "README.md", f == "docs/hosting.md", f == "docs/demo-script.md", f == "docs/scenarios.md":
+		case filepath.Base(f) == "README.md", f == "docs/hosting.md", f == "docs/demo-script.md", f == "docs/scenarios.md", f == "docs/reference.md", f == "docs/development.md":
 			out = append(out, f)
 		}
 	}

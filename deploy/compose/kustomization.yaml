@@ -17,6 +17,7 @@ configMapGenerator:
       - postgres/init/09-treasury-role.sh
       - postgres/init/10-recon-role.sh
       - postgres/init/11-bank-sim-role.sh
+      - postgres/init/12-metrics-role.sh
   - name: debezium
     files:
       - debezium/register.sh

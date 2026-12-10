@@ -20,6 +20,7 @@ import (
 
 // Hold statuses and hold_events kinds, as the migration's CHECK constraints spell them.
 const (
+	holdPending  = "pending"
 	holdActive   = "active"
 	holdCaptured = "captured"
 	holdReversed = "reversed"
@@ -107,10 +108,11 @@ func storedEvent(ctx context.Context, q *db.Queries, h db.Hold, key string, kind
 	return ev, err
 }
 
-// PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation
-// are one conditional UPDATE (INV-4), the last statement before the commit; if it matches no row the whole call,
-// including the new hold row and its event, rolls back. A repeated key returns the stored hold in its current state. A lifecycle that was reversed first
-// (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the original one.
+// PlaceHold reserves amount on a customer account for one lifecycle. The funds check and the reservation are one
+// conditional UPDATE (INV-4), the last statement before the commit; if it matches no row the whole call, including the
+// new hold row and its event, rolls back. A repeated key returns the stored hold in its current state. A lifecycle
+// that was reversed first (a tombstone, or a fully released hold) fails with LIFECYCLE_REVERSED unless the key is the
+// original one.
 func (l *Ledger) PlaceHold(ctx context.Context, req *ledgerv1.PlaceHoldRequest) (*ledgerv1.PlaceHoldResponse, error) {
 	accountID, amount, err := validatePlace(req)
 	if err != nil {
@@ -173,7 +175,13 @@ func placeHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.Pla
 		AccountID: accountID, LifecycleID: req.GetLifecycleId(), AmountMinor: amount, ExpiresAt: req.GetExpiresAt().AsTime(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return existingForPlace(ctx, q, req.GetLifecycleId(), req.GetIdempotencyKey())
+		// An increment void that overtook this authorization left a pending row: the hold takes it over, keeping its tombstone.
+		hold, err = q.ActivatePendingHold(ctx, db.ActivatePendingHoldParams{
+			AccountID: accountID, LifecycleID: req.GetLifecycleId(), AmountMinor: amount, ExpiresAt: req.GetExpiresAt().AsTime(),
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return existingForPlace(ctx, q, req.GetLifecycleId(), req.GetIdempotencyKey())
+		}
 	}
 	if err != nil {
 		return db.Hold{}, err
@@ -252,7 +260,7 @@ func validateIncrement(req *ledgerv1.IncrementHoldRequest) (int64, error) {
 
 func incrementHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.IncrementHoldRequest, amount int64) (db.Hold, error) {
 	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && hold.Status == holdPending {
 		return hold, errNoHold
 	}
 	if err != nil {
@@ -291,9 +299,10 @@ func incrementHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1
 
 // ReleaseHold gives funds back in one of four ways, chosen by what exists:
 //   - no hold, no increment_key: a tombstone hold (status reversed) that makes a later PlaceHold fail;
-//   - no hold, increment_key set: nothing to release and nothing to block (ADR 0018), so it succeeds with no hold;
-//   - increment_key empty: a full release (amount 0, or at least the remaining held: status reversed) or a
-//     partial one (the hold stays active);
+//   - no hold, increment_key set: a pending row that holds nothing and carries the increment's tombstone, so the late
+//     base PlaceHold still lands (it takes the row over) and the late IncrementHold fails; the reply names no hold;
+//   - increment_key empty: a full release (amount 0, or at least the remaining held: status reversed; a pending row
+//     becomes a tombstone) or a partial one (the hold stays active);
 //   - increment_key set: only that increment's stored amount comes back; if the increment never landed, a
 //     tombstone event under its key makes a late IncrementHold fail. An increment is voided once per hold
 //     (ADR 0037): a later void under another release key returns the hold as it is, even when it has ended.
@@ -314,7 +323,7 @@ func (l *Ledger) ReleaseHold(ctx context.Context, req *ledgerv1.ReleaseHoldReque
 		return nil, err
 	}
 	resp := &ledgerv1.ReleaseHoldResponse{}
-	if hold != nil {
+	if hold != nil && hold.Status != holdPending {
 		resp.Hold = holdProto(*hold)
 	}
 	return resp, nil
@@ -333,24 +342,22 @@ func validateRelease(req *ledgerv1.ReleaseHoldRequest) error {
 func releaseHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.ReleaseHoldRequest) (*db.Hold, error) {
 	hold, err := q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 	if errors.Is(err, pgx.ErrNoRows) {
+		status := holdReversed
 		if req.GetIncrementKey() != "" {
-			// shortcut: a void that overtakes both the base hold and its increment leaves no trace, so a late
-			// increment after a late base hold still lands, upgrade: a tombstone that needs no hold row (schema decision).
-			return nil, nil
+			status = holdPending // voidIncrement below writes the increment's tombstone on it
 		}
-		hold, err = q.InsertTombstoneHold(ctx, db.InsertTombstoneHoldParams{AccountID: tombstoneAccountID, LifecycleID: req.GetLifecycleId()})
-		if err == nil {
+		hold, err = q.InsertTombstoneHold(ctx, db.InsertTombstoneHoldParams{AccountID: tombstoneAccountID, LifecycleID: req.GetLifecycleId(), Status: status})
+		switch {
+		case err == nil && status == holdReversed:
 			claimed, err := claim(ctx, q, hold.ID, req.GetIdempotencyKey(), eventReverse, 0)
 			if err == nil && !claimed {
 				err = errKeyReused
 			}
 			return &hold, err
+		case errors.Is(err, pgx.ErrNoRows):
+			// Another call created the hold while this one waited on the unique index; it has committed, so lock it.
+			hold, err = q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		// Another call created the hold while this one waited on the unique index; it has committed, so lock it.
-		hold, err = q.LockHoldByLifecycle(ctx, req.GetLifecycleId())
 		if err != nil {
 			return nil, err
 		}
@@ -374,10 +381,10 @@ func releaseHold(ctx context.Context, q *db.Queries, ev *events, req *ledgerv1.R
 		}
 		return &hold, nil
 	}
-	if hold.Status != holdActive {
+	if hold.Status != holdActive && hold.Status != holdPending {
 		return nil, errNotActive
 	}
-	if amount == hold.HeldMinor {
+	if amount == hold.HeldMinor { // a pending row holds 0, so it always ends here, as a tombstone
 		hold, err = q.ReverseHold(ctx, hold.ID)
 	} else {
 		hold, err = q.DecreaseHold(ctx, db.DecreaseHoldParams{ID: hold.ID, AmountMinor: amount})

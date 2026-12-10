@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	pourv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/kafka"
@@ -51,98 +52,62 @@ func wantRecord(t *testing.T, d harness.Day, lifecycleID, kind string, amountMin
 	return r
 }
 
-func wantNoHolds(t *testing.T, cust harness.Customer) {
+// played funds an account and, unless the scenario brings its own cards, a card as the scenario needs, and plays it: the
+// steps of apps/drizzlectl/scenarios, which check the codes, that each day closes, and the balances and holds the
+// customer sees after each step. The tests add what only the test stack can read: pour's clearing records, the
+// exception events, the ledger and the trial balance.
+func played(t *testing.T, sc scenarios.Scenario) scenarios.Result {
 	t.Helper()
-	if holds := stack.Holds(t, cust); len(holds) != 0 {
-		t.Errorf("holds %+v, want none", holds)
+	if !sc.NoCard {
+		cust, c := funded(t, sc.Funding)
+		return stack.Play(t, sc, cust, c)
 	}
+	cust := stack.NewCustomer(t)
+	if sc.Funding > 0 {
+		stack.Fund(t, cust, sc.Funding)
+	}
+	return stack.Play(t, sc, cust, harness.Card{})
 }
 
 // Tip: $4.50 authorized and $5.40 cleared posts $5.40 and ends the hold. The tap is approved and the record is posted,
 // so nothing is declined.
 func TestScenario_Tip(t *testing.T) {
-	cust, c := funded(t, 10000)
-	tap := tapped(t, c, 450)
-	wantBalance(t, cust, 10000, 450)
-	stack.Capture(t, tap.LifecycleID, 540, true)
-
-	d := closedDay(t)
-	wantRecord(t, d, tap.LifecycleID, "purchase", 540, "matched")
-	wantBalance(t, cust, 9460, 0)
-	wantNoHolds(t, cust)
+	res := played(t, scenarios.Tip)
+	wantRecord(t, res.Days[0], res.LifecycleID, "purchase", 540, "matched")
 }
 
 // Incremental: $100.00 plus a $50.00 increment is one hold of $150.00; clearing $142.00 posts $142.00 and releases the hold.
 func TestScenario_Incremental(t *testing.T) {
-	cust, c := funded(t, 20000)
-	base := tapped(t, c, 10000)
-	if code := stack.Increment(t, base.LifecycleID, c, 5000, coffeeShop, "5814"); code != "00" {
-		t.Fatalf("increment answered %q, want 00", code)
-	}
-	wantBalance(t, cust, 20000, 15000)
-	if holds := stack.Holds(t, cust); len(holds) != 1 || holds[0].HeldMinor != 15000 || holds[0].LifecycleID != base.LifecycleID {
-		t.Fatalf("holds %+v, want one of $150.00 on lifecycle %s", holds, base.LifecycleID)
-	}
-	stack.Capture(t, base.LifecycleID, 14200, true)
-
-	d := closedDay(t)
-	wantRecord(t, d, base.LifecycleID, "purchase", 14200, "matched")
-	wantBalance(t, cust, 5800, 0)
-	wantNoHolds(t, cust)
+	res := played(t, scenarios.Incremental)
+	wantRecord(t, res.Days[0], res.LifecycleID, "purchase", 14200, "matched")
 }
 
 // splitShipment clears $60.00 in two shipments on two days: $25.00 not final leaves $35.00 held, $35.00 final leaves none.
 func splitShipment(t *testing.T) {
 	t.Helper()
-	cust, c := funded(t, 10000)
-	tap := tapped(t, c, 6000)
-	stack.Capture(t, tap.LifecycleID, 2500, false)
-
-	d1 := closedDay(t)
-	wantRecord(t, d1, tap.LifecycleID, "purchase", 2500, "matched")
-	wantBalance(t, cust, 7500, 3500)
-	if holds := stack.Holds(t, cust); len(holds) != 1 || holds[0].HeldMinor != 3500 {
-		t.Errorf("holds %+v after the first shipment, want one of $35.00", holds)
-	}
-
-	stack.Capture(t, tap.LifecycleID, 3500, true)
-	d2 := closedDay(t)
-	wantRecord(t, d2, tap.LifecycleID, "purchase", 3500, "matched")
-	wantBalance(t, cust, 4000, 0)
-	wantNoHolds(t, cust)
+	res := played(t, scenarios.SplitShipment)
+	wantRecord(t, res.Days[0], res.LifecycleID, "purchase", 2500, "matched")
+	wantRecord(t, res.Days[1], res.LifecycleID, "purchase", 3500, "matched")
 }
 
 func TestScenario_SplitShipment(t *testing.T) { splitShipment(t) }
 
 // Force post: a clearing record for a card nobody authorized posts $12.00 and raises a force_post exception.
 func TestScenario_ForcePost(t *testing.T) {
-	cust, c := funded(t, 10000)
 	events := exceptionsFrom(t)
-	fp := stack.ForcePost(t, c, 1200, "5814", coffeeShop)
-
-	d := closedDay(t)
-	wantRecord(t, d, fp.LifecycleID, "purchase", 1200, "force_post")
-	wantBalance(t, cust, 8800, 0)
-	if ev := events.await(t, "force_post", fp.LifecycleID); ev.GetBusinessDate() != d.BusinessDate {
+	res := played(t, scenarios.ForcePost)
+	d := res.Days[0]
+	wantRecord(t, d, res.LifecycleID, "purchase", 1200, "force_post")
+	if ev := events.await(t, "force_post", res.LifecycleID); ev.GetBusinessDate() != d.BusinessDate {
 		t.Errorf("force_post exception for %s, want the closed date %s", ev.GetBusinessDate(), d.BusinessDate)
 	}
 }
 
 // Hold expiry: a $20.00 hold survives seven closes and expires at the eighth, and the funds are available again.
 func TestScenario_HoldExpiry(t *testing.T) {
-	cust, c := funded(t, 10000)
-	tapped(t, c, 2000)
-	wantBalance(t, cust, 10000, 2000)
-
-	stack.CloseDays(t, 7)
-	wantBalance(t, cust, 10000, 2000)
-	if holds := stack.Holds(t, cust); len(holds) != 1 {
-		t.Fatalf("holds %+v after seven closes, want the hold still there", holds)
+	if res := played(t, scenarios.HoldExpiry); len(res.Days) != 8 {
+		t.Errorf("%d days closed, want 8", len(res.Days))
 	}
-
-	stack.CloseDays(t, 1)
-	wantBalance(t, cust, 10000, 0)
-	wantNoHolds(t, cust)
 }
 
 // withInterchange sets network-sim's interchange mode for the test and puts back "off", the mode every run starts in.
@@ -161,24 +126,14 @@ func wantDayNet(t *testing.T, d harness.Day, want int64) {
 }
 
 // Refund: a $5.40 purchase earns 12 cents of interchange under the rule table (small ticket, 1.55% + 4 cents). A $5.40
-// refund of it credits the customer $5.40, takes the 12 cents back, and takes $5.28 off the day's net.
+// refund of it credits the customer $5.40, takes the 12 cents back, and takes $5.28 off the day's net. The steps set
+// the rule table, check both days' nets and put the mode back.
 func TestScenario_Refund(t *testing.T) {
-	withInterchange(t, "rules")
-	cust, c := funded(t, 10000)
-	tap := tapped(t, c, 540)
-	stack.Capture(t, tap.LifecycleID, 540, true)
-	bought := closedDay(t)
-	wantBalance(t, cust, 9460, 0)
-	wantDayNet(t, bought, 528)
-
-	stack.Refund(t, tap.LifecycleID, 540)
-	refunded := closedDay(t)
-	refund := stack.RecordFor(t, refunded.BusinessDate, tap.LifecycleID)
+	res := played(t, scenarios.Refund)
+	refund := stack.RecordFor(t, res.Days[1].BusinessDate, res.LifecycleID)
 	if refund.GetKind() != "refund" || refund.GetStatus() != "posted" || refund.GetAmountMinor() != 540 || refund.GetInterchangeMinor() != 12 || refund.GetLedgerTransactionId() == "" {
 		t.Errorf("refund record %+v, want a posted refund of 540 taking back 12", refund)
 	}
-	wantBalance(t, cust, 10000, 0)
-	wantDayNet(t, refunded, -528)
 	if tb := stack.TrialBalance(t); !tb.Balanced {
 		t.Errorf("trial balance %+v after the refund, want balanced (INV-2)", tb)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
@@ -75,6 +76,51 @@ func (s *Service) CloseDay(ctx context.Context, req *pourv1.CloseDayRequest) (*p
 		return nil, internal("close day", err)
 	}
 	return &pourv1.CloseDayResponse{Batch: batchOf(b)}, nil
+}
+
+// CloseNow runs the CloseNow workflow under the nominal time's workflow ID and waits for the date it closed. As in
+// CloseDay, Temporal hands back the running or completed run for that ID, so a repeat cuts once and answers alike; a
+// deadline that passes first leaves the run going, and the caller's retry joins it.
+func (s *Service) CloseNow(ctx context.Context, req *pourv1.CloseNowRequest) (*pourv1.CloseNowResponse, error) {
+	ts := req.GetNominalTime()
+	if !ts.IsValid() || ts.GetSeconds() <= 0 { // unset, or the proto default of 1970
+		return nil, status.Error(codes.InvalidArgument, "nominal_time is required")
+	}
+	// The cut key holds whole seconds, so the workflow does too: two times in one second are one close.
+	nominal := ts.AsTime().UTC().Truncate(time.Second)
+	run, err := s.temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                    dayclose.CloseNowWorkflowID(nominal),
+		TaskQueue:             s.taskQueue,
+		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, dayclose.CloseNow, nominal)
+	if err != nil {
+		slog.Warn("pour: start close now", "nominal_time", nominal, "err", err)
+		return nil, status.Error(codes.Unavailable, "could not start the close; retry")
+	}
+	var date string
+	if err := run.Get(ctx, &date); err != nil {
+		slog.Warn("pour: close now", "nominal_time", nominal, "err", err)
+		return nil, status.Error(codes.Unavailable, "the close has not started yet; retry with the same nominal time")
+	}
+	return &pourv1.CloseNowResponse{BusinessDate: date, WorkflowId: dayclose.WorkflowID(date)}, nil
+}
+
+// GetCloseSchedule describes the daily-close schedule; a schedule Temporal does not have is none.
+func (s *Service) GetCloseSchedule(ctx context.Context, _ *pourv1.GetCloseScheduleRequest) (*pourv1.GetCloseScheduleResponse, error) {
+	d, err := s.temporal.ScheduleClient().GetHandle(ctx, dayclose.ScheduleID).Describe(ctx)
+	var none *serviceerror.NotFound
+	if errors.As(err, &none) {
+		return &pourv1.GetCloseScheduleResponse{}, nil
+	}
+	if err != nil {
+		slog.Warn("pour: describe the daily-close schedule", "err", err)
+		return nil, status.Error(codes.Unavailable, "could not read the daily-close schedule; retry")
+	}
+	out := &pourv1.GetCloseScheduleResponse{Scheduled: true, Paused: d.Schedule.State != nil && d.Schedule.State.Paused}
+	if next := d.Info.NextActionTimes; len(next) > 0 && !out.Paused {
+		out.NextCloseTime = timestamppb.New(next[0])
+	}
+	return out, nil
 }
 
 // GetBatch returns the date's batch, or NotFound when the date was never closed.
@@ -248,13 +294,21 @@ func signalUnavailable(businessDate string, err error) error {
 	return status.Error(codes.Unavailable, "could not signal the day close; retry")
 }
 
-// ListClearingRecords returns the records of the date's accepted file in seq order.
+// ListClearingRecords returns the records of the date's accepted file in seq order, or, with a lifecycle, that
+// payment's records from every accepted file (the date then narrows them). Without a lifecycle the date is required.
 func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClearingRecordsRequest) (*pourv1.ListClearingRecordsResponse, error) {
-	date, err := parseDate(req.GetBusinessDate())
-	if err != nil {
-		return nil, err
+	var params db.ListAcceptedRecordsParams
+	if lc := req.GetLifecycleId(); lc != "" {
+		params.LifecycleID = &lc
 	}
-	rows, err := db.New(s.pool).ListAcceptedRecords(ctx, date)
+	if d := req.GetBusinessDate(); d != "" || params.LifecycleID == nil {
+		date, err := parseDate(d)
+		if err != nil {
+			return nil, err
+		}
+		params.BusinessDate = pgtype.Date{Time: date, Valid: true}
+	}
+	rows, err := db.New(s.pool).ListAcceptedRecords(ctx, params)
 	if err != nil {
 		return nil, internal("list clearing records", err)
 	}
@@ -263,7 +317,7 @@ func (s *Service) ListClearingRecords(ctx context.Context, req *pourv1.ListClear
 		out[i] = &pourv1.ClearingRecord{
 			FileId: r.FileID.String(), Seq: r.Seq, LifecycleId: r.LifecycleID, Kind: r.Kind, AmountMinor: r.AmountMinor,
 			Currency: r.Currency, InterchangeMinor: r.InterchangeMinor, Final: r.Final, Status: r.Status,
-			MatchKind: deref(r.MatchKind), LedgerTransactionId: deref(r.LedgerTxID),
+			MatchKind: deref(r.MatchKind), LedgerTransactionId: deref(r.LedgerTxID), BusinessDate: r.BusinessDate.Format(dateLayout),
 		}
 	}
 	return &pourv1.ListClearingRecordsResponse{Records: out}, nil

@@ -35,6 +35,8 @@ Every committed host ends in the placeholder suffix `localhost`. The install rep
 
 The rule: a repo writes only its own Secrets, never another repo's. A value two repos share (below) is copied by the install, not by either repo's manifests.
 
+`make hosted-secrets` never rewrites an existing `pg.env`, so a file written before a key was added lacks it: `DRIZZLE_RECON_METRICS_PG_PASSWORD` (recon's `pg_monitor`-only login for the replication slot gauges) arrived after the first files. Add the line with a random value before installing. Postgres runs its init scripts only on a new data volume, so on an older volume run `deploy/compose/postgres/init/12-metrics-role.sh` once in the Postgres container; until then recon runs and its slot gauges report nothing.
+
 ## Ingress path ownership
 
 - Each repo's manifests route only its own hosts, except Shop3's: its base has no Ingress (its ADR 0041), so the install creates the one for `shop.<domain>`. The table below still lists Shop3 as the owner of that row, and `test/k8s` checks the Ingress the install creates against it.
@@ -93,6 +95,7 @@ Each repo resets its own demo data; none touches another's databases. The times 
 | 02:00 | `demo-reset`: Drizzle's demo databases dropped and created again, then Ada's story seeded (`deploy/hosted/jobs`) | Drizzle |
 | 03:00 | Allowance's reset of its own schema. After Drizzle's, so no Allowance row outlives the Drizzle accounts it points at by more than an hour | Allowance |
 | 04:00 | `demo-load`: taps on Ada's card through network-sim's load generator | Drizzle |
+| 05:00 | The daily close: pour's `daily-close` Temporal schedule (`DRIZZLE_POUR_CLOSE_SCHEDULE`) cuts the day and settles it, the load's taps included (ADR 0126) | Drizzle |
 
 Drizzle's reset drops only the databases its Postgres init script creates. Shop3's `shop3` database is not on that list.
 

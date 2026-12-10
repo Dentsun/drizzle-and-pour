@@ -48,6 +48,23 @@ type fakePour struct {
 	down                       bool
 	resumes, retries, resolves int
 	retryKeys, resolveKeys     []string
+	records                    []*pourv1.ClearingRecord
+	recordAsks                 []*pourv1.ListClearingRecordsRequest
+	closeNominals              []time.Time
+	schedule                   *pourv1.GetCloseScheduleResponse // nil answers Unavailable
+}
+
+func (p *fakePour) ListClearingRecords(_ context.Context, in *pourv1.ListClearingRecordsRequest, _ ...grpc.CallOption) (*pourv1.ListClearingRecordsResponse, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recordAsks = append(p.recordAsks, in)
+	out := &pourv1.ListClearingRecordsResponse{}
+	for _, r := range p.records {
+		if r.GetLifecycleId() == in.GetLifecycleId() {
+			out.Records = append(out.Records, r)
+		}
+	}
+	return out, nil
 }
 
 func (p *fakePour) set(b *pourv1.Batch) {
@@ -72,6 +89,11 @@ func (p *fakePour) ListBatches(_ context.Context, in *pourv1.ListBatchesRequest,
 	defer p.mu.Unlock()
 	if p.down {
 		return nil, status.Error(codes.Unavailable, "connection refused")
+	}
+	from, errFrom := time.Parse(time.DateOnly, in.GetFrom())
+	to, errTo := time.Parse(time.DateOnly, in.GetTo())
+	if errFrom != nil || errTo != nil || to.Before(from) || to.Sub(from) > 366*24*time.Hour {
+		return nil, status.Error(codes.InvalidArgument, "the range pour accepts is at most 366 days, from before to")
 	}
 	out := &pourv1.ListBatchesResponse{}
 	for d, b := range p.batches {
@@ -142,6 +164,9 @@ func (l *fakeLedger) ListHolds(_ context.Context, in *ledgerv1.ListHoldsRequest,
 	l.asked = append(l.asked, in)
 	var out []*ledgerv1.Hold
 	for _, h := range l.holds {
+		if in.GetLifecycleId() != "" && h.GetLifecycleId() != in.GetLifecycleId() {
+			continue
+		}
 		if in.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_UNSPECIFIED || h.GetStatus() == in.GetStatus() {
 			out = append(out, h)
 		}
@@ -158,12 +183,22 @@ type fakeRecon struct {
 	mu         sync.Mutex
 	exceptions []*reconv1.Exception
 	resolved   map[string]string // note by key
+	runs       map[string]*reconv1.ReconRun
+}
+
+func (r *fakeRecon) GetRun(_ context.Context, in *reconv1.GetRunRequest, _ ...grpc.CallOption) (*reconv1.GetRunResponse, error) {
+	run, ok := r.runs[in.GetBusinessDate()]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "no run for this business date")
+	}
+	return &reconv1.GetRunResponse{Run: run}, nil
 }
 
 func (r *fakeRecon) ListExceptions(_ context.Context, in *reconv1.ListExceptionsRequest, _ ...grpc.CallOption) (*reconv1.ListExceptionsResponse, error) {
 	out := &reconv1.ListExceptionsResponse{}
 	for _, e := range r.exceptions {
-		if in.GetStatus() == "" || e.GetStatus() == in.GetStatus() {
+		if (in.GetStatus() == "" || e.GetStatus() == in.GetStatus()) &&
+			(in.GetLifecycleId() == "" || strings.Contains(e.GetDetail(), in.GetLifecycleId())) {
 			out.Exceptions = append(out.Exceptions, e)
 		}
 	}
@@ -180,25 +215,27 @@ func (r *fakeRecon) ResolveException(_ context.Context, in *reconv1.ResolveExcep
 }
 
 type opsRig struct {
-	t      *testing.T
-	pour   *fakePour
-	ledger *fakeLedger
-	recon  *fakeRecon
-	auth   string
-	now    time.Time
-	web    http.Handler
+	t       *testing.T
+	pour    *fakePour
+	ledger  *fakeLedger
+	recon   *fakeRecon
+	network *fakeNetwork
+	auth    string
+	now     time.Time
+	web     http.Handler
 }
 
 func newOpsRig(t *testing.T, auth, explorer string) *opsRig {
 	t.Helper()
 	g := &opsRig{t: t, auth: auth, now: testNow,
-		pour:   &fakePour{batches: map[string]*pourv1.Batch{}},
-		ledger: &fakeLedger{trial: &ledgerv1.TrialBalanceResponse{}},
-		recon:  &fakeRecon{resolved: map[string]string{}},
+		pour:    &fakePour{batches: map[string]*pourv1.Batch{}},
+		ledger:  &fakeLedger{trial: &ledgerv1.TrialBalanceResponse{}},
+		recon:   &fakeRecon{resolved: map[string]string{}, runs: map[string]*reconv1.ReconRun{}},
+		network: &fakeNetwork{payouts: map[string][]ops.Payout{}},
 	}
 	h, err := web.New(web.Deps{
 		AccountsURL: "http://127.0.0.1:8090", BankSimURL: "http://127.0.0.1:9161", Now: func() time.Time { return g.now },
-		Ops: &ops.Clients{Ledger: g.ledger, Pour: g.pour, Recon: g.recon}, OpsAuth: auth, ExplorerURL: explorer,
+		Ops: &ops.Clients{Ledger: g.ledger, Pour: g.pour, Recon: g.recon, Network: g.network}, OpsAuth: auth, ExplorerURL: explorer,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -472,6 +509,27 @@ func TestOps_Days_ShowEachBlockedDayItsWayOut(t *testing.T) {
 	before(t, body, "2026-12-05", "2026-12-01")
 }
 
+// Each Close the day now moves network-sim's business date one day on, so a second close in a day is dated tomorrow.
+func TestOps_Days_ListTheNewestDatesIncludingFutureDatedCloses(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	day := func(offset int) string { return testNow.AddDate(0, 0, offset).Format(time.DateOnly) }
+	for offset := -29; offset <= 2; offset++ {
+		b := blocked("")
+		b.BusinessDate, b.Status = day(offset), "settled"
+		g.pour.set(b)
+	}
+	body := g.do("GET", "/ops/days", nil).Body.String()
+	mustContain(t, body, `id="day-`+day(2)+`"`)
+	mustContain(t, body, `id="day-`+day(1)+`"`)
+	before(t, body, `id="day-`+day(2)+`"`, `id="day-`+day(0)+`"`)
+	for _, gone := range []string{day(-29), day(-28)} {
+		if strings.Contains(body, `id="day-`+gone+`"`) {
+			t.Errorf("%s shown; want only the newest 30 dates", gone)
+		}
+	}
+	mustContain(t, body, `id="day-`+day(-27)+`"`)
+}
+
 func TestOps_Days_LinkTheHashToTheExplorerWhenSet(t *testing.T) {
 	g := newOpsRig(t, "", "https://explorer.example/")
 	g.pour.set(blocked("liquidity_shortfall"))
@@ -555,6 +613,83 @@ func TestOps_Timeline_ListsTheNewestPaymentsWithTheirStage(t *testing.T) {
 	before(t, body, "lc-new", "lc-old")
 	if len(g.ledger.asked) != 1 || !g.ledger.asked[0].GetNewestFirst() {
 		t.Fatalf("ListHolds asked %v, want one newest-first page", g.ledger.asked)
+	}
+}
+
+// stagesOf reads the done flags of one payment's row, in page order, from the chips after its lifecycle ID.
+var stageChip = regexp.MustCompile(`<li class="chip" data-done="(true|false)">(?:✓ )?([A-Za-z]+)</li>`)
+
+func stagesOf(t *testing.T, body, lifecycle, next string) string {
+	t.Helper()
+	i := strings.Index(body, lifecycle)
+	if i < 0 {
+		t.Fatalf("no row for %s in: %s", lifecycle, body)
+	}
+	seg := body[i:]
+	if j := strings.Index(seg, next); next != "" && j > 0 {
+		seg = seg[:j]
+	}
+	var out []string
+	for _, m := range stageChip.FindAllStringSubmatch(seg, -1) {
+		if m[1] == "true" {
+			out = append(out, m[2])
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func TestTimeline_ShowsFiveStagesFromStoredRows(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	captured := ledgerv1.HoldStatus_HOLD_STATUS_CAPTURED
+	at := timestamppb.New(testNow.Add(-time.Hour))
+	hold := func(lc string, st ledgerv1.HoldStatus) *ledgerv1.Hold {
+		return &ledgerv1.Hold{Id: "h-" + lc, LifecycleId: lc, Status: st, CreatedAt: at, UpdatedAt: at}
+	}
+	posted := func(lc, date, status string) *pourv1.ClearingRecord {
+		return &pourv1.ClearingRecord{FileId: "f", Seq: 1, LifecycleId: lc, Kind: "purchase", Status: status, BusinessDate: date}
+	}
+	g.ledger.holds = []*ledgerv1.Hold{
+		hold("lc-all", captured), hold("lc-flagged", captured), hold("lc-unsettled", captured), hold("lc-unposted", captured),
+		hold("lc-uncleared", captured), hold("lc-authorized", ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE), hold("lc-reversed", ledgerv1.HoldStatus_HOLD_STATUS_REVERSED),
+		hold("lc-split", ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE), hold("lc-late", ledgerv1.HoldStatus_HOLD_STATUS_EXPIRED),
+	}
+	g.pour.records = []*pourv1.ClearingRecord{
+		posted("lc-all", opsDay, "posted"), posted("lc-flagged", opsDay, "posted"), posted("lc-unsettled", "2026-12-06", "posted"),
+		posted("lc-unposted", opsDay, "unknown_card"), posted("lc-split", "2026-12-06", "posted"), posted("lc-late", "2026-12-06", "posted"),
+	}
+	g.pour.set(&pourv1.Batch{BusinessDate: opsDay, Status: "settled"})
+	g.pour.set(&pourv1.Batch{BusinessDate: "2026-12-06", Status: "computed"})
+	g.recon.runs[opsDay] = &reconv1.ReconRun{BusinessDate: opsDay, RunNo: 1}
+	g.recon.exceptions = []*reconv1.Exception{
+		{Id: "ex-1", BusinessDate: opsDay, Type: "unmatched_clearing", Ref: "f:1", Detail: "lifecycle lc-flagged: no ledger transaction", Status: "open"},
+		{Id: "ex-2", BusinessDate: opsDay, Type: "unmatched_clearing", Ref: "f:2", Detail: "lifecycle lc-all: fixed", Status: "resolved"},
+	}
+
+	body := g.do("GET", "/ops/timeline", nil).Body.String()
+	order := []string{"lc-all", "lc-flagged", "lc-unsettled", "lc-unposted", "lc-uncleared", "lc-authorized", "lc-reversed", "lc-split", "lc-late", ""}
+	for i, want := range map[string]string{
+		"lc-all":        "Authorized,Captured,Cleared,Settled,Reconciled",
+		"lc-flagged":    "Authorized,Captured,Cleared,Settled",
+		"lc-unsettled":  "Authorized,Captured,Cleared",
+		"lc-unposted":   "Authorized,Captured",
+		"lc-uncleared":  "Authorized,Captured",
+		"lc-authorized": "Authorized",
+		"lc-reversed":   "Authorized",
+		// A split shipment clears while its hold is active, and a late clearing posts against an expired hold.
+		"lc-split": "Authorized,Cleared",
+		"lc-late":  "Authorized,Cleared",
+	} {
+		next := order[slices.Index(order, i)+1]
+		if got := stagesOf(t, body, i, next); got != want {
+			t.Errorf("%s reached %q, want %q", i, got, want)
+		}
+	}
+	mustContain(t, body, "Reversed")
+	if strings.Contains(body, "Expired") {
+		t.Error("a payment that cleared late is shown as Expired, not as what it reached")
+	}
+	if n := len(g.pour.recordAsks); n != len(g.ledger.holds) {
+		t.Errorf("pour asked %d times, want once per payment (%d)", n, len(g.ledger.holds))
 	}
 }
 

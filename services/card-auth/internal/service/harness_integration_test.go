@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	moov "github.com/moov-io/iso8583"
 	gootel "go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -81,7 +82,7 @@ func newEnvAt(t *testing.T, funds int64, opts Options, clk clock.Clock) *env {
 	database := cardauthtest.New(t)
 	policy, policyClient := cardauthtest.StartFakePolicy(t)
 	ledger, ledgerClient := cardauthtest.StartFakeLedger(t, funds)
-	h, err := New(database.AppPool(2), clk, policyClient, ledgerClient, opts)
+	h, err := New(database.AppPool(2), database.AppPool(2), clk, policyClient, ledgerClient, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +92,22 @@ func newEnvAt(t *testing.T, funds int64, opts Options, clk clock.Clock) *env {
 	}
 	t.Cleanup(srv.Close)
 	return &env{t: t, h: h, srv: srv, db: database, policy: policy, ledger: ledger, policyClient: policyClient, ledgerClient: ledgerClient, opts: opts}
+}
+
+// warmMarkPool connects the mark pool ahead, as card-auth's main does: a mark budget is too short to dial.
+func (e *env) warmMarkPool() {
+	e.t.Helper()
+	var warm []*pgxpool.Conn
+	for range e.h.markPool.Config().MaxConns {
+		c, err := e.h.markPool.Acquire(context.Background())
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		warm = append(warm, c)
+	}
+	for _, c := range warm {
+		c.Release()
+	}
 }
 
 func (e *env) client() *iso8583.Client {

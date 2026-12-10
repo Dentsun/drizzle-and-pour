@@ -1,9 +1,7 @@
 package web
 
 import (
-	"cmp"
 	"fmt"
-	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -71,38 +69,6 @@ func setAside(subs []subaccount) int64 {
 	return sum
 }
 
-// sortByAvailable puts the largest Available first; a sub-account without a balance goes last.
-func sortByAvailable(subs []subaccount) {
-	available := func(a subaccount) int64 {
-		if a.Balance == nil {
-			return math.MinInt64
-		}
-		return a.Balance.Available
-	}
-	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(available(b), available(a)) })
-}
-
-// sortByLastUsed puts the most recently used first; a sub-account never used goes last. The sort is stable, so ties keep
-// the order the list came in (newest first).
-func sortByLastUsed(subs []subaccount) {
-	slices.SortStableFunc(subs, func(a, b subaccount) int {
-		switch {
-		case a.LastUsedAt == nil && b.LastUsedAt == nil:
-			return 0
-		case a.LastUsedAt == nil:
-			return 1
-		case b.LastUsedAt == nil:
-			return -1
-		}
-		return b.LastUsedAt.Compare(*a.LastUsedAt)
-	})
-}
-
-// sortByActivity puts the most card transactions in the last seven days first; ties keep the order the list came in.
-func sortByActivity(subs []subaccount) {
-	slices.SortStableFunc(subs, func(a, b subaccount) int { return cmp.Compare(b.Transactions7d, a.Transactions7d) })
-}
-
 // shelfFoot is the line under a shelf card: the week's transaction count when the sort is Most active, else when the
 // sub-account was last used.
 func shelfFoot(a subaccount, sort string, now time.Time) string {
@@ -121,18 +87,6 @@ func shelfFoot(a subaccount, sort string, now time.Time) string {
 // cardMask is a card as the pages show it: the last four digits behind a mask.
 func cardMask(c *cardSummary) string { return "•••• " + c.Last4 }
 
-// sortSubaccounts orders a list by the sort a page asked for; newest, the order accounts-api lists them in, changes nothing.
-func sortSubaccounts(subs []subaccount, sort string) {
-	switch sort {
-	case "balance":
-		sortByAvailable(subs)
-	case "recent":
-		sortByLastUsed(subs)
-	case "active":
-		sortByActivity(subs)
-	}
-}
-
 // statusLabel names a sub-account state that is not the normal one; active has no label.
 func statusLabel(status string) string {
 	if status == "active" || status == "" {
@@ -149,7 +103,6 @@ type activityRow struct {
 	at                              time.Time
 }
 
-// shortcut: postings name no sub-account; title transfers by sub-account name when the page has the list.
 func holdRow(h hold, now time.Time) activityRow {
 	title := "Card payment"
 	if h.MerchantName != "" {
@@ -158,8 +111,18 @@ func holdRow(h hold, now time.Time) activityRow {
 	return activityRow{Title: title, When: when(h.CreatedAt, now), Expires: expiresIn(h.ExpiresAt, now), Ref: h.LifecycleID, Amount: -h.Held, Hold: true, at: h.CreatedAt}
 }
 
-func postingRow(p posting, now time.Time) activityRow {
+// postingRow is one posting. names maps sub-account ids to names, so a transfer says which sub-account it moved money
+// to or from; one the map lacks keeps the plain wording.
+func postingRow(p posting, now time.Time, names map[string]string) activityRow {
 	title, kind := postingLabel(p.Type)
+	if name := names[p.SubaccountID]; name != "" {
+		switch p.Type {
+		case "subaccount_allocate":
+			title = "Moved to " + name
+		case "subaccount_return":
+			title = "Returned from " + name
+		}
+	}
 	if p.MerchantName != "" {
 		switch p.Type {
 		case "capture", "clearing":
@@ -200,8 +163,9 @@ func postingLabel(typ string) (title, kind string) {
 	return words, words
 }
 
-// activityRows merges holds and postings created at or after since, newest first.
-func activityRows(a activity, since, now time.Time) []activityRow {
+// activityRows merges the holds and postings created at or after since, newest first; a zero since keeps all. accounts-api
+// kept the postings whose business date is in the range's days, and that can start earlier than since, so they are cut here too.
+func activityRows(a activity, since, now time.Time, names map[string]string) []activityRow {
 	var rows []activityRow
 	for _, h := range a.Holds {
 		if !h.CreatedAt.Before(since) {
@@ -210,17 +174,17 @@ func activityRows(a activity, since, now time.Time) []activityRow {
 	}
 	for _, p := range a.Transactions {
 		if !p.CreatedAt.Before(since) {
-			rows = append(rows, postingRow(p, now))
+			rows = append(rows, postingRow(p, now, names))
 		}
 	}
 	slices.SortStableFunc(rows, func(x, y activityRow) int { return y.at.Compare(x.at) })
 	return rows
 }
 
-// when is a time as the rows show it, in UTC: "Today, 17:04", "Yesterday, 11:12", "Dec 3, 14:22".
-// shortcut: UTC for everyone (the page says so); use the viewer's time zone when the dashboard learns it.
+// when is a time as the rows show it, in the zone of now: "Today, 17:04", "Yesterday, 11:12", "Dec 3, 14:22". The
+// customer's pages pass a now in the viewer's zone (nowFor), the ops pages one in UTC.
 func when(t, now time.Time) string {
-	t, now = t.UTC(), now.UTC()
+	t = t.In(now.Location())
 	sameDay := func(a, b time.Time) bool {
 		ay, am, ad := a.Date()
 		by, bm, bd := b.Date()
@@ -252,10 +216,5 @@ func expiresIn(t, now time.Time) string {
 	}
 }
 
-// shown is a list's "Showing X of N"; atLeast says N may be short because the list was cut off.
-func shown(x, n int, atLeast bool) string {
-	if atLeast {
-		return fmt.Sprintf("Showing %d of at least %d", x, n)
-	}
-	return fmt.Sprintf("Showing %d of %d", x, n)
-}
+// shown is a list's "Showing X of N".
+func shown(x, n int) string { return fmt.Sprintf("Showing %d of %d", x, n) }

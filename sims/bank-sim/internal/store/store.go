@@ -44,7 +44,8 @@ func newID(prefix string) string {
 	return prefix + strings.ReplaceAll(uuid.Must(uuid.NewV7()).String(), "-", "")
 }
 
-// Transfer is an inbound transfer as the API reports it. Status is pending until accounts-api acknowledged the webhook.
+// Transfer is an inbound transfer as the API reports it. Status is pending until accounts-api acknowledged the webhook,
+// then delivered, or failed when accounts-api refused it for good.
 type Transfer struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -84,16 +85,31 @@ func (s *Store) inTx(ctx context.Context, fn func(q *db.Queries) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return fn(s.q.WithTx(tx)) })
 }
 
-// status is pending until the delivery was acknowledged; a refused delivery leaves the entry pending too.
+// status is the webhook delivery's state: pending until accounts-api acknowledged it, delivered after a 2xx, failed once
+// accounts-api refused it for good (a 4xx that is not retried).
 func status(ctx context.Context, q *db.Queries, ref string) (string, error) {
-	st, err := q.DeliveryStatus(ctx, ref)
+	return q.DeliveryStatus(ctx, ref)
+}
+
+// TransferState is a stored transfer as a read reports it: the account it funds, its amount and its status.
+type TransferState struct {
+	ID          string    `json:"id"`
+	AccountID   uuid.UUID `json:"account_id"`
+	AmountMinor int64     `json:"amount_minor"`
+	Status      string    `json:"status"`
+}
+
+// GetTransfer reads a transfer and its current status. It writes nothing; an unknown ID is ErrNotFound.
+func (s *Store) GetTransfer(ctx context.Context, id string) (TransferState, error) {
+	t, err := s.q.GetTransfer(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TransferState{}, ErrNotFound
+	}
 	if err != nil {
-		return "", err
+		return TransferState{}, err
 	}
-	if st == "delivered" {
-		return st, nil
-	}
-	return "pending", nil
+	st, err := status(ctx, s.q, id)
+	return TransferState{ID: t.ID, AccountID: t.AccountID, AmountMinor: t.AmountMinor, Status: st}, err
 }
 
 // CreateTransfer records an inbound transfer once per key. created is false for a repeat, which returns the stored

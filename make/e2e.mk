@@ -34,3 +34,14 @@ test-e2e:
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) $(CARD_AUTH_ROOMY) go test -tags e2e -count=1 -v -timeout 25m ./test/e2e/...
 	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) go test -tags e2e -count=1 -v -timeout 10m -run '^TestScenario_RaceLastFunds_AtMostOneApprovalAtProductionBudgets$$' ./test/e2e/...
 endif
+
+# The same-card burst report (the three TestAuth_SameCardBurst_ tests, ADR 0109): twenty taps on one card at card-auth's
+# production budgets (80/20/30 ms, the mark's 250 ms), logged with each tap's trace. The tests skip when any budget
+# variable is set or DRIZZLE_E2E_EXTERNAL=1, which is why neither make test-e2e run reaches them; this target starts
+# card-auth from the defaults, so it needs the host stack and a shell without those variables. It reports, it does not
+# gate latency. Run it on its own: it leaves the stack up like make test-e2e.
+.PHONY: test-burst-report
+test-burst-report:
+	@test -z "$$DRIZZLE_E2E_EXTERNAL$$DRIZZLE_CARD_AUTH_DEADLINE$$DRIZZLE_CARD_AUTH_POLICY_BUDGET$$DRIZZLE_CARD_AUTH_LEDGER_BUDGET$$DRIZZLE_CARD_AUTH_MARK_BUDGET" || { echo "unset DRIZZLE_E2E_EXTERNAL and the DRIZZLE_CARD_AUTH_*_BUDGET and _DEADLINE variables: the burst report needs card-auth's defaults"; exit 1; }
+	$(MAKE) host-stack
+	OTEL_EXPORTER_OTLP_ENDPOINT=$(OTLP_ENDPOINT) go test -tags e2e -count=1 -v -timeout 25m -run '^TestAuth_SameCardBurst_' ./test/e2e/...

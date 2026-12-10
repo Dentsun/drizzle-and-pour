@@ -23,11 +23,11 @@ const (
 
 // markVoid is the one path for a failure that is not a typed refusal. It records void_pending, and only then answers
 // from the row: 91 when the mark took, the stored reply when the completion won the race. If the mark itself fails
-// there is no reply, and the network's retry or the stale takeover picks the message up again.
+// there is no reply, and the network's retry or the stale takeover picks the message up again. It runs on the mark pool.
 func (h *Handler) markVoid(ctx context.Context, msg *moov.Message, r *request) (*moov.Message, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.opts.MarkBudget)
 	defer cancel()
-	q := db.New(h.pool)
+	q := db.New(h.markPool)
 	if _, err := q.MarkVoidPending(ctx, db.MarkVoidPendingParams{DedupeKey: r.key, Now: h.clock.Now()}); err != nil {
 		slog.ErrorContext(ctx, "card-auth: could not mark the message void_pending, sending no reply", "stan", r.stan, "err", err)
 		return nil, outcomeNoReply

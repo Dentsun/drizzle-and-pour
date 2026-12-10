@@ -30,6 +30,7 @@ import (
 	"github.com/Dentsun/drizzle-and-pour/platform/grpcx"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/config"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/dayclose"
 	"github.com/Dentsun/drizzle-and-pour/services/pour/internal/metrics"
@@ -106,6 +107,7 @@ func run(ctx context.Context) error {
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterWorkflow(dayclose.ScheduledClose)
+	w.RegisterWorkflow(dayclose.CloseNow)
 	acts := &dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
 		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Policy: policyv1.NewPolicyServiceClient(policyConn),
@@ -131,6 +133,7 @@ func run(ctx context.Context) error {
 	}
 	srv := grpcx.NewServer(cfg.OpsAuth.ServerOptions()...)
 	pourv1.RegisterPourServiceServer(srv.Server, service.New(pool, tc, dayclose.TaskQueue, clk, treasuryv1.NewTreasuryServiceClient(treasuryConn)))
+	go prune.Daily(ctx, pool, clk, prune.Outbox(cfg.PruneOutboxAfter))
 	slog.Info("pour listening", "addr", lis.Addr().String(), "database", cfg.PG.Database, "user", cfg.PG.User, "temporal", cfg.TemporalTarget)
 	return srv.Serve(ctx, lis)
 }

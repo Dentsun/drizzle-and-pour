@@ -9,10 +9,15 @@ import (
 	"time"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
+	"github.com/Dentsun/drizzle-and-pour/platform/prune"
 )
 
 // MinPANKeyBytes is the shortest card number HMAC key accepted: the size of the hash output.
 const MinPANKeyBytes = 32
+
+// DefaultMarkBudget is the default for MarkBudget (ADR 0123): long enough to ride out a Postgres stall of the size
+// that spends policy's 20 ms, and well inside the network's 2 s reply timeout.
+const DefaultMarkBudget = 250 * time.Millisecond
 
 // Config is card-auth's runtime configuration.
 type Config struct {
@@ -32,11 +37,14 @@ type Config struct {
 	PolicyBudget, LedgerBudget time.Duration
 	// VoidInterval is the tick of the void loop (DRIZZLE_CARD_AUTH_VOID_INTERVAL, default 250ms).
 	VoidInterval time.Duration
-	// MarkBudget bounds the void_pending write that precedes a 91 (DRIZZLE_CARD_AUTH_MARK_BUDGET, default 20ms).
+	// MarkBudget bounds the void_pending write that precedes a 91 (DRIZZLE_CARD_AUTH_MARK_BUDGET, default DefaultMarkBudget).
 	MarkBudget time.Duration
 	// CardQueueDepth bounds the taps of one card waiting in line, the one calling included; a tap past it is answered 91
 	// at once (DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH, default 32).
 	CardQueueDepth int
+	// PruneOutboxAfter is how long outbox rows are kept before the daily prune deletes them
+	// (DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER, a Go duration, default 168h).
+	PruneOutboxAfter time.Duration
 }
 
 // Load reads the configuration; empty or unset variables mean the default.
@@ -72,7 +80,7 @@ func Load() (Config, error) {
 		{"DRIZZLE_CARD_AUTH_POLICY_BUDGET", "20ms", &cfg.PolicyBudget},
 		{"DRIZZLE_CARD_AUTH_LEDGER_BUDGET", "30ms", &cfg.LedgerBudget},
 		{"DRIZZLE_CARD_AUTH_VOID_INTERVAL", "250ms", &cfg.VoidInterval},
-		{"DRIZZLE_CARD_AUTH_MARK_BUDGET", "20ms", &cfg.MarkBudget},
+		{"DRIZZLE_CARD_AUTH_MARK_BUDGET", DefaultMarkBudget.String(), &cfg.MarkBudget},
 	} {
 		v, err := time.ParseDuration(env(d.name, d.def))
 		if err != nil || v <= 0 {
@@ -85,6 +93,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("config: DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH must be a positive integer, got %q", os.Getenv("DRIZZLE_CARD_AUTH_CARD_QUEUE_DEPTH"))
 	}
 	cfg.CardQueueDepth = depth
+	if cfg.PruneOutboxAfter, err = prune.After("DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER", prune.OutboxAfter); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	return cfg, nil
 }
 

@@ -196,6 +196,30 @@ func TestAuthorize_Concurrent_Declined(t *testing.T) {
 	}
 }
 
+// The 05 an Authorize gets on a tombstone is stored under its key (INV-5), so a repeat returns it even after the
+// tombstone could no longer explain it.
+func TestAuthorize_AfterTombstone_RepeatReturnsTheStoredReply(t *testing.T) {
+	e := newEnv(t)
+	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
+	if _, err := e.release("L1", "000001"); err != nil {
+		t.Fatal(err)
+	}
+	req := tap(s, "L1", "000001", 500)
+
+	idempotencytest.Duplicate(t, func() (string, error) {
+		resp, err := e.authorize(req)
+		return resp.GetDecisionId() + fmt.Sprint(resp.GetApproved(), resp.GetReason(), resp.GetAccountId()), err
+	})
+
+	resp := e.mustAuthorize(req)
+	if resp.Approved || resp.Reason != commonv1.Reason_REASON_LIFECYCLE_REVERSED || resp.AccountId != s.AccountID.String() {
+		t.Fatalf("repeat = %v; want the stored LIFECYCLE_REVERSED decline naming the card's account", resp)
+	}
+	if e.rows("decisions") != 1 || e.rows("reservations") != 1 || e.d.Used(s.ID) != 0 {
+		t.Fatalf("decisions %d, reservations %d, counter %d; want 1, the tombstone alone, 0", e.rows("decisions"), e.rows("reservations"), e.d.Used(s.ID))
+	}
+}
+
 func TestAuthorize_DuplicateAfterFreeze_ReturnsStoredApproval(t *testing.T) {
 	e := newEnv(t)
 	s := e.d.SeedSpenderWith(policytest.SpenderOpts{})
@@ -505,7 +529,7 @@ func TestAuthorize_LimitUpsertIsTheLastStatementBeforeCommit(t *testing.T) {
 		if err != nil || resp.Approved != tc.approved {
 			t.Fatalf("%s: resp %v, err %v; want approved=%v", tc.lifecycle, resp, err, tc.approved)
 		}
-		if last := pgtest.BeforeCommit(log.Take()); !strings.Contains(last, "limit_usage") {
+		if last := pgtest.BeforeCommit(log.Take()); !strings.HasPrefix(last, "-- name: ReserveDailyAndDecide ") {
 			t.Errorf("%s (approved=%v): the statement before the commit is %q, want the limit_usage upsert", tc.lifecycle, tc.approved, last)
 		}
 	}

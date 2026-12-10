@@ -28,6 +28,9 @@ type Authorization struct {
 	UpdatedAt     time.Time
 	BusinessDate  time.Time
 	Presence      string
+	Request       []byte
+	TokenHash     []byte
+	CallHash      []byte
 }
 
 type BusinessDate struct {
@@ -96,6 +99,25 @@ type PaymentToken struct {
 	ExpiresAt         time.Time
 	UsedAt            *time.Time
 	CreatedAt         time.Time
+}
+
+type Payout struct {
+	MerchantID       string
+	BusinessDate     time.Time
+	Currency         string
+	CapturesMinor    int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+	FeeMinor         int64
+	PayoutMinor      int64
+	Status           string
+	PayoutAddress    *string
+	Nonce            *int64
+	TxHash           *string
+	RawTx            []byte
+	BlockNumber      *int64
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type Reversal struct {

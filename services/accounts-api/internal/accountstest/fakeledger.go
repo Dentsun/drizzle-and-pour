@@ -47,7 +47,7 @@ type FakeLedger struct {
 	holdsGate *createGate
 	// failNextPost is the code the next PostTransaction answers with, once, before posting anything.
 	failNextPost codes.Code
-	// failReads, when set, is the code GetBalance, ListHolds and ListTransactions answer with.
+	// failReads, when set, is the code GetBalance, SummarizeCustomer, ListHolds and ListTransactions answer with.
 	failReads codes.Code
 }
 
@@ -142,6 +142,12 @@ func (f *FakeLedger) AccountCount() int {
 // Fund posts a deposit of minor to the account with this code and returns the transaction.
 func (f *FakeLedger) Fund(t *testing.T, code string, minor int64) *ledgerv1.Transaction {
 	t.Helper()
+	return f.FundOn(t, code, minor, "2026-12-05")
+}
+
+// FundOn is Fund with the business date (YYYY-MM-DD) the transaction carries.
+func (f *FakeLedger) FundOn(t *testing.T, code string, minor int64, businessDate string) *ledgerv1.Transaction {
+	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	acct, ok := f.accounts[code]
@@ -150,7 +156,7 @@ func (f *FakeLedger) Fund(t *testing.T, code string, minor int64) *ledgerv1.Tran
 	}
 	f.posted[acct.Id] += minor
 	tx := &ledgerv1.Transaction{
-		Id: newID(), Type: "deposit_usdc", BusinessDate: "2026-12-05", CreatedAt: timestamppb.Now(),
+		Id: newID(), Type: "deposit_usdc", BusinessDate: businessDate, CreatedAt: timestamppb.Now(),
 		Entries: []*ledgerv1.Entry{
 			{AccountCode: "deposit_usdc", Direction: ledgerv1.Direction_DIRECTION_DEBIT, AmountMinor: minor},
 			{AccountCode: code, Direction: ledgerv1.Direction_DIRECTION_CREDIT, AmountMinor: minor},
@@ -296,7 +302,36 @@ func (f *FakeLedger) GetBalance(_ context.Context, req *ledgerv1.GetBalanceReque
 	return nil, status.Error(codes.NotFound, "no such account")
 }
 
-// ListTransactions filters by account and pages by ID, as the ledger does.
+// SummarizeCustomer sums the main account with this code and its <code>:agent: sub-accounts, as the ledger does.
+func (f *FakeLedger) SummarizeCustomer(_ context.Context, req *ledgerv1.SummarizeCustomerRequest) (*ledgerv1.SummarizeCustomerResponse, error) {
+	if err := f.readFailure(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	main, ok := f.accounts[req.GetAccountCode()]
+	if !ok {
+		return nil, refusal(codes.NotFound, commonv1.Reason_REASON_ACCOUNT_NOT_FOUND, "no such account")
+	}
+	resp := &ledgerv1.SummarizeCustomerResponse{Currency: main.Currency}
+	for code, a := range f.accounts {
+		isSub := strings.HasPrefix(code, main.Code+":agent:")
+		if code != main.Code && !isSub {
+			continue
+		}
+		posted, held := f.posted[a.Id], f.posted[a.Id]-f.available(a.Id)
+		resp.TotalPostedMinor += posted
+		resp.TotalHeldMinor += held
+		if isSub {
+			resp.SubaccountCount++
+		} else {
+			resp.Main = &ledgerv1.Balance{AccountId: a.Id, AccountCode: code, Currency: a.Currency, PostedMinor: posted, HeldMinor: held, AvailableMinor: posted - held}
+		}
+	}
+	return resp, nil
+}
+
+// ListTransactions filters by account and business-date range (both ends included) and pages by ID, as the ledger does.
 func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTransactionsRequest) (*ledgerv1.ListTransactionsResponse, error) {
 	if err := f.readFailure(); err != nil {
 		return nil, err
@@ -312,7 +347,8 @@ func (f *FakeLedger) ListTransactions(_ context.Context, req *ledgerv1.ListTrans
 	var ids []string
 	byID := map[string]*ledgerv1.Transaction{}
 	for _, tx := range f.txs {
-		if req.GetAccountId() == "" || slices.ContainsFunc(tx.Entries, func(e *ledgerv1.Entry) bool { return e.AccountCode == code }) {
+		inRange := (req.GetFrom() == "" || tx.BusinessDate >= req.GetFrom()) && (req.GetTo() == "" || tx.BusinessDate <= req.GetTo())
+		if inRange && (req.GetAccountId() == "" || slices.ContainsFunc(tx.Entries, func(e *ledgerv1.Entry) bool { return e.AccountCode == code })) {
 			ids = append(ids, tx.Id)
 			byID[tx.Id] = tx
 		}

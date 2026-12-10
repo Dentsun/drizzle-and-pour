@@ -34,6 +34,26 @@ func (q *Queries) GetException(ctx context.Context, id uuid.UUID) (Exception, er
 	return i, err
 }
 
+const getLatestRun = `-- name: GetLatestRun :one
+select id, business_date, run_no, idempotency_key, block_number, exceptions_opened, created_at from recon_runs where business_date = $1 order by run_no desc limit 1
+`
+
+// The run with the highest run_no for the date; no row when the date has no run.
+func (q *Queries) GetLatestRun(ctx context.Context, businessDate time.Time) (ReconRun, error) {
+	row := q.db.QueryRow(ctx, getLatestRun, businessDate)
+	var i ReconRun
+	err := row.Scan(
+		&i.ID,
+		&i.BusinessDate,
+		&i.RunNo,
+		&i.IdempotencyKey,
+		&i.BlockNumber,
+		&i.ExceptionsOpened,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getRunByKey = `-- name: GetRunByKey :one
 select id, business_date, run_no, idempotency_key, block_number, exceptions_opened, created_at from recon_runs where idempotency_key = $1
 `
@@ -119,16 +139,20 @@ const listExceptions = `-- name: ListExceptions :many
 select id, business_date, type, ref, detail, status, note, resolve_key, opened_at, resolved_at from exceptions
 where ($1::date is null or business_date = $1)
   and ($2::text is null or status = $2)
+  and ($3::text is null or strpos(detail, $3) > 0)
 order by opened_at, id
 `
 
 type ListExceptionsParams struct {
 	BusinessDate *time.Time
 	Status       *string
+	LifecycleID  *string
 }
 
+// shortcut: a lifecycle is found as a substring of the detail, so the filter scans the rows the date and status leave;
+// the ops timeline always passes the date. Give exceptions a lifecycle column if it must run without one.
 func (q *Queries) ListExceptions(ctx context.Context, arg ListExceptionsParams) ([]Exception, error) {
-	rows, err := q.db.Query(ctx, listExceptions, arg.BusinessDate, arg.Status)
+	rows, err := q.db.Query(ctx, listExceptions, arg.BusinessDate, arg.Status, arg.LifecycleID)
 	if err != nil {
 		return nil, err
 	}

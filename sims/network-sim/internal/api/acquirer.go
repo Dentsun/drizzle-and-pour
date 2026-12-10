@@ -24,6 +24,7 @@ func (h *Handler) acquirerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/acquirer/reversals", h.acquirerReverse)
 	mux.HandleFunc("POST /v1/acquirer/captures", h.acquirerCapture)
 	mux.HandleFunc("POST /v1/acquirer/refunds", h.acquirerRefund)
+	mux.HandleFunc("GET /v1/acquirer/payouts", h.acquirerPayouts)
 }
 
 // Sweep deletes stored replies whose token has expired: such a reply holds the token itself.
@@ -194,7 +195,7 @@ func (h *Handler) acquirerAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.acquirerRun(w, r, merchant, "authorizations", key, body, nil, func(ctx context.Context) reply {
-		out, err := h.sim.AuthorizeToken(ctx, in)
+		out, err := h.sim.AuthorizeToken(ctx, in, "acquirer:"+merchant+":authorizations|"+key)
 		if err != nil {
 			return acquirerFailure(err)
 		}
@@ -280,4 +281,38 @@ func (h *Handler) acquirerRefund(w http.ResponseWriter, r *http.Request) {
 		q, err := h.sim.QueueRefund(ctx, source, merchant, in)
 		return refundReply(q), err
 	})
+}
+
+// maxPayoutRange is the most days, both ends included, one payout list may cover.
+const maxPayoutRange = 31
+
+type payoutList struct {
+	Payouts []sim.Payout `json:"payouts"`
+}
+
+// acquirerPayouts lists the key's merchant's payouts over a range of business dates. A read: no Idempotency-Key.
+func (h *Handler) acquirerPayouts(w http.ResponseWriter, r *http.Request) {
+	merchant, ok := h.merchantOfKey(w, r)
+	if !ok {
+		return
+	}
+	from, errFrom := time.Parse(time.DateOnly, r.URL.Query().Get("from"))
+	to, errTo := time.Parse(time.DateOnly, r.URL.Query().Get("to"))
+	switch {
+	case errFrom != nil || errTo != nil:
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", "from and to are required, each a date YYYY-MM-DD"), false)
+		return
+	case to.Before(from):
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", "to must not be before from"), false)
+		return
+	case to.Sub(from) >= maxPayoutRange*24*time.Hour:
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", "the range is at most 31 days"), false)
+		return
+	}
+	payouts, err := h.sim.Payouts(r.Context(), merchant, from, to)
+	if err != nil {
+		write(w, acquirerFailure(err), false)
+		return
+	}
+	write(w, jsonReply(http.StatusOK, payoutList{Payouts: payouts}), false)
 }

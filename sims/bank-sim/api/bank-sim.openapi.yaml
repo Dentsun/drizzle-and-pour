@@ -27,7 +27,7 @@ info:
       signed as HMAC-SHA256 hex over the raw bytes in `X-Drizzle-Signature: sha256=<hex>`. It
       repeats the delivery on a 5xx, a network error or a `422 unknown_transfer` (a return that
       arrives before its deposit) until it gets a 2xx; any other 4xx is permanent, ends the delivery
-      and leaves the transfer `pending`. Every delivery of one bank transfer carries the
+      and marks the transfer `failed`. Every delivery of one bank transfer carries the
       same bank transfer ID, so `accounts-api` applies it once.
     - The server listens on 127.0.0.1 only, like every other local service.
   license:
@@ -42,7 +42,8 @@ paths:
       description: |
         Records an inbound transfer of `amount_minor` cents for the Drizzle account `account_id`,
         adds it to the bank balance, and starts the webhook delivery. The reply does not wait for
-        the delivery: `status` is `pending` until `accounts-api` answered 2xx, then `delivered`.
+        the delivery: `status` is `pending` until `accounts-api` answered 2xx, then `delivered`, or `failed`
+        when it refused the webhook for good.
 
         The first request answers 201. A repeat with the same `Idempotency-Key` and body answers
         200 with the same `id` and the current `status`, and makes no second transfer and no
@@ -81,6 +82,50 @@ paths:
           $ref: '#/components/responses/InvalidRequest'
         '409':
           $ref: '#/components/responses/IdempotencyConflict'
+
+  /v1/transfers/{id}:
+    get:
+      operationId: getTransfer
+      summary: Read a transfer and the state of its webhook
+      description: |
+        A pure read: it records nothing and sends no webhook, so it can be repeated at will. `status`
+        is `pending` until `accounts-api` answered the webhook 2xx, then `delivered`; `failed` when
+        `accounts-api` refused it for good (a 4xx that is not retried). The reply names the account the
+        transfer funds, so a caller that polls can check the transfer is its own.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The bank transfer ID from `POST /v1/transfers`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+          example: bt_0190a1b2c3d47e5f8a6b7c8d9e0f1a2b
+      responses:
+        '200':
+          description: The transfer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferState'
+              example:
+                id: bt_0190a1b2c3d47e5f8a6b7c8d9e0f1a2b
+                account_id: 0190a1b2-c3d4-7e5f-8a6b-000000000001
+                amount_minor: 10000
+                status: delivered
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '404':
+          description: |
+            `id` names no transfer (`error: not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: not_found
+                message: transfer_id names no transfer
 
   /v1/returns:
     post:
@@ -376,8 +421,26 @@ components:
           description: The bank transfer ID, assigned by `bank-sim`. It is the dedupe key at `accounts-api`.
         status:
           type: string
-          enum: [pending, delivered]
-          description: '`delivered` once `accounts-api` answered a webhook with 2xx.'
+          enum: [pending, delivered, failed]
+          description: '`delivered` once `accounts-api` answered a webhook with 2xx; `failed` once it refused it for good.'
+
+    TransferState:
+      type: object
+      required: [id, account_id, amount_minor, status]
+      properties:
+        id:
+          type: string
+        account_id:
+          type: string
+          format: uuid
+          description: The Drizzle account the transfer funds.
+        amount_minor:
+          type: integer
+          format: int64
+          description: Cents.
+        status:
+          type: string
+          enum: [pending, delivered, failed]
 
     ReturnRequest:
       type: object
@@ -408,7 +471,7 @@ components:
           description: The whole amount of the transfer, in cents.
         status:
           type: string
-          enum: [pending, delivered]
+          enum: [pending, delivered, failed]
 
     DebitRequest:
       type: object

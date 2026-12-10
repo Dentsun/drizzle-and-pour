@@ -60,8 +60,11 @@ func currencyOf(de49 string) string {
 	return de49
 }
 
-// parseAuth reads a 0100. Its errors name a data element and never carry a value, so they are safe to log.
-func parseAuth(msg *moov.Message, panKey []byte, now time.Time) (*request, error) {
+// parseAuth reads a 0100. Its errors name a data element and never carry a value, so they are safe to log. reference is
+// the business date DE15's year is read against (ADR 0059): card-auth has only the wall clock, so the caller passes that.
+// shortcut: a simulated business date more than about six months from real time picks the wrong year; upgrade when the
+// network sends a date that carries a year.
+func parseAuth(msg *moov.Message, panKey []byte, reference time.Time) (*request, error) {
 	if err := missing(msg, 2, 3, 4, 7, 11, 14, 18, 32, 42, 49, 62); err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func parseAuth(msg *moov.Message, panKey []byte, now time.Time) (*request, error
 	if err != nil {
 		return nil, err
 	}
-	businessDate, _, err := iso8583.BusinessDate(msg, now)
+	businessDate, _, err := iso8583.BusinessDate(msg, reference)
 	if err != nil {
 		return nil, err
 	}

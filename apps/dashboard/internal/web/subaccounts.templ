@@ -11,6 +11,7 @@ templ subaccountsBody(p subaccountsPage) {
 				<h1 class="t-title">Sub-accounts</h1>
 				<p class="lede">Money set aside for sub-accounts. Separate from your main Available balance.</p>
 			</div>
+			<a id="new-subaccount" class="btn btn-accent" href="/sub-accounts/new">New sub-account</a>
 		</div>
 		<div class="setaside">
 			<div>
@@ -43,7 +44,6 @@ templ subaccountsBody(p subaccountsPage) {
 						@textLink("sort-newest", p.State.withSort("newest"), "Newest", p.State.Sort == "newest")
 						@textLink("sort-recent", p.State.withSort("recent"), "Recently used", p.State.Sort == "recent")
 						@textLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
-						@textLink("sort-balance", p.State.withSort("balance"), "Balance", p.State.Sort == "balance")
 					</nav>
 				</div>
 			</div>
@@ -62,7 +62,7 @@ templ subaccountsBody(p subaccountsPage) {
 			for _, a := range p.Rows {
 				<div class={ "trow has-card", templ.KV("is-quiet", a.Status != "active") }>
 					<div class="namecell">
-						<span class="name">{ a.Name }</span>
+						<a id={ "open-" + a.ID } class="namelink" href={ templ.SafeURL(subaccountHref(a.ID)) }><span class="name">{ a.Name }</span></a>
 						@statusWord(a.Status)
 					</div>
 					<div>
@@ -83,9 +83,12 @@ templ subaccountsBody(p subaccountsPage) {
 				</div>
 			}
 			<div class="foot banded">
-				<span>{ shown(len(p.Rows), p.Matched, false) }</span>
-				if len(p.Rows) < p.Matched {
-					<a id="show-more" class="link" href={ templ.SafeURL(p.State.showMore()) } { swapTo(p.State.showMore())... }>Show more</a>
+				<span>{ p.footNote() }</span>
+				if p.State.Cursor != "" {
+					<a id="first-page" class="link" href={ templ.SafeURL(p.State.atCursor("")) } { swapTo(p.State.atCursor(""))... }>First page</a>
+				}
+				if p.Next != "" {
+					<a id="next-page" class="link" href={ templ.SafeURL(p.State.atCursor(p.Next)) } { swapTo(p.State.atCursor(p.Next))... }>Next page</a>
 				}
 			</div>
 		</section>
@@ -98,7 +101,7 @@ templ subaccountsBody(p subaccountsPage) {
 // late second click sends nothing; "Move more money" reloads the page, which renders a form with a new key and a fresh list.
 templ movePanel(f moveForm) {
 	<section id="move" class="panel">
-		@band("wallet", "Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
+		@band("Move money", "Between your main balance and a sub-account. The balances below update when it is done.")
 		<div class="panel-body">
 			if f.Done != nil {
 				<p id="move-done" role="status">

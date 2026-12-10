@@ -19,12 +19,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	TreasuryService_GetDepositAddress_FullMethodName  = "/drizzle.treasury.v1.TreasuryService/GetDepositAddress"
-	TreasuryService_EnsureLiquidity_FullMethodName    = "/drizzle.treasury.v1.TreasuryService/EnsureLiquidity"
-	TreasuryService_SendSettlement_FullMethodName     = "/drizzle.treasury.v1.TreasuryService/SendSettlement"
-	TreasuryService_GetTransfer_FullMethodName        = "/drizzle.treasury.v1.TreasuryService/GetTransfer"
-	TreasuryService_GetOnChainBalances_FullMethodName = "/drizzle.treasury.v1.TreasuryService/GetOnChainBalances"
-	TreasuryService_CancelUnverified_FullMethodName   = "/drizzle.treasury.v1.TreasuryService/CancelUnverified"
+	TreasuryService_GetDepositAddress_FullMethodName     = "/drizzle.treasury.v1.TreasuryService/GetDepositAddress"
+	TreasuryService_EnsureLiquidity_FullMethodName       = "/drizzle.treasury.v1.TreasuryService/EnsureLiquidity"
+	TreasuryService_SendSettlement_FullMethodName        = "/drizzle.treasury.v1.TreasuryService/SendSettlement"
+	TreasuryService_GetTransfer_FullMethodName           = "/drizzle.treasury.v1.TreasuryService/GetTransfer"
+	TreasuryService_GetOnChainBalances_FullMethodName    = "/drizzle.treasury.v1.TreasuryService/GetOnChainBalances"
+	TreasuryService_CancelUnverified_FullMethodName      = "/drizzle.treasury.v1.TreasuryService/CancelUnverified"
+	TreasuryService_SetRampProviderFaults_FullMethodName = "/drizzle.treasury.v1.TreasuryService/SetRampProviderFaults"
 )
 
 // TreasuryServiceClient is the client API for TreasuryService service.
@@ -77,6 +78,11 @@ type TreasuryServiceClient interface {
 	// InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
 	// "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
 	CancelUnverified(ctx context.Context, in *CancelUnverifiedRequest, opts ...grpc.CallOption) (*CancelUnverifiedResponse, error)
+	// SetRampProviderFaults replaces the local mock ramp provider's fault switches (an omitted field is off) and returns
+	// the state now held. It is process state: a restart turns both off. A repeat holds the same state, so it is
+	// harmless. FailedPrecondition unless the ramp provider is the local mock, so it never reaches a real provider;
+	// InvalidArgument for a delay above 30000 ms.
+	SetRampProviderFaults(ctx context.Context, in *SetRampProviderFaultsRequest, opts ...grpc.CallOption) (*SetRampProviderFaultsResponse, error)
 }
 
 type treasuryServiceClient struct {
@@ -147,6 +153,16 @@ func (c *treasuryServiceClient) CancelUnverified(ctx context.Context, in *Cancel
 	return out, nil
 }
 
+func (c *treasuryServiceClient) SetRampProviderFaults(ctx context.Context, in *SetRampProviderFaultsRequest, opts ...grpc.CallOption) (*SetRampProviderFaultsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetRampProviderFaultsResponse)
+	err := c.cc.Invoke(ctx, TreasuryService_SetRampProviderFaults_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // TreasuryServiceServer is the server API for TreasuryService service.
 // All implementations must embed UnimplementedTreasuryServiceServer
 // for forward compatibility.
@@ -197,6 +213,11 @@ type TreasuryServiceServer interface {
 	// InvalidArgument when intent_key is not a settlement key; NotFound for an unknown key; FailedPrecondition
 	// "not_unverified" for a transfer still in flight (intent or submitted); Unavailable when the chain cannot be read.
 	CancelUnverified(context.Context, *CancelUnverifiedRequest) (*CancelUnverifiedResponse, error)
+	// SetRampProviderFaults replaces the local mock ramp provider's fault switches (an omitted field is off) and returns
+	// the state now held. It is process state: a restart turns both off. A repeat holds the same state, so it is
+	// harmless. FailedPrecondition unless the ramp provider is the local mock, so it never reaches a real provider;
+	// InvalidArgument for a delay above 30000 ms.
+	SetRampProviderFaults(context.Context, *SetRampProviderFaultsRequest) (*SetRampProviderFaultsResponse, error)
 	mustEmbedUnimplementedTreasuryServiceServer()
 }
 
@@ -224,6 +245,9 @@ func (UnimplementedTreasuryServiceServer) GetOnChainBalances(context.Context, *G
 }
 func (UnimplementedTreasuryServiceServer) CancelUnverified(context.Context, *CancelUnverifiedRequest) (*CancelUnverifiedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CancelUnverified not implemented")
+}
+func (UnimplementedTreasuryServiceServer) SetRampProviderFaults(context.Context, *SetRampProviderFaultsRequest) (*SetRampProviderFaultsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetRampProviderFaults not implemented")
 }
 func (UnimplementedTreasuryServiceServer) mustEmbedUnimplementedTreasuryServiceServer() {}
 func (UnimplementedTreasuryServiceServer) testEmbeddedByValue()                         {}
@@ -354,6 +378,24 @@ func _TreasuryService_CancelUnverified_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TreasuryService_SetRampProviderFaults_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetRampProviderFaultsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(TreasuryServiceServer).SetRampProviderFaults(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: TreasuryService_SetRampProviderFaults_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(TreasuryServiceServer).SetRampProviderFaults(ctx, req.(*SetRampProviderFaultsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // TreasuryService_ServiceDesc is the grpc.ServiceDesc for TreasuryService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -384,6 +426,10 @@ var TreasuryService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CancelUnverified",
 			Handler:    _TreasuryService_CancelUnverified_Handler,
+		},
+		{
+			MethodName: "SetRampProviderFaults",
+			Handler:    _TreasuryService_SetRampProviderFaults_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

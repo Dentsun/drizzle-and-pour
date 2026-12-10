@@ -29,6 +29,7 @@ import (
 type seen struct {
 	method, path, bearer, idem string
 	body                       map[string]any
+	query                      string
 }
 
 type env struct {
@@ -51,6 +52,13 @@ type env struct {
 	probeCode   string                                          // what a bare authorization answers
 	scenario    func(name string, params map[string]any) string // the scenario reply body
 	days        []string                                        // the dates /v1/days/close answers with, in turn
+	nets        map[string]int64                                // a cut date's net in the close reply and the advice; 527 otherwise
+	balances    [][2]int64                                      // posted and held the account read answers in turn, the last repeating
+	holds       [][]map[string]any                              // the hold lists /transactions answers in turn, the last repeating
+	interchange string                                          // network-sim's interchange mode
+	merchantKey string                                          // the outside shop's acquirer key in DRIZZLE_NETWORK_SIM_MERCHANT_KEYS
+	scripted    map[string][]scriptedReply                      // "METHOD /path" -> its replies in turn, the last repeating; ahead of every other route
+	faults      map[string]any                                  // network-sim's fault switches
 	pour        *closedaytest.Pour
 	pourOps     *pourOpsFake
 	treasury    *treasuryFake
@@ -61,11 +69,37 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	e := &env{t: t, dir: t.TempDir(), session: uuid.NewString(), password: uuid.NewString(), probeCode: "51",
-		ledger: &fundtest.Ledger{}, dialedOps: map[string]string{}}
+		merchantKey: uuid.NewString(), scripted: map[string][]scriptedReply{}, ledger: &fundtest.Ledger{}, dialedOps: map[string]string{}}
 	e.srv = httptest.NewServer(http.HandlerFunc(e.serve))
 	t.Cleanup(e.srv.Close)
-	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL}
+	e.vars = map[string]string{"DRIZZLE_ACCOUNTS_URL": e.srv.URL, "DRIZZLE_NETWORK_SIM_URL": e.srv.URL, "DRIZZLE_BANK_SIM_URL": e.srv.URL,
+		"DRIZZLE_NETWORK_SIM_MERCHANT_KEYS": "SIMCOFFEE000001=" + uuid.NewString() + ",SHOP30000000001=" + e.merchantKey}
 	return e
+}
+
+type scriptedReply struct {
+	status int
+	body   any
+}
+
+// on scripts a route's replies, in turn, the last repeating.
+func (e *env) on(route string, replies ...scriptedReply) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.scripted[route] = replies
+}
+
+func (e *env) scriptedFor(route string) (scriptedReply, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	q, ok := e.scripted[route]
+	if !ok {
+		return scriptedReply{}, false
+	}
+	if len(q) > 1 {
+		e.scripted[route] = q[1:]
+	}
+	return q[0], true
 }
 
 func (e *env) serve(w http.ResponseWriter, r *http.Request) {
@@ -73,11 +107,15 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	e.mu.Lock()
-	e.requests = append(e.requests, seen{r.Method, r.URL.Path, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("Idempotency-Key"), body})
+	e.requests = append(e.requests, seen{r.Method, r.URL.Path, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), r.Header.Get("Idempotency-Key"), body, r.URL.RawQuery})
 	e.mu.Unlock()
 	reply := func(status int, v any) {
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(v)
+	}
+	if s, ok := e.scriptedFor(r.Method + " " + r.URL.Path); ok {
+		reply(s.status, s.body)
+		return
 	}
 	loggedIn := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") == e.session
 	switch {
@@ -104,11 +142,34 @@ func (e *env) serve(w http.ResponseWriter, r *http.Request) {
 			"subaccount": map[string]any{"id": "sub-1", "status": "active", "allocation": map[string]any{"requested_minor": body["opening_allocation_minor"], "status": "allocated"}},
 			"card":       map[string]any{"id": "card-2", "number": "4000000000000002", "expiry": "2912"},
 		})
+	case strings.HasSuffix(r.URL.Path, "/transactions") && e.holds != nil:
+		reply(200, map[string]any{"holds": next(&e.mu, &e.holds), "transactions": []any{}})
 	case strings.HasSuffix(r.URL.Path, "/transactions"):
 		reply(200, map[string]any{"holds": []map[string]any{{"lifecycle_id": "000000000000001", "held_minor": 450}}, "transactions": []any{}})
+	case e.balances != nil:
+		b := next(&e.mu, &e.balances)
+		reply(200, map[string]any{"id": "acct-1", "posted_minor": b[0], "held_minor": b[1], "available_minor": b[0] - b[1]})
 	default:
 		reply(200, map[string]any{"id": "acct-1", "posted_minor": 10000, "held_minor": 450, "available_minor": 9550})
 	}
+}
+
+// next takes the first of a queue of replies, keeping the last one for every later call.
+func next[T any](mu *sync.Mutex, q *[]T) T {
+	mu.Lock()
+	defer mu.Unlock()
+	v := (*q)[0]
+	if len(*q) > 1 {
+		*q = (*q)[1:]
+	}
+	return v
+}
+
+func (e *env) net(date string) int64 {
+	if n, ok := e.nets[date]; ok {
+		return n
+	}
+	return 527
 }
 
 func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]any) {
@@ -130,10 +191,35 @@ func (e *env) serveSim(w http.ResponseWriter, r *http.Request, body map[string]a
 		date := e.days[0]
 		e.days = e.days[1:]
 		e.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "record_count": 2, "net_minor": 527})
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "record_count": 2, "net_minor": e.net(date)})
 	case r.URL.Path == "/v1/captures":
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(map[string]any{"capture_id": "cap-1", "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/refunds":
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"refund_id": "ref-1", "lifecycle_id": body["lifecycle_id"], "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/force-posts":
+		w.WriteHeader(201)
+		_ = json.NewEncoder(w).Encode(map[string]any{"force_post_id": "fp_1", "lifecycle_id": "fp-lifecycle", "business_date": "2026-12-06"})
+	case r.URL.Path == "/v1/interchange" && r.Method == "PUT":
+		e.mu.Lock()
+		e.interchange, _ = body["mode"].(string)
+		e.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(body)
+	case r.URL.Path == "/v1/interchange":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": e.interchange})
+	case r.URL.Path == "/v1/faults":
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if r.Method == "PUT" {
+			e.faults = body
+		}
+		_ = json.NewEncoder(w).Encode(e.faults)
+	case strings.HasPrefix(r.URL.Path, "/v1/settlement-advice/"):
+		date := strings.TrimPrefix(r.URL.Path, "/v1/settlement-advice/")
+		_ = json.NewEncoder(w).Encode(map[string]any{"business_date": date, "net_minor": e.net(date)})
 	case strings.HasPrefix(r.URL.Path, "/v1/scenarios/"):
 		name := strings.TrimPrefix(r.URL.Path, "/v1/scenarios/")
 		if e.scenario != nil {
@@ -431,6 +517,32 @@ func TestScenario_RaceLastFunds_FailsWhenTwoTapsAreApproved(t *testing.T) {
 	}
 	if code := e.run("scenario", "race-last-funds"); code == 0 || !strings.Contains(e.err.String(), "2 approvals") {
 		t.Errorf("exit %d, stderr %q; want a failure naming the two approvals", code, e.err.String())
+	}
+}
+
+// At card-auth's 80 ms deadline the tail of a same-card burst runs out of time in line and answers 91 (ADR 0119).
+func TestScenario_RaceLastFunds_PassesWithTapsDeclined91AtProductionBudgets(t *testing.T) {
+	e := newEnv(t)
+	e.scenario = func(name string, _ map[string]any) string {
+		return `{"scenario":"` + name + `","steps":[{"name":"tap_1","response_code":"00"},{"name":"tap_2","response_code":"51"},{"name":"tap_3","response_code":"91"}]}`
+	}
+	if code := e.run("scenario", "race-last-funds"); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.err.String())
+	}
+	if !strings.Contains(e.out.String(), "1 answered 91") {
+		t.Errorf("output %q, want the count of taps answered 91", e.out.String())
+	}
+}
+
+func TestScenario_RaceLastFunds_FailsWhenATapGetsNoReplyOrAnotherCode(t *testing.T) {
+	for _, code := range []string{"", "05"} {
+		e := newEnv(t)
+		e.scenario = func(name string, _ map[string]any) string {
+			return `{"scenario":"` + name + `","steps":[{"name":"tap_1","response_code":"00"},{"name":"tap_2","response_code":"` + code + `"}]}`
+		}
+		if exit := e.run("scenario", "race-last-funds"); exit == 0 || !strings.Contains(e.err.String(), "tap_2") {
+			t.Errorf("code %q: exit %d, stderr %q; want a failure naming tap_2", code, exit, e.err.String())
+		}
 	}
 }
 

@@ -64,3 +64,40 @@ func (s *Stack) Exceptions(t testing.TB, date string) []*reconv1.Exception {
 	}
 	return res.GetExceptions()
 }
+
+// ClearingRecords reads pour's records of one payment, from every accepted file: the read behind the ops timeline's
+// cleared stage.
+func (s *Stack) ClearingRecords(t testing.TB, lifecycleID string) []*pourv1.ClearingRecord {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := s.Pour.ListClearingRecords(ctx, &pourv1.ListClearingRecordsRequest{LifecycleId: lifecycleID})
+	if err != nil {
+		t.Fatalf("pour ListClearingRecords for %s: %v", lifecycleID, err)
+	}
+	return res.GetRecords()
+}
+
+// LatestRun reads recon's latest run for a date, the read behind the ops timeline's reconciled stage.
+func (s *Stack) LatestRun(t testing.TB, date string) *reconv1.ReconRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := s.Recon.GetRun(ctx, &reconv1.GetRunRequest{BusinessDate: date})
+	if err != nil {
+		t.Fatalf("recon GetRun %s: %v", date, err)
+	}
+	return res.GetRun()
+}
+
+// OpenExceptionsFor lists the date's open exceptions that name a payment's lifecycle.
+func (s *Stack) OpenExceptionsFor(t testing.TB, date, lifecycleID string) []*reconv1.Exception {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := s.Recon.ListExceptions(ctx, &reconv1.ListExceptionsRequest{BusinessDate: date, Status: "open", LifecycleId: lifecycleID})
+	if err != nil {
+		t.Fatalf("recon ListExceptions %s for %s: %v", date, lifecycleID, err)
+	}
+	return res.GetExceptions()
+}

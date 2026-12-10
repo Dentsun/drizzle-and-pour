@@ -10,7 +10,7 @@ option go_package = "github.com/Dentsun/drizzle-and-pour/gen/drizzle/pour/v1;pou
 // records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
-// ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
+// ListClearingRecords: InvalidArgument for a malformed date, or an empty one without a lifecycle_id. ListBatches: InvalidArgument for a malformed date, from
 // after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 service PourService {
   // CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
@@ -28,6 +28,8 @@ service PourService {
   // the run is still blocked sends another signal and changes nothing more.
   rpc ResumeDay(ResumeDayRequest) returns (ResumeDayResponse);
   // ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
+  // With a lifecycle_id it returns that payment's records instead, from every accepted file, oldest date first; the
+  // business_date then narrows them to one date, or is left empty for all.
   rpc ListClearingRecords(ListClearingRecordsRequest) returns (ListClearingRecordsResponse);
   // ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
   // never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
@@ -54,6 +56,37 @@ service PourService {
   // their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
   // not_unverified); Unavailable when treasury or Temporal does not answer.
   rpc ResolveUnverified(ResolveUnverifiedRequest) returns (ResolveUnverifiedResponse);
+  // CloseNow closes the open business day now, as the daily-close schedule's action does: it cuts the day at
+  // network-sim under "close-day:<nominal_time>" (RFC 3339, whole seconds), starts DailyClose for the date that comes
+  // back as "daily-close-<date>", and returns that date and workflow ID once the close has started, without waiting
+  // for it to finish. nominal_time (required) is the idempotency key: a repeat with the same time, at whole seconds,
+  // cuts once and returns the same date. A close of that date already started (an operator's CloseDay) counts as done.
+  // InvalidArgument without a nominal_time; Unavailable when Temporal does not answer, or the close has not started
+  // within the call's deadline (the run goes on), so the caller retries with the same nominal_time.
+  rpc CloseNow(CloseNowRequest) returns (CloseNowResponse);
+  // GetCloseSchedule says whether the daily-close Temporal schedule exists and, if so, whether it is paused and when
+  // it next closes a day. It only reads. Unavailable when Temporal does not answer.
+  rpc GetCloseSchedule(GetCloseScheduleRequest) returns (GetCloseScheduleResponse);
+}
+
+message CloseNowRequest {
+  // When the operator asked; the page that offers the button mints it when drawn.
+  google.protobuf.Timestamp nominal_time = 1;
+}
+
+message CloseNowResponse {
+  string business_date = 1;
+  string workflow_id = 2;
+}
+
+message GetCloseScheduleRequest {}
+
+message GetCloseScheduleResponse {
+  // False when there is no daily-close schedule: days close only when someone closes them.
+  bool scheduled = 1;
+  bool paused = 2;
+  // The schedule's next close; unset when it has none to come (paused, or no schedule).
+  google.protobuf.Timestamp next_close_time = 3;
 }
 
 message CloseDayRequest {
@@ -81,7 +114,10 @@ message ResumeDayResponse {
 }
 
 message ListClearingRecordsRequest {
+  // Required unless lifecycle_id is set.
   string business_date = 1;
+  // Only this payment's records. Empty means every record of the date.
+  string lifecycle_id = 2;
 }
 
 message ListClearingRecordsResponse {
@@ -145,6 +181,8 @@ message ClearingRecord {
   // and a record not yet posted.
   string match_kind = 10;
   string ledger_transaction_id = 11;
+  // The business date of the file the record came from, YYYY-MM-DD.
+  string business_date = 12;
 }
 
 message RetrySettlementRequest {

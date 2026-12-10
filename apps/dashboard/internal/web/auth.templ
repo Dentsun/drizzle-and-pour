@@ -26,6 +26,24 @@ templ loginPage(p formPage) {
 	}
 }
 
+// notFoundPage is any address the dashboard has no page for. Its one link goes to Account when a session cookie is
+// present (an expired one is sent on to log in), else to Log in.
+templ notFoundPage(signedIn bool) {
+	@authShell("Page not found") {
+		<div class="auth-card">
+			<div>
+				<h1 class="t-title">Page not found</h1>
+				<p class="lede">There is nothing at this address.</p>
+			</div>
+			if signedIn {
+				<a class="btn btn-accent" href="/account">Back to Account</a>
+			} else {
+				<a class="btn btn-accent" href="/login">Log in</a>
+			}
+		</div>
+	}
+}
+
 templ signupPage(p formPage) {
 	@authShell("Sign up") {
 		<form class="auth-card" method="post" action="/signup">

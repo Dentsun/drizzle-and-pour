@@ -56,6 +56,8 @@ func declineCode(r commonv1.Reason) string {
 		return codeNotPermitted
 	case commonv1.Reason_REASON_LIMIT_EXCEEDED:
 		return codeOverLimit
+	case commonv1.Reason_REASON_LIFECYCLE_REVERSED:
+		return codeDoNotHonor
 	}
 	return codeSystemMalfunct
 }

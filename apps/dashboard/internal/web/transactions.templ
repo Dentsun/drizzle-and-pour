@@ -1,7 +1,5 @@
 package web
 
-import "strconv"
-
 templ transactionsBody(p transactionsPage) {
 	<div class="stack">
 		<div class="page-head">
@@ -13,54 +11,67 @@ templ transactionsBody(p transactionsPage) {
 				@pill("filter-refunds", p.State.with("refunds"), "Refunds", p.State.Filter == "refunds")
 			</nav>
 		</div>
-		if p.State.shows("hold") {
-			<section class="panel">
-				@band("clock", "On hold", "Released or completed when the merchant settles")
-				if len(p.Holds) == 0 {
-					<p class="empty">Nothing on hold.</p>
-				}
-				for _, r := range p.Holds {
-					<div class="row is-hold">
-						<div class="row-main">
-							<span class="name">{ r.Title }</span>
-							<span class="caption">{ r.When } · { r.Expires }</span>
-						</div>
-						<div class="row-side">
-							<span class={ "amount", moneyClass(r.Amount) }>{ signedMoney(r.Amount, p.Currency) }</span>
-							<span class="ref">{ r.Ref }</span>
-						</div>
-					</div>
-				}
-			</section>
-		}
-		if p.State.shows("done", "refunds") {
-			<section class="panel">
-				if p.State.Filter == "refunds" {
-					@band("check", "Refunds", "Updates live. Times in UTC.")
-				} else {
-					@band("check", "Completed", "Updates live. Times in UTC.")
-				}
-				if len(p.Done) == 0 {
-					<p class="empty">Nothing here yet.</p>
-				}
-				for _, r := range p.Done {
-					<div class="row">
-						<div class="row-main">
-							<span class="name">{ r.Title }</span>
-							<span class="caption">{ r.When }</span>
-						</div>
-						<div class="row-side">
-							<span class={ "amount", moneyClass(r.Amount) }>{ signedMoney(r.Amount, p.Currency) }</span>
-							<span class="caption">{ r.Kind }</span>
-						</div>
-					</div>
-				}
-				if p.Cut {
-					<div class="foot"><span>Showing the newest { strconv.Itoa(activityPageSize) }. Older postings are not listed yet.</span></div>
-				}
-			</section>
-		}
+		@activityPanels(p)
 	</div>
+}
+
+// activityPanels are the holds and the postings of a transactionsPage, as the Transactions page and a sub-account's page
+// show them.
+templ activityPanels(p transactionsPage) {
+	if p.showsHolds() {
+		<section class="panel">
+			@band("On hold", "Released or completed when the merchant settles")
+			if len(p.Holds) == 0 {
+				<p class="empty">Nothing on hold.</p>
+			}
+			for _, r := range p.Holds {
+				<div class="row is-hold">
+					<div class="row-main">
+						<span class="name">{ r.Title }</span>
+						<span class="caption">{ r.When } · { r.Expires }</span>
+					</div>
+					<div class="row-side">
+						<span class={ "amount", moneyClass(r.Amount) }>{ signedMoney(r.Amount, p.Currency) }</span>
+						<span class="ref">{ r.Ref }</span>
+					</div>
+				</div>
+			}
+		</section>
+	}
+	if p.State.shows("done", "refunds") {
+		<section class="panel">
+			if p.State.Filter == "refunds" {
+				@band("Refunds", "Updates live. Times in "+p.Zone+".")
+			} else {
+				@band("Completed", "Updates live. Times in "+p.Zone+".")
+			}
+			if len(p.Done) == 0 {
+				<p class="empty">{ p.emptyDone() }</p>
+			}
+			for _, r := range p.Done {
+				<div class="row">
+					<div class="row-main">
+						<span class="name">{ r.Title }</span>
+						<span class="caption">{ r.When }</span>
+					</div>
+					<div class="row-side">
+						<span class={ "amount", moneyClass(r.Amount) }>{ signedMoney(r.Amount, p.Currency) }</span>
+						<span class="caption">{ r.Kind }</span>
+					</div>
+				</div>
+			}
+			if p.State.Cursor != "" || p.Next != "" {
+				<div class="foot">
+					if p.State.Cursor != "" {
+						<a id="first-page" class="link" href={ templ.SafeURL(p.State.atCursor("")) } { swapTo(p.State.atCursor(""))... }>Back to the newest</a>
+					}
+					if p.Next != "" {
+						<a id="show-more" class="link" href={ templ.SafeURL(p.State.atCursor(p.Next)) } { swapTo(p.State.atCursor(p.Next))... }>Show more</a>
+					}
+				</div>
+			}
+		</section>
+	}
 }
 
 // pill is a filter pill without a count; the selected one is filled.

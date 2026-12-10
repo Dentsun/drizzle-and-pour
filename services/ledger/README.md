@@ -8,13 +8,13 @@ Double-entry postings, holds and balances. The source of truth for money. It kno
 
 ## Interfaces
 
-- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand). `Reason` and `Money` are shared types from `proto/drizzle/common/v1/common.proto` (package `drizzle.common.v1`, ADR 0028), so other services use them without importing the ledger's package.
+- **Serves:** gRPC (`proto/drizzle/ledger/v1/ledger.proto`): `CreateAccount`, `PostTransaction`, `PlaceHold`, `IncrementHold`, `ReleaseHold`, `CaptureHold`, `ExpireHolds`, `GetBalance`, `ListTransactions`, `ListHolds`, `TrialBalance`, `SummarizeCustomer`. Each RPC has its own `XxxResponse` message and the enum values carry a prefix, because `buf lint` (STANDARD) requires both. A refusal is a gRPC status whose details hold one `LedgerError` with a typed `Reason` (for example `REASON_UNBALANCED`; this README and the design doc use the bare names as shorthand). `Reason` and `Money` are shared types from `proto/drizzle/common/v1/common.proto` (package `drizzle.common.v1`, ADR 0028), so other services use them without importing the ledger's package.
 - **Calls:** Nothing.
 - **Events:** Consumes nothing (`treasury` posts deposits and sweeps by `PostTransaction`, ADR 0019). Publishes `hold.placed`, `hold.changed`, `hold.released`, `transaction.posted`, `account.overdrawn` through the outbox (see Events below).
 
 ## Data
 
-`accounts`, `balances`, `transactions`, `entries` (append-only), `holds`, `hold_events`, `outbox`. There is no `inbox`: the ledger consumes no events. Design and reasoning: `docs/ledger-design.md`.
+`accounts`, `balances`, `transactions`, `entries` (append-only), `holds`, `hold_events`, `outbox`. There is no `inbox`: the ledger consumes no events. A daily in-process prune (`platform/prune`, ADR 0114) deletes outbox rows older than `DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER` (a Go duration, default 168h: Kafka keeps a topic that long, so a row outlives its publication), 1,000 per statement; `ledger_app` may delete from no other table, and entries are never pruned (INV-3). Design and reasoning: `docs/ledger-design.md`.
 
 ## Run it
 
@@ -41,6 +41,7 @@ A data volume created before this role existed needs it once: `docker compose -f
 | `DRIZZLE_LEDGER_PG_USER`, `_PASSWORD`, `_DATABASE` | `ledger_app`, `ledger_app`, `ledger` | Database login. Never falls back to `DRIZZLE_PG_USER`, which is the table owner |
 | `DRIZZLE_LEDGER_INVARIANT_INTERVAL` | `1m` | How often the invariant job checks the ledger (a Go duration such as `30s`) |
 | `DRIZZLE_LEDGER_METRICS_ADDR` | `:9102` | Where the invariant job's Prometheus metrics are served, at `/metrics` |
+| `DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER` | `168h` | How long outbox rows are kept before the daily prune deletes them |
 | `DRIZZLE_PG_HOST`, `_PORT` | `localhost`, `5432` | Shared with every service |
 
 The health service reports `drizzle.ledger.v1.LedgerService` as `SERVING` only while Postgres answers.
@@ -114,9 +115,14 @@ All three are read-only and run in `REPEATABLE READ, READ ONLY` transactions (AD
 - **`GetBalance(as_of?)`** answers the same way for one account: with `as_of`, the posted side is rebuilt from entries and `held_minor` is 0; without it, the stored row is unchanged.
 - **`as_of` is the transaction's `created_at`** (its start time on the database clock), not its commit time: the ledger stores no commit time. A transaction that started before `as_of` and committed after it is counted by a later read and was not by an earlier one, so ask for an `as_of` that is a little in the past when calls are in flight. An `as_of` later than the database clock is refused with `INVALID_ARGUMENT`; a caller whose clock runs ahead of the database's will see that for "now".
 - **`ListTransactions` and `ListHolds`** page by keyset (ADR 0020): ascending by ID (`uuidv7`, so time-ordered), `limit` (default 50, maximum 200, larger values are clamped, negative is refused) and `page_token`, which is the last ID served; `next_page_token` is empty on the last page. A transaction is listed with its entries. `ListHolds` includes tombstones (status `reversed`, on `suspense`). Every row committed before paging started is served exactly once however many arrive meanwhile. A row that gets its ID before the cursor but commits after the page that would have held it is not revisited, and nothing is ever served twice. Test: `TestListTransactions_KeysetPagingStable`, `TestListHolds_KeysetPagingStable`.
-- **Filters and order (ADR 0041).** Both requests take `account_id` (only transactions with an entry on that account, or holds on it) and `newest_first` (descending ID; `page_token` is then the lowest ID served, so pages continue downwards). `ListHolds` also takes `status`. All three are optional, so existing callers see no change. Tests: `TestListTransactions_ByAccount_OnlyThatAccountsTransactions`, `TestListTransactions_NewestFirst_PagesDescendingWithoutGaps`, `TestListHolds_ByAccountAndStatus`.
+- **Filters and order (ADR 0041).** Both requests take `account_id` (only transactions with an entry on that account, or holds on it) and `newest_first` (descending ID; `page_token` is then the lowest ID served, so pages continue downwards). `ListHolds` also takes `status`. All three are optional, so existing callers see no change.
+- **Date range (ADR 0112).** `ListTransactions` also takes `from` and `to`, business dates as `YYYY-MM-DD`, both ends included; either may be empty (no bound on that side). A date that is not `YYYY-MM-DD`, or a `from` after `to`, is `InvalidArgument`. The range filters by `business_date`, which the caller of `PostTransaction` sets, so it does not follow ID order; paging still follows ID and the page token is still the last ID served. The account-filtered queries check the range inside the page of IDs, so a page is full whenever the account has more rows in range; an account with a long history and a range holding few rows walks that account's entries (marked `shortcut:` in `reads.sql`). Test: `TestListTransactions_DateRangeIsInclusiveByBusinessDate`.
+- **One payment's hold (ADR 0128).** `ListHolds` also takes `lifecycle_id`: the payment's hold alone, or an empty list when it has none, with no next page. It is refused (`InvalidArgument`) together with `account_id`, `status` or `page_token`, which would mean nothing next to it. The dashboard's ops payment page uses it to tell a payment that has no hold (404) from one it cannot read.
+- **Tests of the filters above:** `TestListTransactions_ByAccount_OnlyThatAccountsTransactions`, `TestListTransactions_NewestFirst_PagesDescendingWithoutGaps`, `TestListHolds_ByAccountAndStatus`, `TestListHolds_ByLifecycle_OneHoldOrNoneAndRefusesOtherFilters`.
 
 Tests: `TestTrialBalance_AsOfIgnoresLaterPostings`, `TestTrialBalance_FutureAsOfIsRefused`, `TestGetBalance_AsOfRebuildsPostedFromEntries`.
+
+- **`SummarizeCustomer(account_code)`** (ADR 0124) takes a main account code, `customer:<id>`, and returns that account's stored balance plus the sums of `posted_minor` and `held_minor` over it and every sub-account (`customer:<id>:agent:<sub-account>`, closed ones included), and how many sub-accounts that is. One statement, so one snapshot; a sum beyond `int64` fails rather than wraps, and accounts in more than one currency are refused. Sub-accounts are found as a byte range of codes on the `code collate "C"` index (migration 00005), never by `LIKE`, so `_` or `%` in a code cannot pull in another customer. A sub-account code or a system code is `InvalidArgument`; an unknown main code is `NotFound`. Tests: `TestSummarizeCustomer_MainAndThreeSubaccountsWithHolds`, `TestSummarizeCustomer_NoSubaccounts`, `TestSummarizeCustomer_OnlyThatCustomersAccounts`, `TestSummarizeCustomer_RefusesUnknownAndNonMainCodes`, `TestProperty_SummaryEqualsSumOfBalances`.
 
 ## Invariant checking
 
@@ -138,10 +144,14 @@ The ledger process runs `internal/invariantjob` in a goroutine: one check at sta
 | `ledger_invariant_ok` | gauge, 1 when the last check found everything intact, 0 when it found a broken invariant; absent until the first check has run |
 | `ledger_invariant_failures_total` | counter of checks that found a broken invariant |
 | `ledger_invariant_check_errors_total` | counter of checks that could not read the database (the gauge keeps its last value) |
+| `drizzle_ledger_holds_active` | gauge, holds in the `active` state (served by the partial index on active holds) |
+| `drizzle_ledger_overdrawn_accounts` | gauge, `customer:` accounts (main and agent sub-accounts) whose `posted` is below `held`; system accounts are never counted |
+
+The two `drizzle_ledger_*` gauges are counted once per tick, never per request. A count that cannot be read drops both series until the next tick reads: unlike `ledger_invariant_ok`, they never keep a stale value, and never show 0 for a failure. The overdrawn count scans `balances` once per tick, which is cheap at this size; upgrade: a partial index on `posted_minor < held_minor`.
 
 Alert on `ledger_invariant_ok == 0` and on `absent(ledger_invariant_ok)`. Prometheus scrapes it as the `ledger` job at `host.docker.internal:9102` (the ledger runs on the host in the end-to-end and load runs, so the target is down otherwise); whether a container reaches a loopback-bound listener that way on Docker Desktop for Windows is unverified (ADR 0049), and on Linux it would not. The ledger also exports OTLP traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Shortcut: a check scans every entry and hold event, so it costs time linear in the ledger; upgrade: check from a checkpointed balance.
 
-Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`.
+Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the table owner, sees `ledger_invariant_ok` 0, restores it and sees 1), `TestCheck_ReportsEachKindOfCorruption`, `TestCheck_ReportsAnUnbalancedTransaction`, `TestSampler_ReportsActiveHolds` and `TestSampler_CountsOverdrawnCustomerAccountsOnly` (the two gauges after real postings and holds).
 
 ### Property tests
 
@@ -177,19 +187,21 @@ Tests: `TestInvariantJob_DetectsCorruptedBalance` (corrupts a balance as the tab
 
 ## Holds
 
-A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the two voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, and a void with no hold writes nothing); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
+A hold reserves part of a customer account's balance for one card transaction (`lifecycle_id`, unique). It never posts an entry: it changes `balances.held_minor` only, and `available = posted - held`, which `GetBalance` reports unclamped (a clearing can take it below zero). Only `customer:*` accounts can be held. Every call that changes a hold commits with one `hold_events` row whose unique `idempotency_key` is the call's key (INV-5), except the voids described below (a void that finds no increment also writes a `tombstone` row under the increment's key, on a `pending` row when there is no hold yet); `expires_at` comes from the caller, `created_at` and `updated_at` are database time.
 
-A hold is `active` or has ended in one of three final states: `reversed` (a full release, or a tombstone left by a release that arrived first), `captured` (a final capture) or `expired` (`ExpireHolds`). A hold starts active, or reversed when it is a tombstone; only an active hold changes, and every transition says `where status = 'active'` under the hold's row lock (INV-6). Active goes to a final state exactly once; a final hold never changes again, whatever calls follow.
+A hold is `active` or has ended in one of three final states: `reversed` (a full release, or a tombstone left by a release that arrived first), `captured` (a final capture) or `expired` (`ExpireHolds`). A hold starts active, or reversed when it is a tombstone; only an active hold changes, and every transition says `where status = 'active'` under the hold's row lock (INV-6), except the two that end a `pending` row (below). Active goes to a final state exactly once; a final hold never changes again, whatever calls follow.
+
+A `pending` row is not a hold yet: an increment void that arrived before any hold leaves one (zero amounts, the borrowed `suspense` account) to carry the increment's `tombstone`. The late `PlaceHold` takes it over (`where status = 'pending'`: real account, amount, expiry, status `active`), keeping the tombstone, so the late increment fails; a base release turns it into an ordinary `reversed` tombstone. Every other call treats it as no hold: `IncrementHold` answers `HOLD_NOT_FOUND`, `CaptureHold` force-posts, `ReleaseHold` names no hold in its reply, and `ListHolds` leaves it out.
 
 A partial release and a void of one increment lower `authorized_minor` and `held_minor` together. A full release leaves `authorized_minor` as it was and sets `held_minor` to 0.
 
 | Call | Key | Effect |
 | --- | --- | --- |
-| `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold, then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
+| `PlaceHold` | `hold:<lifecycle_id>` | Inserts the hold (or takes over a `pending` row), then reserves in one conditional `UPDATE balances ... where posted_minor - held_minor >= amount`. Zero rows means `INSUFFICIENT_FUNDS` and the whole call rolls back, hold row included (INV-4). |
 | `IncrementHold` | `inc:<lifecycle_id>:<DE11>` | Same conditional update, then `authorized` and `held` rise by the amount. A `tombstone` event under the key means `LIFECYCLE_REVERSED`; on a hold that is not active (including a whole-lifecycle tombstone) the answer is `HOLD_NOT_ACTIVE`. |
 | `ReleaseHold`, no `increment_key` | any | Amount 0 or at least the remaining held: full release, status `reversed`. Otherwise partial: `authorized` and `held` fall, the hold stays active. An over-large amount is clamped. |
 | `ReleaseHold`, `increment_key` set | any | Releases only that increment's stored amount (the request's `amount_minor` is ignored), clamped to what remains held; the hold stays active. An increment is voided once per hold (ADR 0037): the first void's `reverse` row carries `voids_key` = the increment key, and a later void of it under another release key releases nothing, changes nothing and returns the hold as it is, also when the hold has ended. If the increment never landed, nothing is released, a `tombstone` event under the increment's key makes a late `IncrementHold` fail, and this holds even when the hold has ended. The void's own key is always recorded as a `reverse` event (amount 0 when nothing is released), so reusing it for a plain release replays the void. |
-| `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: nothing is written and the call succeeds with no `hold` in the response, so a base authorization still on its way is not blocked (ADR 0018). |
+| `ReleaseHold`, no hold | any | No `increment_key`: a tombstone `holds` row (status `reversed`, zero amounts) makes a later `PlaceHold` fail with `LIFECYCLE_REVERSED`. With an `increment_key`: a `pending` row (zero amounts) with the void's `reverse` row (`voids_key` set) and the increment's `tombstone`; the call succeeds with no `hold` in the response, and a repeat answers the same. A base authorization still on its way is not blocked (ADR 0018): it takes the row over, and the late increment then fails `LIFECYCLE_REVERSED`. The `holds.lifecycle_id` unique index orders this void against a racing `PlaceHold` or base release, as it does the base tombstone. |
 
 How the calls stay correct:
 
@@ -236,8 +248,7 @@ Both lock the hold row first; the second one waits and then sees the first one's
 
 Shortcuts (holds):
 
-- A void that overtakes both the base hold and its increment leaves no trace (ADR 0018), so a late increment after a late base hold still lands.
-- `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone row borrows the seeded `suspense` account. It is never active, so it counts in no balance. Its `expires_at` is database time and means nothing.
+- `ReleaseHoldRequest` carries no account, but `holds.account_id` is `NOT NULL`, so a tombstone or `pending` row borrows the seeded `suspense` account. Neither is active, so it counts in no balance. Its `expires_at` is database time and means nothing until a `PlaceHold` takes a `pending` row over.
 
 The tests: `go test -tags integration -count=1 ./services/ledger/internal/service/ -run 'Hold|Increment|Release|GetBalance|Capture|Expire'`. `ledgertest.DB.AssertHeldMatchesActiveHolds` checks, for every account, that `held_minor` equals the sum of its active holds; the hold properties reuse it.
 
@@ -261,6 +272,7 @@ Both are funds-checked like an `adjustment` (the debited account's `posted - hel
 - `PlaceHold`, `IncrementHold`, `ReleaseHold` with tombstones and increment voids; `GetBalance` reports `held` and `available`.
 - `CaptureHold` (the match table, force posts, late clearings) and `ExpireHolds(as_of)`.
 - One void per increment: migration `db/migrations/00002_one_void_per_increment.sql` adds `hold_events.voids_key` and a unique index on `(hold_id, voids_key)`, so voiding an increment twice under two release keys releases its money once (ADR 0037).
+- A void that overtakes both the base hold and its increment: migration `db/migrations/00004_pending_hold.sql` adds the `pending` hold status, so the late increment holds nothing and the late base hold still lands (`TestReleaseHold_IncrementVoidBeforeHold_LateIncrementHoldsNothing`, `_RepeatIsIdempotent`, `TestReleaseHold_IncrementVoidRacesIncrement_OneOutcome`).
 - Five events through the outbox, written in the same transaction as the change.
 - `TrialBalance`, `GetBalance(as_of)` and keyset-paged `ListTransactions` and `ListHolds`.
 - `replay.Check`, the minute invariant job with `ledger_invariant_ok`, and the seven property tests.

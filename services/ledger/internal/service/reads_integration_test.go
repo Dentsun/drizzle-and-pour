@@ -5,6 +5,7 @@ package service_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -382,6 +383,31 @@ func TestListTransactions_NewestFirst_PagesDescendingWithoutGaps(t *testing.T) {
 	}
 }
 
+func TestListHolds_ByLifecycle_OneHoldOrNoneAndRefusesOtherFilters(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 1000)
+	e.mustPlace(t, "h1", alice, "L1", 10)
+	e.mustPlace(t, "h2", alice, "L2", 20)
+
+	got, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{LifecycleId: "L2"})
+	if err != nil || len(got.Holds) != 1 || got.Holds[0].LifecycleId != "L2" || got.NextPageToken != "" {
+		t.Fatalf("hold of L2 = %v, %v; want exactly that hold and no next page", got, err)
+	}
+	none, err := e.client.ListHolds(ctxT(t), &ledgerv1.ListHoldsRequest{LifecycleId: "L9"})
+	if err != nil || len(none.Holds) != 0 {
+		t.Fatalf("hold of an unknown lifecycle = %v, %v; want an empty list", none, err)
+	}
+	for name, req := range map[string]*ledgerv1.ListHoldsRequest{
+		"account":    {LifecycleId: "L2", AccountId: alice},
+		"status":     {LifecycleId: "L2", Status: ledgerv1.HoldStatus_HOLD_STATUS_ACTIVE},
+		"page token": {LifecycleId: "L2", PageToken: "x"},
+	} {
+		if _, err := e.client.ListHolds(ctxT(t), req); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("lifecycle with %s: %v, want InvalidArgument", name, err)
+		}
+	}
+}
+
 func TestListHolds_ByAccountAndStatus(t *testing.T) {
 	e := newEnv(t)
 	alice := e.customer(t, "alice", 1000)
@@ -457,4 +483,103 @@ func TestListTransactions_ByAccount_PagesBothOrdersAmongOthersTraffic(t *testing
 			t.Errorf("newestFirst=%v: pages = %v, want %v", newestFirst, got, expected)
 		}
 	}
+}
+
+func TestListTransactions_DateRangeIsInclusiveByBusinessDate(t *testing.T) {
+	e := newEnv(t)
+	alice := e.customer(t, "alice", 100) // her funding is on 2026-12-04
+	e.customer(t, "bob", 100)
+	postOn := func(date, key, customer string) string {
+		t.Helper()
+		resp, err := e.client.PostTransaction(ctxT(t), &ledgerv1.PostTransactionRequest{
+			IdempotencyKey: key, Type: "deposit_usdc", BusinessDate: date,
+			Entries: []*ledgerv1.Entry{debit("deposit_usdc", 1), credit("customer:"+customer, 1)},
+		})
+		if err != nil {
+			t.Fatalf("post %s: %v", key, err)
+		}
+		return resp.Transaction.Id
+	}
+	// Business dates are the caller's, so they do not follow the order the rows were posted in.
+	d3 := postOn("2026-12-03", "alice-d3", "alice")
+	d5 := postOn("2026-12-05", "alice-d5", "alice")
+	d1 := postOn("2026-12-01", "alice-d1", "alice")
+	d4 := postOn("2026-12-04", "alice-d4", "alice")
+	postOn("2026-12-03", "bob-d3", "bob")
+	// uuidv7 orders by millisecond, so the order served is the reference, not the order posted.
+	posting := ids(mustList(t, e, &ledgerv1.ListTransactionsRequest{AccountId: alice}).Transactions)
+	fund := posting[0]
+
+	cases := []struct {
+		name     string
+		from, to string
+		want     []string // alice's, oldest first
+	}{
+		{"one day, from and to equal", "2026-12-03", "2026-12-03", []string{d3}},
+		{"both ends are included", "2026-12-03", "2026-12-04", []string{fund, d3, d4}},
+		{"from only", "2026-12-04", "", []string{fund, d5, d4}},
+		{"to only", "", "2026-12-03", []string{d3, d1}},
+		{"no rows in the range", "2026-12-06", "2026-12-09", nil},
+	}
+	byPosting := func(got []string, allowed ...string) []string { // order by posting, not date
+		var out []string
+		for _, id := range allowed {
+			if slices.Contains(got, id) {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	for _, c := range cases {
+		for _, newestFirst := range []bool{false, true} {
+			want := byPosting(c.want, posting...)
+			if newestFirst {
+				slices.Reverse(want)
+			}
+			got := drain(t, 2, func(limit int32, token string) ([]string, string, error) {
+				page, err := e.client.ListTransactions(ctxT(t), &ledgerv1.ListTransactionsRequest{
+					AccountId: alice, NewestFirst: newestFirst, Limit: limit, PageToken: token, From: c.from, To: c.to,
+				})
+				if err != nil {
+					return nil, "", err
+				}
+				return ids(page.Transactions), page.NextPageToken, nil
+			})
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s (newest first %v): got %v, want %v", c.name, newestFirst, got, want)
+			}
+		}
+	}
+
+	// Without an account the range covers every account: both customers' postings of the 3rd.
+	all := mustList(t, e, &ledgerv1.ListTransactionsRequest{From: "2026-12-03", To: "2026-12-03"})
+	if len(all.Transactions) != 2 {
+		t.Errorf("all accounts on the 3rd: %d transactions, want 2 (alice's and bob's)", len(all.Transactions))
+	}
+	for _, tx := range all.Transactions {
+		if tx.BusinessDate != "2026-12-03" {
+			t.Errorf("%s is dated %s, outside the range", tx.Id, tx.BusinessDate)
+		}
+	}
+
+	for name, req := range map[string]*ledgerv1.ListTransactionsRequest{
+		"from after to":     {From: "2026-12-05", To: "2026-12-01"},
+		"from not a date":   {From: "05/12/2026"},
+		"to not a date":     {To: "yesterday"},
+		"from with a time":  {From: "2026-12-05T00:00:00Z"},
+		"account and a bad": {AccountId: alice, From: "2026-13-01"},
+	} {
+		if _, err := e.client.ListTransactions(ctxT(t), req); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s: got %v, want InvalidArgument", name, err)
+		}
+	}
+}
+
+func mustList(t *testing.T, e *env, req *ledgerv1.ListTransactionsRequest) *ledgerv1.ListTransactionsResponse {
+	t.Helper()
+	resp, err := e.client.ListTransactions(ctxT(t), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
 }

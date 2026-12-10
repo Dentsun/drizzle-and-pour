@@ -314,7 +314,28 @@ func (s *Service) getJSON(ctx context.Context, u string, out any) (found bool, e
 	return false, fmt.Errorf("%s: status %d", u, resp.StatusCode)
 }
 
-// ListExceptions returns the exceptions in the order they opened, filtered by date and status when given.
+// GetRun returns the date's latest run, rebuilt from its rows like a repeat of Run. It only reads.
+func (s *Service) GetRun(ctx context.Context, req *reconv1.GetRunRequest) (*reconv1.GetRunResponse, error) {
+	date, err := parseDate(req.GetBusinessDate())
+	if err != nil {
+		return nil, err
+	}
+	q := db.New(s.pool)
+	run, err := q.GetLatestRun(ctx, date)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, status.Error(codes.NotFound, "no run for this business date")
+	}
+	if err != nil {
+		return nil, toStatus("get run", err)
+	}
+	out, err := stored(ctx, q, run)
+	if err != nil {
+		return nil, toStatus("get run", err)
+	}
+	return &reconv1.GetRunResponse{Run: out}, nil
+}
+
+// ListExceptions returns the exceptions in the order they opened, filtered by date, status and lifecycle when given.
 func (s *Service) ListExceptions(ctx context.Context, req *reconv1.ListExceptionsRequest) (*reconv1.ListExceptionsResponse, error) {
 	var params db.ListExceptionsParams
 	if d := req.GetBusinessDate(); d != "" {
@@ -330,6 +351,9 @@ func (s *Service) ListExceptions(ctx context.Context, req *reconv1.ListException
 		params.Status = &st
 	default:
 		return nil, status.Error(codes.InvalidArgument, "status must be open, resolved or empty")
+	}
+	if lc := req.GetLifecycleId(); lc != "" {
+		params.LifecycleID = &lc
 	}
 	rows, err := db.New(s.pool).ListExceptions(ctx, params)
 	if err != nil {

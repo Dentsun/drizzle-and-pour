@@ -49,6 +49,28 @@ services:
     entrypoint: ["bash", "/debezium/register.sh"]
     restart: "no"
 
+  # One-shot: copies the dev mTLS files (`make certs`, owner-only on the host) into one named volume per service, owned
+  # by that service's user, since a bind mount would need them world-readable (ADR 0117). Reuses the Postgres image for
+  # its shell. The users are the signer image's `signer` (10001, deploy/docker/signer.Dockerfile) and distroless
+  # `nonroot` (65532, go-service.Dockerfile). The signer's volume also holds treasury's pair: its health check
+  # presents it, because the signer answers only treasury. A rotation is copied over on the next start.
+  certs-init:
+    image: postgres:18.7-trixie
+    user: root
+    volumes:
+      - ../certs/dev:/src:ro
+      - signer-certs:/signer
+      - treasury-certs:/treasury
+    entrypoint:
+      - sh
+      - -euc
+      - |
+        install -m 0600 -o 10001 /src/ca.pem /src/signer.pem /src/signer-key.pem /src/treasury.pem /src/treasury-key.pem /signer/
+        install -m 0600 -o 65532 /src/ca.pem /src/treasury.pem /src/treasury-key.pem /treasury/
+        chown 10001 /signer && chmod 0700 /signer
+        chown 65532 /treasury && chmod 0700 /treasury
+    restart: "no"
+
   ledger:
     <<: *service
     build:
@@ -62,6 +84,7 @@ services:
       DRIZZLE_LEDGER_ADDR: 0.0.0.0:9101
       DRIZZLE_LEDGER_METRICS_ADDR: 0.0.0.0:9102
       DRIZZLE_LEDGER_PG_PASSWORD: ${DRIZZLE_LEDGER_PG_PASSWORD:-ledger_app}
+      DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER: ${DRIZZLE_LEDGER_PRUNE_OUTBOX_AFTER:-}
       DRIZZLE_LEDGER_INVARIANT_INTERVAL: ${DRIZZLE_LEDGER_INVARIANT_INTERVAL:-}
     ports:
       - "127.0.0.1:${DRIZZLE_LEDGER_PORT:-9101}:9101"
@@ -86,6 +109,7 @@ services:
       <<: *service-env
       DRIZZLE_POLICY_ADDR: 0.0.0.0:9111
       DRIZZLE_POLICY_PG_PASSWORD: ${DRIZZLE_POLICY_PG_PASSWORD:-policy_app}
+      DRIZZLE_POLICY_PRUNE_INBOX_AFTER: ${DRIZZLE_POLICY_PRUNE_INBOX_AFTER:-}
       DRIZZLE_KAFKA_BROKERS: kafka:9092
     ports:
       - "127.0.0.1:${DRIZZLE_POLICY_PORT:-9111}:9111"
@@ -108,6 +132,8 @@ services:
       <<: *service-env
       DRIZZLE_ACCOUNTS_ADDR: 0.0.0.0:8090
       DRIZZLE_ACCOUNTS_PG_PASSWORD: ${DRIZZLE_ACCOUNTS_PG_PASSWORD:-accounts_app}
+      DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER: ${DRIZZLE_ACCOUNTS_PRUNE_OUTBOX_AFTER:-}
+      DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER: ${DRIZZLE_ACCOUNTS_PRUNE_INBOX_AFTER:-}
       DRIZZLE_ACCOUNTS_JWT_KEY: ${DRIZZLE_ACCOUNTS_JWT_KEY:?run through make}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
@@ -140,6 +166,7 @@ services:
       <<: *service-env
       DRIZZLE_CARD_AUTH_ADDR: 0.0.0.0:8583
       DRIZZLE_CARD_AUTH_PG_PASSWORD: ${DRIZZLE_CARD_AUTH_PG_PASSWORD:-card_auth_app}
+      DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER: ${DRIZZLE_CARD_AUTH_PRUNE_OUTBOX_AFTER:-}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_LEDGER_TARGET: ledger:9101
       DRIZZLE_POLICY_TARGET: policy:9111
@@ -177,6 +204,11 @@ services:
       DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS: ${DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS:-0x5FbDB2315678afecb367f032d93F642f64180aa3}
       DRIZZLE_NETWORK_SIM_CHAIN_ID: ${DRIZZLE_NETWORK_SIM_CHAIN_ID:-31337}
       DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS: ${DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS:-0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65}
+      # Merchant payouts sign with the settlement wallet's key: Anvil's published account-4 dev key, local only, never for
+      # real funds. No colon, so setting the variable empty turns payouts off instead of falling back to this key.
+      DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY: ${DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY-0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a} # gitleaks:allow (published Anvil dev key)
+      # Where each merchant's payouts go: Shop3's shop wallet (Anvil account 3).
+      DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS: ${DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS:-SHOP30000000001=0x90F79bf6EB2c4f870365E785982E1f101E93b906}
     ports:
       - "127.0.0.1:${DRIZZLE_NETWORK_SIM_PORT:-8091}:8091"
     healthcheck:
@@ -226,6 +258,7 @@ services:
       <<: *service-env
       DRIZZLE_POUR_ADDR: 0.0.0.0:9121
       DRIZZLE_POUR_PG_PASSWORD: ${DRIZZLE_POUR_PG_PASSWORD:-pour_app}
+      DRIZZLE_POUR_PRUNE_OUTBOX_AFTER: ${DRIZZLE_POUR_PRUNE_OUTBOX_AFTER:-}
       DRIZZLE_PAN_HMAC_KEY: ${DRIZZLE_PAN_HMAC_KEY:?run through make}
       DRIZZLE_TEMPORAL_TARGET: temporal:7233
       DRIZZLE_NETWORK_SIM_URL: http://network-sim:8091
@@ -252,7 +285,10 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/signer.Dockerfile
-    depends_on: *after-setup
+    depends_on:
+      <<: *after-setup
+      certs-init:
+        condition: service_completed_successfully
     environment:
       <<: *service-env
       DRIZZLE_SIGNER_ADDR: 0.0.0.0:9141
@@ -267,7 +303,7 @@ services:
       DRIZZLE_SIGNER_CAP_MINOR: ${DRIZZLE_SIGNER_CAP_MINOR:-}
       DRIZZLE_SIGNER_EIP712_NAME: ${DRIZZLE_SIGNER_EIP712_NAME:-}
       DRIZZLE_SIGNER_EIP712_VERSION: ${DRIZZLE_SIGNER_EIP712_VERSION:-}
-      # mTLS only (ADR 0083): `make certs` writes these, and `make up` runs it first.
+      # mTLS only (ADR 0083): `make certs` writes these, `make up` runs it first, and certs-init copies them in.
       DRIZZLE_SIGNER_TLS_CERT: /certs/signer.pem
       DRIZZLE_SIGNER_TLS_KEY: /certs/signer-key.pem
       DRIZZLE_SIGNER_TLS_CLIENT_CA: /certs/ca.pem
@@ -275,7 +311,7 @@ services:
       - "127.0.0.1:${DRIZZLE_SIGNER_PORT:-9141}:9141"
     volumes:
       - signer-tokens:/var/lib/signer-tokens
-      - ../certs/dev:/certs:ro
+      - signer-certs:/certs:ro
     # The signer answers only treasury, so its health check presents treasury's certificate.
     healthcheck:
       <<: *probe
@@ -300,10 +336,13 @@ services:
         condition: service_healthy
       signer:
         condition: service_healthy
+      certs-init:
+        condition: service_completed_successfully
     environment:
       <<: *service-env
       DRIZZLE_TREASURY_ADDR: 0.0.0.0:9131
       DRIZZLE_TREASURY_PG_PASSWORD: ${DRIZZLE_TREASURY_PG_PASSWORD:-treasury_app}
+      DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER: ${DRIZZLE_TREASURY_PRUNE_OUTBOX_AFTER:-}
       DRIZZLE_TEMPORAL_TARGET: temporal:7233
       DRIZZLE_SIGNER_TARGET: signer:9141
       DRIZZLE_LEDGER_TARGET: ledger:9101
@@ -329,7 +368,7 @@ services:
     ports:
       - "127.0.0.1:${DRIZZLE_TREASURY_PORT:-9131}:9131"
     volumes:
-      - ../certs/dev:/certs:ro
+      - treasury-certs:/certs:ro
     healthcheck:
       <<: *probe
       test: ["CMD", "/probe", "127.0.0.1:9131"]
@@ -347,6 +386,9 @@ services:
       <<: *service-env
       DRIZZLE_RECON_ADDR: 0.0.0.0:9151
       DRIZZLE_RECON_PG_PASSWORD: ${DRIZZLE_RECON_PG_PASSWORD:-recon_app}
+      DRIZZLE_RECON_METRICS_PG_PASSWORD: ${DRIZZLE_RECON_METRICS_PG_PASSWORD:-drizzle_metrics}
+      DRIZZLE_RECON_PRUNE_OUTBOX_AFTER: ${DRIZZLE_RECON_PRUNE_OUTBOX_AFTER:-}
+      DRIZZLE_RECON_PRUNE_INBOX_AFTER: ${DRIZZLE_RECON_PRUNE_INBOX_AFTER:-}
       DRIZZLE_KAFKA_BROKERS: kafka:9092
       DRIZZLE_LEDGER_TARGET: ledger:9101
       DRIZZLE_POUR_TARGET: pour:9121
@@ -375,6 +417,8 @@ services:
       DRIZZLE_DASHBOARD_ADDR: 0.0.0.0:8092
       DRIZZLE_ACCOUNTS_URL: http://accounts-api:8090
       DRIZZLE_DASHBOARD_BANK_SIM_URL: http://bank-sim:9161
+      # The ops payment page reads a payment's merchant payout from network-sim's control API (ADR 0128).
+      DRIZZLE_DASHBOARD_NETWORK_SIM_URL: http://network-sim:8091
       DRIZZLE_LEDGER_TARGET: ledger:9101
       DRIZZLE_POUR_TARGET: pour:9121
       DRIZZLE_RECON_TARGET: recon:9151
@@ -389,3 +433,6 @@ services:
 volumes:
   # The signer's SoftHSM2 token. `make down` with this file in STACKS removes it with pgdata.
   signer-tokens:
+  # certs-init's copies of the dev mTLS files, one volume per service user.
+  signer-certs:
+  treasury-certs:

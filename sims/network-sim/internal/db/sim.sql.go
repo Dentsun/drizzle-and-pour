@@ -64,30 +64,6 @@ func (q *Queries) AnswerReversal(ctx context.Context, arg AnswerReversalParams) 
 	return err
 }
 
-const answeredReversals = `-- name: AnsweredReversals :many
-select new_total_minor from reversals where lifecycle_id = $1 and status = 'answered' and response_code = '00'
-`
-
-func (q *Queries) AnsweredReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
-	rows, err := q.db.Query(ctx, answeredReversals, lifecycleID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*int64
-	for rows.Next() {
-		var new_total_minor *int64
-		if err := rows.Scan(&new_total_minor); err != nil {
-			return nil, err
-		}
-		items = append(items, new_total_minor)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const anyMerchantAllowsOrigin = `-- name: AnyMerchantAllowsOrigin :one
 select exists (select 1 from merchants where allowed_origins @> array[$1::text])
 `
@@ -176,8 +152,32 @@ func (q *Queries) FindMerchantByKeyHash(ctx context.Context, keyHash []byte) (Me
 	return i, err
 }
 
+const finishPayout = `-- name: FinishPayout :exec
+update payouts set status = $1, block_number = $2, updated_at = $3
+where merchant_id = $4 and business_date = $5 and status in ('pending', 'sent')
+`
+
+type FinishPayoutParams struct {
+	Status       string
+	BlockNumber  *int64
+	Now          time.Time
+	MerchantID   string
+	BusinessDate time.Time
+}
+
+func (q *Queries) FinishPayout(ctx context.Context, arg FinishPayoutParams) error {
+	_, err := q.db.Exec(ctx, finishPayout,
+		arg.Status,
+		arg.BlockNumber,
+		arg.Now,
+		arg.MerchantID,
+		arg.BusinessDate,
+	)
+	return err
+}
+
 const getAuthorization = `-- name: GetAuthorization :one
-select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence from authorizations where lifecycle_id = $1
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence, request, token_hash, call_hash from authorizations where lifecycle_id = $1
 `
 
 func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Authorization, error) {
@@ -201,6 +201,9 @@ func (q *Queries) GetAuthorization(ctx context.Context, lifecycleID string) (Aut
 		&i.UpdatedAt,
 		&i.BusinessDate,
 		&i.Presence,
+		&i.Request,
+		&i.TokenHash,
+		&i.CallHash,
 	)
 	return i, err
 }
@@ -368,6 +371,43 @@ func (q *Queries) GetSettlementStatus(ctx context.Context, businessDate time.Tim
 	return i, err
 }
 
+const getTokenAuthorization = `-- name: GetTokenAuthorization :one
+select lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan, transmitted_at, status, response_code, approval_code, created_at, updated_at, business_date, presence, request, token_hash, call_hash from authorizations where token_hash = $1 and call_hash = $2
+`
+
+type GetTokenAuthorizationParams struct {
+	TokenHash []byte
+	CallHash  []byte
+}
+
+func (q *Queries) GetTokenAuthorization(ctx context.Context, arg GetTokenAuthorizationParams) (Authorization, error) {
+	row := q.db.QueryRow(ctx, getTokenAuthorization, arg.TokenHash, arg.CallHash)
+	var i Authorization
+	err := row.Scan(
+		&i.LifecycleID,
+		&i.Pan,
+		&i.Expiry,
+		&i.MerchantID,
+		&i.AmountMinor,
+		&i.Currency,
+		&i.AuthType,
+		&i.AcquirerID,
+		&i.Stan,
+		&i.TransmittedAt,
+		&i.Status,
+		&i.ResponseCode,
+		&i.ApprovalCode,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.BusinessDate,
+		&i.Presence,
+		&i.Request,
+		&i.TokenHash,
+		&i.CallHash,
+	)
+	return i, err
+}
+
 const insertAuthorization = `-- name: InsertAuthorization :exec
 insert into authorizations (lifecycle_id, pan, expiry, merchant_id, amount_minor, currency, auth_type, acquirer_id, stan,
                             transmitted_at, business_date, presence, status, created_at, updated_at)
@@ -519,6 +559,54 @@ func (q *Queries) InsertPaymentToken(ctx context.Context, arg InsertPaymentToken
 	return err
 }
 
+const insertPayout = `-- name: InsertPayout :execrows
+insert into payouts (merchant_id, business_date, currency, captures_minor, refunds_minor, interchange_minor, fee_minor,
+                     payout_minor, status, payout_address, nonce, tx_hash, raw_tx, created_at, updated_at)
+values ($1, $2, $3, $4, $5, $6, $7,
+        $8, $9, $10, $11, $12, $13, $14, $14)
+on conflict (merchant_id, business_date) do nothing
+`
+
+type InsertPayoutParams struct {
+	MerchantID       string
+	BusinessDate     time.Time
+	Currency         string
+	CapturesMinor    int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+	FeeMinor         int64
+	PayoutMinor      int64
+	Status           string
+	PayoutAddress    *string
+	Nonce            *int64
+	TxHash           *string
+	RawTx            []byte
+	Now              time.Time
+}
+
+func (q *Queries) InsertPayout(ctx context.Context, arg InsertPayoutParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertPayout,
+		arg.MerchantID,
+		arg.BusinessDate,
+		arg.Currency,
+		arg.CapturesMinor,
+		arg.RefundsMinor,
+		arg.InterchangeMinor,
+		arg.FeeMinor,
+		arg.PayoutMinor,
+		arg.Status,
+		arg.PayoutAddress,
+		arg.Nonce,
+		arg.TxHash,
+		arg.RawTx,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertReversal = `-- name: InsertReversal :exec
 insert into reversals (lifecycle_id, stan, transmitted_at, new_total_minor, reason, status, created_at, updated_at)
 values ($1, $2, $3, $4, $5, 'sent', $6, $6)
@@ -604,6 +692,233 @@ func (q *Queries) LifecycleTotals(ctx context.Context, lifecycleID string) (Life
 	var i LifecycleTotalsRow
 	err := row.Scan(&i.CapturedMinor, &i.RefundedMinor, &i.Finalized)
 	return i, err
+}
+
+const listDuePayouts = `-- name: ListDuePayouts :many
+select r.business_date, a.merchant_id,
+       coalesce(sum(r.amount_minor) filter (where r.kind = 'purchase'), 0)::bigint as captures_minor,
+       coalesce(sum(r.amount_minor) filter (where r.kind = 'refund'), 0)::bigint as refunds_minor,
+       (coalesce(sum(coalesce(r.interchange_minor, 0)) filter (where r.kind = 'purchase'), 0)
+        - coalesce(sum(coalesce(r.interchange_minor, 0)) filter (where r.kind = 'refund'), 0))::bigint as interchange_minor
+from clearing_records r
+join authorizations a on a.lifecycle_id = r.lifecycle_id
+join settlements s on s.business_date = r.business_date
+where not exists (select 1 from payouts p where p.merchant_id = a.merchant_id and p.business_date = r.business_date)
+group by r.business_date, a.merchant_id
+order by r.business_date, a.merchant_id
+`
+
+type ListDuePayoutsRow struct {
+	BusinessDate     time.Time
+	MerchantID       string
+	CapturesMinor    int64
+	RefundsMinor     int64
+	InterchangeMinor int64
+}
+
+// Each merchant's share of every settled day it has no payout for yet. A record belongs to the merchant of its
+// authorization, so a force post (no authorization) pays no one. Interchange is the purchases' fees less the refunds'
+// take-backs; a record cut before interchange was stored counts 0.
+func (q *Queries) ListDuePayouts(ctx context.Context) ([]ListDuePayoutsRow, error) {
+	rows, err := q.db.Query(ctx, listDuePayouts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDuePayoutsRow
+	for rows.Next() {
+		var i ListDuePayoutsRow
+		if err := rows.Scan(
+			&i.BusinessDate,
+			&i.MerchantID,
+			&i.CapturesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLifecyclePayouts = `-- name: ListLifecyclePayouts :many
+select p.merchant_id, p.business_date, p.currency, p.captures_minor, p.refunds_minor, p.interchange_minor, p.fee_minor, p.payout_minor, p.status, p.payout_address, p.nonce, p.tx_hash, p.raw_tx, p.block_number, p.created_at, p.updated_at from payouts p
+where exists (select 1 from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+              where r.lifecycle_id = $1 and a.merchant_id = p.merchant_id and r.business_date = p.business_date)
+order by p.business_date, p.merchant_id
+`
+
+// Every payout of a day on which the lifecycle has a record cleared for the payout's merchant: a purchase's day, and the
+// day of each refund after it.
+func (q *Queries) ListLifecyclePayouts(ctx context.Context, lifecycleID string) ([]Payout, error) {
+	rows, err := q.db.Query(ctx, listLifecyclePayouts, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payout
+	for rows.Next() {
+		var i Payout
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.BusinessDate,
+			&i.Currency,
+			&i.CapturesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+			&i.FeeMinor,
+			&i.PayoutMinor,
+			&i.Status,
+			&i.PayoutAddress,
+			&i.Nonce,
+			&i.TxHash,
+			&i.RawTx,
+			&i.BlockNumber,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMerchantPayouts = `-- name: ListMerchantPayouts :many
+select merchant_id, business_date, currency, captures_minor, refunds_minor, interchange_minor, fee_minor, payout_minor, status, payout_address, nonce, tx_hash, raw_tx, block_number, created_at, updated_at from payouts
+where merchant_id = $1 and business_date between $2 and $3
+order by business_date
+`
+
+type ListMerchantPayoutsParams struct {
+	MerchantID string
+	FromDate   time.Time
+	ToDate     time.Time
+}
+
+func (q *Queries) ListMerchantPayouts(ctx context.Context, arg ListMerchantPayoutsParams) ([]Payout, error) {
+	rows, err := q.db.Query(ctx, listMerchantPayouts, arg.MerchantID, arg.FromDate, arg.ToDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payout
+	for rows.Next() {
+		var i Payout
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.BusinessDate,
+			&i.Currency,
+			&i.CapturesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+			&i.FeeMinor,
+			&i.PayoutMinor,
+			&i.Status,
+			&i.PayoutAddress,
+			&i.Nonce,
+			&i.TxHash,
+			&i.RawTx,
+			&i.BlockNumber,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenPayouts = `-- name: ListOpenPayouts :many
+select merchant_id, business_date, currency, captures_minor, refunds_minor, interchange_minor, fee_minor, payout_minor, status, payout_address, nonce, tx_hash, raw_tx, block_number, created_at, updated_at from payouts where status in ('pending', 'sent') order by nonce
+`
+
+func (q *Queries) ListOpenPayouts(ctx context.Context) ([]Payout, error) {
+	rows, err := q.db.Query(ctx, listOpenPayouts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payout
+	for rows.Next() {
+		var i Payout
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.BusinessDate,
+			&i.Currency,
+			&i.CapturesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+			&i.FeeMinor,
+			&i.PayoutMinor,
+			&i.Status,
+			&i.PayoutAddress,
+			&i.Nonce,
+			&i.TxHash,
+			&i.RawTx,
+			&i.BlockNumber,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPayoutLifecycles = `-- name: ListPayoutLifecycles :many
+select r.business_date, r.lifecycle_id, r.kind
+from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+where a.merchant_id = $1 and r.business_date between $2 and $3
+order by r.business_date, r.seq
+`
+
+type ListPayoutLifecyclesParams struct {
+	MerchantID string
+	FromDate   time.Time
+	ToDate     time.Time
+}
+
+type ListPayoutLifecyclesRow struct {
+	BusinessDate time.Time
+	LifecycleID  string
+	Kind         string
+}
+
+// The merchant's clearing records over the dates, in file order; the payout of each date lists their lifecycle IDs.
+func (q *Queries) ListPayoutLifecycles(ctx context.Context, arg ListPayoutLifecyclesParams) ([]ListPayoutLifecyclesRow, error) {
+	rows, err := q.db.Query(ctx, listPayoutLifecycles, arg.MerchantID, arg.FromDate, arg.ToDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPayoutLifecyclesRow
+	for rows.Next() {
+		var i ListPayoutLifecyclesRow
+		if err := rows.Scan(&i.BusinessDate, &i.LifecycleID, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listRecordsForDate = `-- name: ListRecordsForDate :many
@@ -710,6 +1025,16 @@ func (q *Queries) LockBusinessDate(ctx context.Context) (LockBusinessDateRow, er
 	return i, err
 }
 
+const lockPayouts = `-- name: LockPayouts :exec
+select pg_advisory_xact_lock(hashtextextended('network-sim:payouts', 0))
+`
+
+// Serializes the payers of every network-sim process until the transaction ends.
+func (q *Queries) LockPayouts(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockPayouts)
+	return err
+}
+
 const lockSettlementScan = `-- name: LockSettlementScan :one
 select next_block from settlement_scan for update
 `
@@ -720,6 +1045,22 @@ func (q *Queries) LockSettlementScan(ctx context.Context) (int64, error) {
 	var next_block int64
 	err := row.Scan(&next_block)
 	return next_block, err
+}
+
+const markPayoutSent = `-- name: MarkPayoutSent :exec
+update payouts set status = 'sent', updated_at = $1
+where merchant_id = $2 and business_date = $3 and status = 'pending'
+`
+
+type MarkPayoutSentParams struct {
+	Now          time.Time
+	MerchantID   string
+	BusinessDate time.Time
+}
+
+func (q *Queries) MarkPayoutSent(ctx context.Context, arg MarkPayoutSentParams) error {
+	_, err := q.db.Exec(ctx, markPayoutSent, arg.Now, arg.MerchantID, arg.BusinessDate)
+	return err
 }
 
 const matchSettlement = `-- name: MatchSettlement :exec
@@ -760,6 +1101,17 @@ select nextval('lifecycle_id_seq')::bigint
 
 func (q *Queries) NextLifecycleID(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, nextLifecycleID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const nextPayoutNonce = `-- name: NextPayoutNonce :one
+select coalesce(max(nonce) + 1, 0)::bigint from payouts
+`
+
+func (q *Queries) NextPayoutNonce(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, nextPayoutNonce)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -949,6 +1301,32 @@ func (q *Queries) SpendPaymentToken(ctx context.Context, arg SpendPaymentTokenPa
 	return i, err
 }
 
+const standingReversals = `-- name: StandingReversals :many
+select new_total_minor from reversals
+where lifecycle_id = $1 and (status = 'sent' or (status = 'answered' and response_code = '00'))
+`
+
+// Approved reversals, and those still on the wire: the issuer may approve one after a capture has checked.
+func (q *Queries) StandingReversals(ctx context.Context, lifecycleID string) ([]*int64, error) {
+	rows, err := q.db.Query(ctx, standingReversals, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*int64
+	for rows.Next() {
+		var new_total_minor *int64
+		if err := rows.Scan(&new_total_minor); err != nil {
+			return nil, err
+		}
+		items = append(items, new_total_minor)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const storeReply = `-- name: StoreReply :exec
 update idempotency_replies set status_code = $1, body = $2 where scope = $3 and key = $4
 `
@@ -966,6 +1344,28 @@ func (q *Queries) StoreReply(ctx context.Context, arg StoreReplyParams) error {
 		arg.Body,
 		arg.Scope,
 		arg.Key,
+	)
+	return err
+}
+
+const storeTokenRequest = `-- name: StoreTokenRequest :exec
+update authorizations set request = $1, token_hash = $2, call_hash = $3
+ where lifecycle_id = $4
+`
+
+type StoreTokenRequestParams struct {
+	Request     []byte
+	TokenHash   []byte
+	CallHash    []byte
+	LifecycleID string
+}
+
+func (q *Queries) StoreTokenRequest(ctx context.Context, arg StoreTokenRequestParams) error {
+	_, err := q.db.Exec(ctx, storeTokenRequest,
+		arg.Request,
+		arg.TokenHash,
+		arg.CallHash,
+		arg.LifecycleID,
 	)
 	return err
 }

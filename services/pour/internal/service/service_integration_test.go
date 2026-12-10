@@ -64,6 +64,7 @@ func newEnv(t *testing.T) *env {
 	queue := "pour-test-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
+	w.RegisterWorkflow(dayclose.CloseNow)
 	w.RegisterActivity(&dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret, Clock: clk,
 		Ledger: e.ledger, Policy: e.policy, Treasury: e.treasury, Recon: pourtest.NewFakeRecon(), NetworkConfirmTimeout: 10 * time.Minute,
@@ -522,5 +523,61 @@ func TestGetBatch_UpdatedAtFollowsTheRow(t *testing.T) {
 	}
 	if after := get(); !after.Equal(before.Add(time.Microsecond)) {
 		t.Fatalf("updated_at %v after the row changed, want %v", after, before.Add(time.Microsecond))
+	}
+}
+
+// insertRecord writes a clearing file for the date when none has the status yet, then one record in it, directly.
+func insertRecord(t *testing.T, db *pourtest.DB, date, fileStatus, lifecycle, kind string, seq int) {
+	t.Helper()
+	var fileID string
+	err := db.Owner.QueryRow(t.Context(), `insert into clearing_files (business_date, sha256, status, created_at, updated_at)
+		values ($1::date, $1::text || $2::text, $2::text, now(), now())
+		on conflict (business_date, sha256) do update set status = excluded.status returning id::text`, date, fileStatus).Scan(&fileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Owner.Exec(t.Context(), `insert into clearing_records (file_id, seq, lifecycle_id, kind, pan_hmac, amount_minor, currency,
+		interchange_minor, final, mcc, merchant, status, created_at, updated_at)
+		values ($1, $2, $3, $4, '\x00', 100, 'USD', 0, true, '5814', 'Coffee', 'posted', now(), now())`, fileID, seq, lifecycle, kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPour_ListClearingRecords_FiltersByLifecycle(t *testing.T) {
+	db := pourtest.New(t)
+	svc := service.New(db.AppPool(2), nil, "unused", clock.System(), nil)
+	insertRecord(t, db, "2026-12-04", "processed", "lc-a", "purchase", 1)
+	insertRecord(t, db, "2026-12-04", "processed", "lc-b", "purchase", 2)
+	insertRecord(t, db, "2026-12-05", "validated", "lc-a", "refund", 1)
+	insertRecord(t, db, "2026-12-03", "rejected", "lc-a", "purchase", 1)
+
+	list := func(date, lifecycle string) []string {
+		t.Helper()
+		res, err := svc.ListClearingRecords(t.Context(), &pourv1.ListClearingRecordsRequest{BusinessDate: date, LifecycleId: lifecycle})
+		if err != nil {
+			t.Fatalf("ListClearingRecords(%q, %q): %v", date, lifecycle, err)
+		}
+		var got []string
+		for _, r := range res.GetRecords() {
+			if r.GetFileId() == "" {
+				t.Errorf("record %v has no file ID", r)
+			}
+			got = append(got, r.GetBusinessDate()+" "+r.GetLifecycleId()+" "+r.GetKind())
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		date, lifecycle string
+		want            []string
+	}{
+		{"", "lc-a", []string{"2026-12-04 lc-a purchase", "2026-12-05 lc-a refund"}},
+		{"2026-12-05", "lc-a", []string{"2026-12-05 lc-a refund"}},
+		{"2026-12-04", "", []string{"2026-12-04 lc-a purchase", "2026-12-04 lc-b purchase"}},
+		{"", "lc-none", nil},
+		{"2026-12-03", "lc-a", nil},
+	} {
+		if got := list(tc.date, tc.lifecycle); !slices.Equal(got, tc.want) {
+			t.Errorf("ListClearingRecords(%q, %q) = %v, want %v", tc.date, tc.lifecycle, got, tc.want)
+		}
 	}
 }

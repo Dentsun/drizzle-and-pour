@@ -26,6 +26,8 @@ const (
 	PourService_ListBatches_FullMethodName         = "/drizzle.pour.v1.PourService/ListBatches"
 	PourService_RetrySettlement_FullMethodName     = "/drizzle.pour.v1.PourService/RetrySettlement"
 	PourService_ResolveUnverified_FullMethodName   = "/drizzle.pour.v1.PourService/ResolveUnverified"
+	PourService_CloseNow_FullMethodName            = "/drizzle.pour.v1.PourService/CloseNow"
+	PourService_GetCloseSchedule_FullMethodName    = "/drizzle.pour.v1.PourService/GetCloseSchedule"
 )
 
 // PourServiceClient is the client API for PourService service.
@@ -36,7 +38,7 @@ const (
 // records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
-// ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
+// ListClearingRecords: InvalidArgument for a malformed date, or an empty one without a lifecycle_id. ListBatches: InvalidArgument for a malformed date, from
 // after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 type PourServiceClient interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
@@ -54,6 +56,8 @@ type PourServiceClient interface {
 	// the run is still blocked sends another signal and changes nothing more.
 	ResumeDay(ctx context.Context, in *ResumeDayRequest, opts ...grpc.CallOption) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
+	// With a lifecycle_id it returns that payment's records instead, from every accepted file, oldest date first; the
+	// business_date then narrows them to one date, or is left empty for all.
 	ListClearingRecords(ctx context.Context, in *ListClearingRecordsRequest, opts ...grpc.CallOption) (*ListClearingRecordsResponse, error)
 	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
 	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
@@ -80,6 +84,17 @@ type PourServiceClient interface {
 	// their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
 	// not_unverified); Unavailable when treasury or Temporal does not answer.
 	ResolveUnverified(ctx context.Context, in *ResolveUnverifiedRequest, opts ...grpc.CallOption) (*ResolveUnverifiedResponse, error)
+	// CloseNow closes the open business day now, as the daily-close schedule's action does: it cuts the day at
+	// network-sim under "close-day:<nominal_time>" (RFC 3339, whole seconds), starts DailyClose for the date that comes
+	// back as "daily-close-<date>", and returns that date and workflow ID once the close has started, without waiting
+	// for it to finish. nominal_time (required) is the idempotency key: a repeat with the same time, at whole seconds,
+	// cuts once and returns the same date. A close of that date already started (an operator's CloseDay) counts as done.
+	// InvalidArgument without a nominal_time; Unavailable when Temporal does not answer, or the close has not started
+	// within the call's deadline (the run goes on), so the caller retries with the same nominal_time.
+	CloseNow(ctx context.Context, in *CloseNowRequest, opts ...grpc.CallOption) (*CloseNowResponse, error)
+	// GetCloseSchedule says whether the daily-close Temporal schedule exists and, if so, whether it is paused and when
+	// it next closes a day. It only reads. Unavailable when Temporal does not answer.
+	GetCloseSchedule(ctx context.Context, in *GetCloseScheduleRequest, opts ...grpc.CallOption) (*GetCloseScheduleResponse, error)
 }
 
 type pourServiceClient struct {
@@ -160,6 +175,26 @@ func (c *pourServiceClient) ResolveUnverified(ctx context.Context, in *ResolveUn
 	return out, nil
 }
 
+func (c *pourServiceClient) CloseNow(ctx context.Context, in *CloseNowRequest, opts ...grpc.CallOption) (*CloseNowResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CloseNowResponse)
+	err := c.cc.Invoke(ctx, PourService_CloseNow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *pourServiceClient) GetCloseSchedule(ctx context.Context, in *GetCloseScheduleRequest, opts ...grpc.CallOption) (*GetCloseScheduleResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetCloseScheduleResponse)
+	err := c.cc.Invoke(ctx, PourService_GetCloseSchedule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PourServiceServer is the server API for PourService service.
 // All implementations must embed UnimplementedPourServiceServer
 // for forward compatibility.
@@ -168,7 +203,7 @@ func (c *pourServiceClient) ResolveUnverified(ctx context.Context, in *ResolveUn
 // records and posts each one to the ledger. Ops gRPC, never public. A business date is YYYY-MM-DD.
 // CloseDay: InvalidArgument for a malformed date; Unavailable when Temporal cannot start or find the run, so the caller
 // retries. GetBatch: InvalidArgument for a malformed date; NotFound when the date was never closed.
-// ListClearingRecords: InvalidArgument for a malformed date. ListBatches: InvalidArgument for a malformed date, from
+// ListClearingRecords: InvalidArgument for a malformed date, or an empty one without a lifecycle_id. ListBatches: InvalidArgument for a malformed date, from
 // after to, or a range over 366 days. RetrySettlement and ResolveUnverified: see each. Internal for anything else.
 type PourServiceServer interface {
 	// CloseDay starts the DailyClose workflow for the date and returns the batch without waiting for the run. The date is
@@ -186,6 +221,8 @@ type PourServiceServer interface {
 	// the run is still blocked sends another signal and changes nothing more.
 	ResumeDay(context.Context, *ResumeDayRequest) (*ResumeDayResponse, error)
 	// ListClearingRecords returns the records of the date's accepted file in seq order; none when no file was accepted.
+	// With a lifecycle_id it returns that payment's records instead, from every accepted file, oldest date first; the
+	// business_date then narrows them to one date, or is left empty for all.
 	ListClearingRecords(context.Context, *ListClearingRecordsRequest) (*ListClearingRecordsResponse, error)
 	// ListBatches returns the settlement batches whose business date is in [from, to], newest first; a date that was
 	// never closed has none. It only reads: it starts and signals nothing. The ops view lists days with it.
@@ -212,6 +249,17 @@ type PourServiceServer interface {
 	// their reason as the first word of the message (still_pending, nonce_used, bad_receipt, cancel_unverified,
 	// not_unverified); Unavailable when treasury or Temporal does not answer.
 	ResolveUnverified(context.Context, *ResolveUnverifiedRequest) (*ResolveUnverifiedResponse, error)
+	// CloseNow closes the open business day now, as the daily-close schedule's action does: it cuts the day at
+	// network-sim under "close-day:<nominal_time>" (RFC 3339, whole seconds), starts DailyClose for the date that comes
+	// back as "daily-close-<date>", and returns that date and workflow ID once the close has started, without waiting
+	// for it to finish. nominal_time (required) is the idempotency key: a repeat with the same time, at whole seconds,
+	// cuts once and returns the same date. A close of that date already started (an operator's CloseDay) counts as done.
+	// InvalidArgument without a nominal_time; Unavailable when Temporal does not answer, or the close has not started
+	// within the call's deadline (the run goes on), so the caller retries with the same nominal_time.
+	CloseNow(context.Context, *CloseNowRequest) (*CloseNowResponse, error)
+	// GetCloseSchedule says whether the daily-close Temporal schedule exists and, if so, whether it is paused and when
+	// it next closes a day. It only reads. Unavailable when Temporal does not answer.
+	GetCloseSchedule(context.Context, *GetCloseScheduleRequest) (*GetCloseScheduleResponse, error)
 	mustEmbedUnimplementedPourServiceServer()
 }
 
@@ -242,6 +290,12 @@ func (UnimplementedPourServiceServer) RetrySettlement(context.Context, *RetrySet
 }
 func (UnimplementedPourServiceServer) ResolveUnverified(context.Context, *ResolveUnverifiedRequest) (*ResolveUnverifiedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResolveUnverified not implemented")
+}
+func (UnimplementedPourServiceServer) CloseNow(context.Context, *CloseNowRequest) (*CloseNowResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CloseNow not implemented")
+}
+func (UnimplementedPourServiceServer) GetCloseSchedule(context.Context, *GetCloseScheduleRequest) (*GetCloseScheduleResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCloseSchedule not implemented")
 }
 func (UnimplementedPourServiceServer) mustEmbedUnimplementedPourServiceServer() {}
 func (UnimplementedPourServiceServer) testEmbeddedByValue()                     {}
@@ -390,6 +444,42 @@ func _PourService_ResolveUnverified_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PourService_CloseNow_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CloseNowRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).CloseNow(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_CloseNow_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).CloseNow(ctx, req.(*CloseNowRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _PourService_GetCloseSchedule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCloseScheduleRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PourServiceServer).GetCloseSchedule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PourService_GetCloseSchedule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PourServiceServer).GetCloseSchedule(ctx, req.(*GetCloseScheduleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PourService_ServiceDesc is the grpc.ServiceDesc for PourService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -424,6 +514,14 @@ var PourService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResolveUnverified",
 			Handler:    _PourService_ResolveUnverified_Handler,
+		},
+		{
+			MethodName: "CloseNow",
+			Handler:    _PourService_CloseNow_Handler,
+		},
+		{
+			MethodName: "GetCloseSchedule",
+			Handler:    _PourService_GetCloseSchedule_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

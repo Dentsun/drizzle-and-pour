@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/temporal"
 
 	eventsv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/events/v1"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -194,6 +196,39 @@ func TestRamp_ProviderNonce_NoGapNoReuse(t *testing.T) {
 	}
 	if got := f.pendingNonce(t); got != start+5 {
 		t.Fatalf("provider pending nonce %d, want %d: all five sent", got, start+5)
+	}
+}
+
+// Three injected failures are three counted provider failures: the order ends failed on the third with ramp_failed,
+// before any provider transfer is stored or nonce used. The switch is then used up, so the re-armed order sends.
+func TestRampProvider_InjectedFailureOpensTheOrderAfterThree(t *testing.T) {
+	f := newChain(t)
+	f.mock.SetFaults(ramp.Faults{FailNext: 3})
+	f.step(t, f.acts.RampDebit, f.acts.RampPostOut)
+	var last error
+	for range 3 {
+		last = f.acts.RampSend(context.Background(), key)
+	}
+	var appErr *temporal.ApplicationError
+	if !errors.As(last, &appErr) || appErr.Type() != ramp.ErrTypeFailed || !appErr.NonRetryable() {
+		t.Fatalf("third RampSend: %v, want the non-retryable %s", last, ramp.ErrTypeFailed)
+	}
+	if o := f.order(t); o.Status != ramp.Failed || o.Attempts != 3 || o.ProviderNonce != nil {
+		t.Fatalf("order %+v, want failed after three counted failures with no provider nonce", o)
+	}
+	if _, err := db.New(f.DB.Owner).GetTransfer(context.Background(), key); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("provider transfer lookup: %v, want none stored", err)
+	}
+	if n := f.pendingNonce(t); n != 0 || f.bank.Effects(key) != 1 {
+		t.Fatalf("provider pending nonce %d, %d bank debits: want 0 and one", n, f.bank.Effects(key))
+	}
+
+	if _, rearmed, err := ramp.Rearm(context.Background(), f.Pool, key, 1, f.Clock.Now()); err != nil || !rearmed {
+		t.Fatalf("rearm = %v, %v", rearmed, err)
+	}
+	f.step(t, f.acts.RampDebit, f.acts.RampPostOut, f.acts.RampSend)
+	if o := f.order(t); o.Status != ramp.Sent || o.ProviderNonce == nil || *o.ProviderNonce != 0 || f.bank.Effects(key) != 1 {
+		t.Fatalf("order %+v, %d bank debits after the re-arm: want sent on the provider's first nonce, one debit", o, f.bank.Effects(key))
 	}
 }
 

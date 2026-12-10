@@ -17,6 +17,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
+	"github.com/Dentsun/drizzle-and-pour/apps/drizzlectl/scenarios"
 	reconv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/recon/v1"
 	treasuryv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/treasury/v1"
 	"github.com/Dentsun/drizzle-and-pour/platform/anviltest"
@@ -150,34 +151,25 @@ func dollars(cents int64) string { return fmt.Sprintf("%d.%02d", cents/100, cent
 
 // Day close settles on chain: two purchases with interchange and a refund of an earlier day's purchase, under the rule
 // table. The earlier $31.70 earned 48 cents (category, 1.19% + 10), so its $5.00 refund takes back 8 (half up of 7.57).
-// The two purchases earn 23 (small ticket, $12.30) and 36 (category, $22.10). Pour's net equals the advice, one USDC
-// transfer of net*10_000 base units goes from treasury to the settlement address and is the one treasury and pour name,
-// network-sim says it was paid, the day nets network_payable to zero, the ledger earns the interchange less the take-back,
-// recon finds nothing and the trial balance is zero.
+// The two purchases earn 23 (small ticket, $12.30) and 36 (category, $22.10). The steps (apps/drizzlectl/scenarios, run a
+// day at a time so the ledger and the chain are read between) check pour's net equals the advice and the cut, network-sim
+// says the batch's transfer paid it, and the balance. Here: one USDC transfer of net*10_000 base units goes from
+// treasury to the settlement address and is the one treasury and pour name, the day nets network_payable to zero, the
+// ledger earns the interchange less the take-back, recon finds nothing and the trial balance is zero.
 func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	chain := attachChain(t)
 	treasury, settlement := stack.TreasuryAddress(t), allowedRecipient(chain)
 	withInterchange(t, "rules")
-	cust, c := funded(t, 20000)
-	earlier := tapped(t, c, 3170)
-	stack.Capture(t, earlier.LifecycleID, 3170, true)
-	settledDay(t)
-
-	a, b := tapped(t, c, 1230), tapped(t, c, 2210)
-	stack.Capture(t, a.LifecycleID, 1230, true)
-	stack.Capture(t, b.LifecycleID, 2210, true)
-	stack.Refund(t, earlier.LifecycleID, 500)
+	cust, c := funded(t, scenarios.DayClose.Funding)
+	earlier := stack.Play(t, scenarios.Scenario{Name: "day-close first day", Run: scenarios.DayCloseFirstDay}, cust, c)
 	before, _ := stack.LedgerPosted(t)
 	from := head(t, chain)
 
-	d := settledDay(t)
+	d := stack.Play(t, scenarios.Scenario{Name: "day-close second day", Run: scenarios.DayCloseSecondDay(earlier.LifecycleID)}, cust, c).Days[0]
 	const (
 		wantInterchange = 23 + 36 - 8 // the purchases' interchange less the refund's take-back
 		wantNet         = 1230 + 2210 - 500 - wantInterchange
 	)
-	if advice := stack.SettlementAdviceNet(t, d.BusinessDate); d.Batch.GetNetMinor() != wantNet || advice != wantNet || d.NetMinor != wantNet {
-		t.Errorf("net: pour %d, advice %d, network-sim %d, want %d in all three", d.Batch.GetNetMinor(), advice, d.NetMinor, wantNet)
-	}
 	tr, ok := transfer(t, "settlement:"+d.BusinessDate)
 	if !ok || tr.GetStatus() != "confirmed" || tr.GetAmountBase() != usdc.BaseFromCents(wantNet) || common.HexToAddress(tr.GetTo()) != settlement ||
 		!strings.EqualFold(tr.GetTxHash(), d.Batch.GetTxHash()) {
@@ -190,9 +182,6 @@ func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	if _, _, base, err := usdc.UnpackTransferLog(logs[0]); err != nil || base != usdc.BaseFromCents(wantNet) {
 		t.Errorf("the log moves %d base units (%v), want %d", base, err, usdc.BaseFromCents(wantNet))
 	}
-	if ns := awaitNetworkSettled(t, d.BusinessDate); !strings.EqualFold(ns.TxHash, tr.GetTxHash()) || ns.NetMinor != wantNet {
-		t.Errorf("network-sim settled %s with %s for %d, want %s for %d", d.BusinessDate, ns.TxHash, ns.NetMinor, tr.GetTxHash(), wantNet)
-	}
 	if moved := delta(t, before, "network_payable"); moved != 0 {
 		t.Errorf("the day moved network_payable by %d, want 0: cleared and paid", moved)
 	}
@@ -201,7 +190,6 @@ func TestScenario_DayCloseSettlesOnChain(t *testing.T) {
 	}
 	wantReconClean(t, d.BusinessDate)
 	wantBalancedLedger(t)
-	wantBalance(t, cust, 20000-3170-1230-2210+500, 0)
 }
 
 // Recon on a clean day: a paid day opens nothing, lists nothing in flight, and a second run under another key finds
@@ -217,7 +205,33 @@ func TestScenario_ReconCleanDay(t *testing.T) {
 	if again.GetRunNo() < 2 || again.GetExceptionsOpened() != 0 {
 		t.Errorf("rerun %d opened %d, want a later run that opens nothing", again.GetRunNo(), again.GetExceptionsOpened())
 	}
+	wantTimelineStages(t, tap.LifecycleID, d.BusinessDate)
 	wantBalancedLedger(t)
+}
+
+// wantTimelineStages reads what the ops timeline reads for a payment on a settled, reconciled day, each from the service
+// that owns it: a posted clearing record on the date (cleared), the date's batch settled, a recon run for the date, and
+// no open exception naming the payment (reconciled). The hold is captured, which the caller's Capture made so.
+func wantTimelineStages(t *testing.T, lifecycleID, date string) {
+	t.Helper()
+	var posted []string
+	for _, r := range stack.ClearingRecords(t, lifecycleID) {
+		if r.GetStatus() == "posted" {
+			posted = append(posted, r.GetBusinessDate())
+		}
+	}
+	if len(posted) != 1 || posted[0] != date {
+		t.Errorf("payment %s has posted clearing records on %v, want one on %s (cleared)", lifecycleID, posted, date)
+	}
+	if got := stack.Batch(t, date).GetStatus(); got != "settled" {
+		t.Errorf("%s is %s, want settled", date, got)
+	}
+	if run := stack.LatestRun(t, date); run.GetBusinessDate() != date || run.GetRunNo() < 1 {
+		t.Errorf("recon's latest run for %s is %v, want a run for the date", date, run)
+	}
+	if open := stack.OpenExceptionsFor(t, date, lifecycleID); len(open) != 0 {
+		t.Errorf("open exceptions naming %s: %v, want none (reconciled)", lifecycleID, describe(open))
+	}
 }
 
 // Shortfall the bank cannot cover, then a top-up: a day whose net is more than treasury holds above its buffer starts a
