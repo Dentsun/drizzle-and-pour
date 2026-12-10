@@ -32,8 +32,10 @@ import (
 
 const (
 	opsDaysPath = "/ops/days"
-	// opsDaysShown is how many business dates, up to today, the days page lists.
+	// opsDaysShown is how many business dates the days page lists: the newest from opsDaysShown-1 days back on.
 	opsDaysShown = 30
+	// opsDaysRange is how many days past its first date the page asks pour for: the most ListBatches allows.
+	opsDaysRange = 366
 	// holdPages bounds the hold aging read to 5 pages of 200 active holds.
 	holdPages     = 5
 	holdPageSize  = 200
@@ -163,14 +165,19 @@ type dayRow struct {
 
 func (o *opsServer) days(ctx context.Context, _ url.Values) (templ.Component, error) {
 	today := o.now().UTC()
+	// Each close moves network-sim's business date one day on, so a second close in a day is dated after today: the
+	// range runs as far ahead as pour allows, and the page keeps the newest dates.
+	first := today.AddDate(0, 0, 1-opsDaysShown)
 	res, err := o.Pour.ListBatches(ctx, &pourv1.ListBatchesRequest{
-		From: today.AddDate(0, 0, 1-opsDaysShown).Format(time.DateOnly), To: today.Format(time.DateOnly),
+		From: first.Format(time.DateOnly), To: first.AddDate(0, 0, opsDaysRange).Format(time.DateOnly),
 	})
 	if err != nil {
 		return nil, from("pour", err)
 	}
-	rows := make([]dayRow, 0, len(res.GetBatches()))
-	for _, b := range res.GetBatches() {
+	batches := res.GetBatches()
+	batches = batches[:min(len(batches), opsDaysShown)]
+	rows := make([]dayRow, 0, len(batches))
+	for _, b := range batches {
 		blocked, reason := b.GetStatus() == "blocked", b.GetBlockReason()
 		row := dayRow{
 			Date: b.GetBusinessDate(), Status: b.GetStatus(), Reason: reason, Net: FormatMoney(b.GetNetMinor(), "USD"),
