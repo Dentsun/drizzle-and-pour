@@ -51,10 +51,12 @@ services:
       DRIZZLE_TRUST_FORWARDED_FOR: "1"
       DRIZZLE_TRUSTED_PROXIES: ${DRIZZLE_COMPOSE_SUBNET:-172.29.250.0/24}
 
-  # The merchant key comes from the Secret: unset, it would fall back to the public development key.
+  # The merchant key comes from the Secret: unset, it would fall back to the public development key. Empty turns merchant
+  # payouts off, so the published dev key compose.services.yml defaults to never signs here.
   network-sim:
     environment:
       DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:?run make hosted-secrets}
+      DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY: ""
       DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS: SHOP30000000001=https://shop.${DRIZZLE_DOMAIN:-localhost}
 
   # Anonymous Viewers only: no log-in form, no basic auth, no sign-up, as on the cluster.
