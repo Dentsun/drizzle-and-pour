@@ -33,6 +33,7 @@ templ shelfPanel(p accountPage) {
 				@segLink("sort-active", p.State.withSort("active"), "Most active", p.State.Sort == "active")
 			</nav>
 			<a id="view-all-shelf" class="link" href="/sub-accounts">View all { strconv.Itoa(p.Subaccounts) }</a>
+			<a id="new-subaccount" class="link" href="/sub-accounts/new">New sub-account</a>
 		}
 		<div id="shelf" class="shelf">
 			if len(p.Shelf) == 0 {

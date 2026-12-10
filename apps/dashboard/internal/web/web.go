@@ -113,6 +113,8 @@ func New(d Deps) (http.Handler, error) {
 		s.live("Sub-account", subaccountsPath, "", func(q url.Values) string { return subaccountState(id, q).url() }, s.subaccountView(id))(w, r)
 	})
 	page("POST "+movePath, s.moveMoney)
+	page("GET "+newSubaccountPath, s.newSubaccountForm)
+	page("POST "+newSubaccountPath, s.createSubaccount)
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
 		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
 	page("GET "+apiClientsPath, s.listClients)

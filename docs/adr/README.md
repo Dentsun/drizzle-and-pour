@@ -160,6 +160,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0122 Dashboard times are shown in the viewer's time zone (a `tz` cookie set by a static script; builds on 0058)
 - 0123 card-auth: the void mark gets 250 ms, and its pool is never pinged (supersedes the mark budget of 0047)
 - 0124 Balance summary: Available, Total and Pending from one ledger read over a customer's accounts
+- 0125 The dashboard creates sub-accounts: one sub-account, one card and one move per form (the create already issues the card; builds on 0043 and 0120)
 
 ## Release CI fixes
 
