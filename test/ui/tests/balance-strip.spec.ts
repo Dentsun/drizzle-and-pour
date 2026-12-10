@@ -16,6 +16,9 @@ test('the strip shows Available, Total and Pending, and Total follows the sub-ac
   await expect(page.locator('#hero .t-figure-xl')).toHaveText('$0.00');
   await expect(page.locator('#strip-total')).toHaveText('$0.00');
   await expect(page.locator('#strip-pending')).toHaveText('$0.00');
+  // The 14-day line is inline SVG inside #hero, so it draws with no CSP error and each poll redraws it.
+  await expect(page.locator('#hero').getByRole('img', { name: 'Main balance over the last 14 days' })).toBeVisible();
+  await expect(page.locator('#move-money-link')).toHaveAttribute('href', '/sub-accounts');
 
   await addFunds(page, '25.00', '$25.00');
   await expect(page.locator('#strip-total')).toHaveText('$25.00', applied);
