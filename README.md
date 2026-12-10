@@ -16,7 +16,7 @@ What works today:
 - **Holds that cannot overdraw.** The ledger checks available funds in the same statement that places the hold, so two taps cannot spend the same dollar (INV-4).
 - **The card lifecycle.** Tips, partial and multiple clearings, force posts, hold expiry, refunds and interchange.
 - **Daily settlement in USDC.** Pour fetches the clearing file, posts it and checks the net against the network's advice. Treasury pays it on a local Anvil chain, signed by a service that keeps its keys in SoftHSM2. A failed transfer has a retry path.
-- **Close the day now.** A button on the dashboard's ops view, and `drizzlectl close-day`, close the business day on demand. A daily schedule does it otherwise.
+- **Close the day now.** A button on the dashboard's ops view, and `drizzlectl close-day`, close the business day on demand. Locally that is the only way a day closes; the hosted setup also closes it on a daily schedule.
 - **Merchants get paid.** After a day settles, `network-sim` pays each merchant its share in USDC, one transfer per merchant and day.
 - **A dashboard.** Sign up, add funds by a simulated bank transfer and watch the balance move. The balance summary shows Available, Total and Pending, with a 14-day sparkline of the main balance.
 - **Sub-accounts from the dashboard.** Create a sub-account with its own card and spending limits, and move money to it and back. The same API serves Allowance.
