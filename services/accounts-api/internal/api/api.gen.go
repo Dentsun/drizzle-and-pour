@@ -400,6 +400,22 @@ type Balance struct {
 	PostedMinor    int64 `json:"posted_minor"`
 }
 
+// BalanceSummary defines model for BalanceSummary.
+type BalanceSummary struct {
+	// AvailableMinor The main account's posted minus held. Can be negative, as on the account.
+	AvailableMinor int64  `json:"available_minor"`
+	Currency       string `json:"currency"`
+
+	// PendingMinor Sum of the active holds on the main account and every sub-account.
+	PendingMinor int64 `json:"pending_minor"`
+
+	// SubaccountCount How many sub-accounts total_minor and pending_minor cover.
+	SubaccountCount int `json:"subaccount_count"`
+
+	// TotalMinor Sum of the posted balances of the main account and every sub-account.
+	TotalMinor int64 `json:"total_minor"`
+}
+
 // Card defines model for Card.
 type Card struct {
 	AccountId       openapi_types.UUID `json:"account_id"`
@@ -830,6 +846,9 @@ type ServerInterface interface {
 	// UpdateAccount Set the account mode, usd or usdc_visible.
 	// (PATCH /v1/accounts/{id})
 	UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId)
+	// GetBalanceSummary Available, total and pending across the main account and every sub-account, from one ledger read.
+	// (GET /v1/accounts/{id}/balance-summary)
+	GetBalanceSummary(w http.ResponseWriter, r *http.Request, id AccountId)
 	// IssueCard Issue a card. The full number appears only in this reply.
 	// (POST /v1/accounts/{id}/cards)
 	IssueCard(w http.ResponseWriter, r *http.Request, id AccountId, params IssueCardParams)
@@ -907,6 +926,12 @@ func (_ Unimplemented) GetAccount(w http.ResponseWriter, r *http.Request, id Acc
 // UpdateAccount Set the account mode, usd or usdc_visible.
 // (PATCH /v1/accounts/{id})
 func (_ Unimplemented) UpdateAccount(w http.ResponseWriter, r *http.Request, id AccountId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetBalanceSummary Available, total and pending across the main account and every sub-account, from one ledger read.
+// (GET /v1/accounts/{id}/balance-summary)
+func (_ Unimplemented) GetBalanceSummary(w http.ResponseWriter, r *http.Request, id AccountId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -1088,6 +1113,32 @@ func (siw *ServerInterfaceWrapper) UpdateAccount(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateAccount(w, r, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetBalanceSummary operation middleware
+func (siw *ServerInterfaceWrapper) GetBalanceSummary(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id AccountId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetBalanceSummary(w, r, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2054,6 +2105,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/v1/accounts/{id}/deposit-address", wrapper.GetDepositAddress)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/v1/accounts/{id}/balance-summary", wrapper.GetBalanceSummary)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/v1/accounts/{id}/cards", wrapper.IssueCard)

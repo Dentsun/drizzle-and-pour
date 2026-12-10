@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -908,5 +909,231 @@ func TestAuthorizeToken_Concurrent_OneSpend(t *testing.T) {
 	})
 	if n, rows := a.sent("0100"), a.count(t, "authorizations"); n != 2 || rows != 1 {
 		t.Errorf("%d 0100 messages and %d authorizations, want the first send plus one resend, and 1", n, rows)
+	}
+}
+
+// getPayouts lists payouts as the merchant of bearer ("" sends no key) and checks the reply against the contract.
+func (a *acq) getPayouts(t *testing.T, bearer, query string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/v1/acquirer/payouts"+query, nil)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := a.serve(t, req)
+	return rec.Code, rec.Body.String()
+}
+
+type payoutReply struct {
+	BusinessDate        string   `json:"business_date"`
+	Status              string   `json:"status"`
+	PayoutMinor         int64    `json:"payout_minor"`
+	PayoutAddress       string   `json:"payout_address"`
+	TxHash              string   `json:"tx_hash"`
+	CaptureLifecycleIDs []string `json:"capture_lifecycle_ids"`
+	RefundLifecycleIDs  []string `json:"refund_lifecycle_ids"`
+}
+
+func (a *acq) payouts(t *testing.T, bearer, query string) []payoutReply {
+	t.Helper()
+	status, body := a.getPayouts(t, bearer, query)
+	if status != http.StatusOK {
+		t.Fatalf("payouts %s: %d %s", query, status, body)
+	}
+	var out struct {
+		Payouts []payoutReply `json:"payouts"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.Payouts
+}
+
+var payoutNonce atomic.Int64
+
+// storePayout stores a payout as the payer would; with a hash it gets the shop's address and the next nonce.
+func (a *acq) storePayout(t *testing.T, merchant, date, status string, captures, refunds, interchange int64, hash string) {
+	t.Helper()
+	fee := captures / 200
+	var address, txHash *string
+	var nonce, block *int64
+	var raw []byte
+	if hash != "" {
+		addr, n := "0x90F79bf6EB2c4f870365E785982E1f101E93b906", payoutNonce.Add(1)
+		address, txHash, nonce, raw = &addr, &hash, &n, []byte{1}
+		if status == "confirmed" || status == "reverted" {
+			b := int64(7)
+			block = &b
+		}
+	}
+	if _, err := a.db.Owner.Exec(context.Background(), `insert into payouts (merchant_id, business_date, currency, captures_minor,
+		refunds_minor, interchange_minor, fee_minor, payout_minor, status, payout_address, nonce, tx_hash, raw_tx, block_number, created_at, updated_at)
+		values ($1, $2::date, 'USD', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), now())`,
+		merchant, date, captures, refunds, interchange, fee, captures-refunds-interchange-fee, status, address, nonce, txHash, raw, block); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	hashShop   = "0x5c504ed432cb51138bcf09aa5e8a410dd4a1e204ef84bfed1be16dfba1b22060"
+	hashGrocer = "0x1111111111111111111111111111111111111111111111111111111111111111"
+)
+
+func TestAcquirerPayouts_ListsOnlyTheKeysMerchant(t *testing.T) {
+	a := newAcq(t)
+	networksimtest.SettleDay(t, a.db, "2026-12-05",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612050000042", Kind: "purchase", AmountMinor: 10000, InterchangeMinor: 180},
+		networksimtest.Record{Merchant: otherID, LifecycleID: "202612050000043", Kind: "purchase", AmountMinor: 5000, InterchangeMinor: 63})
+	a.storePayout(t, shopID, "2026-12-05", "confirmed", 10000, 0, 180, hashShop)
+	a.storePayout(t, otherID, "2026-12-05", "confirmed", 5000, 0, 63, hashGrocer)
+
+	shop := a.payouts(t, shopKey, "?from=2026-12-01&to=2026-12-07")
+	if len(shop) != 1 || shop[0].PayoutMinor != 9770 || shop[0].TxHash != hashShop || !slices.Equal(shop[0].CaptureLifecycleIDs, []string{"202612050000042"}) {
+		t.Fatalf("the shop sees %+v, want only its own 9770 payout", shop)
+	}
+	other := a.payouts(t, otherKey, "?from=2026-12-01&to=2026-12-07")
+	if len(other) != 1 || other[0].PayoutMinor != 4912 || other[0].TxHash != hashGrocer || !slices.Equal(other[0].CaptureLifecycleIDs, []string{"202612050000043"}) {
+		t.Fatalf("the grocer sees %+v, want only its own 4912 payout", other)
+	}
+}
+
+func TestAcquirerPayouts_NoKeyIs401(t *testing.T) {
+	a := newAcq(t)
+	for _, bearer := range []string{"", "not-a-merchant-key-at-all-xxxxxxxx"} {
+		for _, query := range []string{"?from=2026-12-01&to=2026-12-07", ""} {
+			if status, body := a.getPayouts(t, bearer, query); status != http.StatusUnauthorized || !strings.Contains(body, `"unauthorized"`) {
+				t.Errorf("key %q, query %q: %d %s, want 401 unauthorized", bearer, query, status, body)
+			}
+		}
+	}
+}
+
+func TestAcquirerPayouts_BadRangeIs400(t *testing.T) {
+	a := newAcq(t)
+	for _, query := range []string{
+		"", "?from=2026-12-01", "?to=2026-12-07", "?from=2026-12-1&to=2026-12-07", "?from=2026-12-01&to=tomorrow",
+		"?from=2026-12-05&to=2026-12-04", "?from=2026-11-01&to=2026-12-02",
+	} {
+		if status, body := a.getPayouts(t, shopKey, query); status != http.StatusBadRequest || !strings.Contains(body, `"invalid_request"`) {
+			t.Errorf("query %q: %d %s, want 400 invalid_request", query, status, body)
+		}
+	}
+	if got := a.payouts(t, shopKey, "?from=2026-11-01&to=2026-12-01"); got == nil || len(got) != 0 {
+		t.Errorf("31 days with no payouts: %v, want an empty list", got)
+	}
+	if _, body := a.getPayouts(t, shopKey, "?from=2026-12-05&to=2026-12-05"); body != `{"payouts":[]}` {
+		t.Errorf("one day with no payouts: %s, want an empty list, never null", body)
+	}
+}
+
+func TestAcquirerPayouts_ListsCaptureAndRefundLifecycles(t *testing.T) {
+	a := newAcq(t)
+	networksimtest.SettleDay(t, a.db, "2026-12-04",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612040000001", Kind: "purchase", AmountMinor: 10000, InterchangeMinor: 180})
+	networksimtest.SettleDay(t, a.db, "2026-12-05",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612040000001", Kind: "refund", AmountMinor: 3000, InterchangeMinor: 54},
+		networksimtest.Record{Merchant: otherID, LifecycleID: "202612050000009", Kind: "purchase", AmountMinor: 5000, InterchangeMinor: 63},
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612050000002", Kind: "purchase", AmountMinor: 2000, InterchangeMinor: 40},
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612050000002", Kind: "purchase", AmountMinor: 1000, InterchangeMinor: 20})
+	a.storePayout(t, shopID, "2026-12-04", "confirmed", 10000, 0, 180, hashShop)
+	a.storePayout(t, shopID, "2026-12-05", "nothing_due", 3000, 3000, 6, "")
+
+	got := a.payouts(t, shopKey, "?from=2026-12-04&to=2026-12-05")
+	if len(got) != 2 || got[0].BusinessDate != "2026-12-04" || got[1].BusinessDate != "2026-12-05" {
+		t.Fatalf("payouts %+v, want 2026-12-04 then 2026-12-05", got)
+	}
+	if !slices.Equal(got[0].CaptureLifecycleIDs, []string{"202612040000001"}) || got[0].RefundLifecycleIDs == nil || len(got[0].RefundLifecycleIDs) != 0 {
+		t.Errorf("first day %+v, want its capture and no refund", got[0])
+	}
+	second := got[1]
+	if !slices.Equal(second.CaptureLifecycleIDs, []string{"202612050000002"}) || !slices.Equal(second.RefundLifecycleIDs, []string{"202612040000001"}) {
+		t.Errorf("second day captures %v refunds %v, want the twice-captured lifecycle once and the refunded one", second.CaptureLifecycleIDs, second.RefundLifecycleIDs)
+	}
+	if second.Status != "nothing_due" || second.PayoutMinor != -21 || second.PayoutAddress != "" || second.TxHash != "" {
+		t.Errorf("second day %+v, want nothing_due -21 with no address or hash", second)
+	}
+}
+
+func TestAcquirerPayouts_PendingHidesTxHash(t *testing.T) {
+	a := newAcq(t)
+	record := func(lifecycle string) networksimtest.Record {
+		return networksimtest.Record{Merchant: shopID, LifecycleID: lifecycle, Kind: "purchase", AmountMinor: 10000, InterchangeMinor: 180}
+	}
+	networksimtest.SettleDay(t, a.db, "2026-12-04", record("202612040000001"))
+	networksimtest.SettleDay(t, a.db, "2026-12-05", record("202612050000001"))
+	a.storePayout(t, shopID, "2026-12-04", "sent", 10000, 0, 180, hashGrocer)
+	a.storePayout(t, shopID, "2026-12-05", "pending", 10000, 0, 180, hashShop)
+
+	got := a.payouts(t, shopKey, "?from=2026-12-04&to=2026-12-05")
+	if len(got) != 2 {
+		t.Fatalf("payouts %+v, want 2", got)
+	}
+	if got[0].Status != "sent" || got[0].TxHash != hashGrocer {
+		t.Errorf("sent payout %+v, want its hash", got[0])
+	}
+	if got[1].Status != "pending" || got[1].TxHash != "" || got[1].PayoutAddress != "0x90F79bf6EB2c4f870365E785982E1f101E93b906" {
+		t.Errorf("pending payout %+v, want its address and no hash", got[1])
+	}
+}
+
+// lifecyclePayouts reads the control API's payouts of one payment. The route is not in the acquirer contract, so it
+// bypasses the contract check.
+func (a *acq) lifecyclePayouts(t *testing.T, query string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	a.srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/payouts"+query, nil))
+	return rec.Code, rec.Body.String()
+}
+
+func TestLifecyclePayouts_OnePerDayThePaymentClearedOn(t *testing.T) {
+	a := newAcq(t)
+	networksimtest.SettleDay(t, a.db, "2026-12-04",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612040000001", Kind: "purchase", AmountMinor: 10000, InterchangeMinor: 180},
+		networksimtest.Record{Merchant: otherID, LifecycleID: "202612040000002", Kind: "purchase", AmountMinor: 5000, InterchangeMinor: 63})
+	networksimtest.CloseDay(t, a.db, "2026-12-05",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612040000001", Kind: "refund", AmountMinor: 3000, InterchangeMinor: 54})
+	a.storePayout(t, shopID, "2026-12-04", "confirmed", 10000, 0, 180, hashShop)
+	a.storePayout(t, otherID, "2026-12-04", "confirmed", 5000, 0, 63, hashGrocer)
+
+	status, body := a.lifecyclePayouts(t, "?lifecycle_id=202612040000001")
+	var out struct {
+		Payouts []struct {
+			MerchantID   string    `json:"merchant_id"`
+			BusinessDate string    `json:"business_date"`
+			Status       string    `json:"status"`
+			TxHash       string    `json:"tx_hash"`
+			PayoutMinor  int64     `json:"payout_minor"`
+			UpdatedAt    time.Time `json:"updated_at"`
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || status != http.StatusOK {
+		t.Fatalf("%d %s: %v", status, body, err)
+	}
+	// The refund's day is not settled yet, so it has no payout row: the other merchant's payout never shows.
+	if len(out.Payouts) != 1 || out.Payouts[0].MerchantID != shopID || out.Payouts[0].BusinessDate != "2026-12-04" ||
+		out.Payouts[0].Status != "confirmed" || out.Payouts[0].TxHash != hashShop || out.Payouts[0].PayoutMinor != 9770 || out.Payouts[0].UpdatedAt.IsZero() {
+		t.Fatalf("payouts %+v, want the shop's 9770 payout of 2026-12-04 only", out.Payouts)
+	}
+
+	a.storePayout(t, shopID, "2026-12-05", "nothing_due", 0, 3000, -54, "")
+	if _, body := a.lifecyclePayouts(t, "?lifecycle_id=202612040000001"); strings.Count(body, `"business_date"`) != 2 {
+		t.Errorf("after the refund day's payout is stored: %s, want both days", body)
+	}
+	if _, body := a.lifecyclePayouts(t, "?lifecycle_id=202612049999999"); body != `{"payouts":[]}` {
+		t.Errorf("unknown payment: %s, want an empty list, never null", body)
+	}
+}
+
+func TestLifecyclePayouts_PendingHidesTxHashAndBadIDIs400(t *testing.T) {
+	a := newAcq(t)
+	networksimtest.SettleDay(t, a.db, "2026-12-05",
+		networksimtest.Record{Merchant: shopID, LifecycleID: "202612050000001", Kind: "purchase", AmountMinor: 10000, InterchangeMinor: 180})
+	a.storePayout(t, shopID, "2026-12-05", "pending", 10000, 0, 180, hashShop)
+	if _, body := a.lifecyclePayouts(t, "?lifecycle_id=202612050000001"); strings.Contains(body, hashShop) || !strings.Contains(body, `"pending"`) {
+		t.Errorf("pending payout: %s, want the status and no hash", body)
+	}
+	for _, q := range []string{"", "?lifecycle_id=", "?lifecycle_id=abc", "?lifecycle_id=20261205000000"} {
+		if status, body := a.lifecyclePayouts(t, q); status != http.StatusBadRequest || !strings.Contains(body, `"invalid_request"`) {
+			t.Errorf("query %q: %d %s, want 400 invalid_request", q, status, body)
+		}
 	}
 }

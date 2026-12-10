@@ -21,6 +21,7 @@ import (
 	"github.com/a-h/templ"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Dentsun/drizzle-and-pour/apps/dashboard/internal/ops"
 	ledgerv1 "github.com/Dentsun/drizzle-and-pour/gen/drizzle/ledger/v1"
@@ -69,10 +70,12 @@ func addOps(mux *http.ServeMux, page func(string, http.HandlerFunc), c ops.Clien
 	route("GET /ops", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, opsDaysPath, http.StatusSeeOther) })
 	route("GET "+opsDaysPath, o.view("Days", opsDaysPath, o.days))
 	route("POST "+opsDaysPath+"/{action}", o.dayAction)
+	route("POST "+opsDaysPath+"/close", o.closeNow)
 	route("GET /ops/money", o.view("Money", "/ops/money", o.money))
 	route("GET /ops/exceptions", o.view("Exceptions", "/ops/exceptions", o.exceptions))
 	route("POST /ops/exceptions/resolve", o.resolveException)
 	route("GET /ops/timeline", o.view("Timeline", "/ops/timeline", o.timeline))
+	route("GET /ops/timeline/{lifecycle}", o.paymentPage)
 	return nil
 }
 
@@ -176,12 +179,75 @@ func (o *opsServer) days(ctx context.Context, _ url.Values) (templ.Component, er
 			Retry:             blocked && (reason == "transfer_failed" || reason == "transfer_cancelled"),
 			ResolveUnverified: blocked && reason == "transfer_unverified",
 		}
-		if o.explorer != "" && txHash.MatchString(row.Hash) {
-			row.HashLink = o.explorer + "/tx/" + row.Hash
-		}
+		row.HashLink = o.txLink(row.Hash)
 		rows = append(rows, row)
 	}
-	return daysBody(rows, opsDaysShown), nil
+	// The Close the day now button's nominal time is minted here, so a double click or a resubmit closes once.
+	return daysBody(rows, opsDaysShown, today.Truncate(time.Second).Format(time.RFC3339), o.closeSchedule(ctx)), nil
+}
+
+// closeSchedule says whether pour's daily close is scheduled. A failed read is said, never fails the page.
+func (o *opsServer) closeSchedule(ctx context.Context) string {
+	s, err := o.Pour.GetCloseSchedule(ctx, &pourv1.GetCloseScheduleRequest{})
+	switch {
+	case err != nil:
+		slog.Warn("dashboard: read the close schedule", "err", err)
+		return "Pour did not say whether a daily close is scheduled."
+	case !s.GetScheduled():
+		return "No daily close is scheduled: a day closes when someone closes it."
+	case s.GetPaused():
+		return "A daily close is scheduled but paused."
+	case s.GetNextCloseTime() == nil:
+		return "A daily close is scheduled."
+	}
+	return "A daily close is scheduled, next at " + s.GetNextCloseTime().AsTime().UTC().Format("2006-01-02 15:04") + " UTC."
+}
+
+// closeNowAction is the days page's Close the day now; its confirm step reuses the day actions' form.
+var closeNowAction = dayAction{Label: "Close the day now",
+	Explain: "Pour cuts the open business day at the network now and starts its close, as the daily schedule does. A second click closes once."}
+
+// closeNow runs Close the day now. Without confirm=yes it only draws the confirm step. Confirmed, it sends pour the
+// nominal time the page minted, under the key ops:close:<nominal time>: pour closes once per nominal time, and Once
+// makes a double click or concurrent clicks one call that all see the same outcome.
+func (o *opsServer) closeNow(w http.ResponseWriter, r *http.Request) {
+	at := r.PostFormValue("at")
+	nominal, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		http.Error(w, "This form is not one the ops pages send. Go back to the days and try again.", http.StatusBadRequest)
+		return
+	}
+	f := confirmForm{Action: "close", At: at, dayAction: closeNowAction}
+	if r.PostFormValue("confirm") != "yes" {
+		render(w, r, opsShell("Confirm", opsDaysPath, confirmStep(f)))
+		return
+	}
+	key := "ops:close:" + nominal.UTC().Format(time.RFC3339)
+	slog.Info("dashboard: ops click", "key", key)
+	msg, err := o.once.Do(key, func() (string, error) {
+		// Not the request's context: once sent, a click finishes even if the browser leaves, and others may wait on it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), callBudget)
+		defer cancel()
+		res, err := o.Pour.CloseNow(ctx, &pourv1.CloseNowRequest{NominalTime: timestamppb.New(nominal)})
+		slog.Info("dashboard: ops action", "key", key, "err", err)
+		if err != nil {
+			return "", from("pour", err)
+		}
+		return "Closing " + res.GetBusinessDate() + " as " + res.GetWorkflowId() + ". The days page shows how the close goes.", nil
+	})
+	if err != nil {
+		render(w, r, opsShell(f.Label, opsDaysPath, outcomePanel("", serviceTrouble(err), opsDaysPath)))
+		return
+	}
+	render(w, r, opsShell(f.Label, opsDaysPath, outcomePanel(msg, "", opsDaysPath)))
+}
+
+// txLink is the explorer link of a transaction hash, or "" when no explorer is set or hash is not 32 bytes of hex.
+func (o *opsServer) txLink(hash string) string {
+	if o.explorer == "" || !txHash.MatchString(hash) {
+		return ""
+	}
+	return o.explorer + "/tx/" + hash
 }
 
 // dayAction is what a button on the days page does.
@@ -382,8 +448,8 @@ type stage struct {
 
 // timelineRow is one card payment: its hold, the stage it has reached and all five stages.
 type timelineRow struct {
-	Lifecycle, Account, Stage, Authorized, Captured, Started, Changed string
-	Stages                                                            []stage
+	Lifecycle, Href, Account, Stage, Authorized, Captured, Started, Changed string
+	Stages                                                                  []stage
 }
 
 // timeline lists the newest card payments from the ledger's holds, newest first, each with five stages: authorized
@@ -396,8 +462,8 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 	if err != nil {
 		return nil, from("ledger", err)
 	}
-	now := o.now()
-	days := dayStages{o: o, batches: map[string]bool{}, runs: map[string]bool{}}
+	now := o.now().UTC() // the ops pages say Times in UTC
+	days := dayStages{o: o, batches: map[string]*pourv1.Batch{}, runs: map[string]bool{}}
 	rows := make([]timelineRow, 0, len(res.GetHolds()))
 	for _, h := range res.GetHolds() {
 		stages, err := days.stages(ctx, h)
@@ -405,7 +471,7 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 			return nil, err
 		}
 		rows = append(rows, timelineRow{
-			Lifecycle: h.GetLifecycleId(), Account: h.GetAccountId(), Stage: stageName(h.GetStatus(), stages),
+			Lifecycle: h.GetLifecycleId(), Href: "/ops/timeline/" + url.PathEscape(h.GetLifecycleId()), Account: h.GetAccountId(), Stage: stageName(h.GetStatus(), stages),
 			Authorized: FormatMoney(h.GetAuthorizedMinor(), "USD"), Captured: FormatMoney(h.GetCapturedMinor(), "USD"),
 			Started: when(h.GetCreatedAt().AsTime(), now), Changed: when(h.GetUpdatedAt().AsTime(), now), Stages: stages,
 		})
@@ -416,8 +482,9 @@ func (o *opsServer) timeline(ctx context.Context, _ url.Values) (templ.Component
 // dayStages reads the later stages of payments, keeping what a business date says so a page asks pour and recon once
 // per date, not once per payment.
 type dayStages struct {
-	o             *opsServer
-	batches, runs map[string]bool // settled, and has a run, by business date
+	o       *opsServer
+	batches map[string]*pourv1.Batch // pour's batch by business date; nil when pour has none
+	runs    map[string]bool          // has a recon run, by business date
 }
 
 func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error) {
@@ -447,16 +514,21 @@ func (d dayStages) stages(ctx context.Context, h *ledgerv1.Hold) ([]stage, error
 	return out, nil
 }
 
-func (d dayStages) settled(ctx context.Context, date string) (bool, error) {
-	if done, ok := d.batches[date]; ok {
-		return done, nil
+func (d dayStages) batch(ctx context.Context, date string) (*pourv1.Batch, error) {
+	if b, ok := d.batches[date]; ok {
+		return b, nil
 	}
 	res, err := d.o.Pour.GetBatch(ctx, &pourv1.GetBatchRequest{BusinessDate: date})
 	if err != nil && status.Code(err) != codes.NotFound {
-		return false, from("pour", err)
+		return nil, from("pour", err)
 	}
-	d.batches[date] = res.GetBatch().GetStatus() == "settled"
+	d.batches[date] = res.GetBatch()
 	return d.batches[date], nil
+}
+
+func (d dayStages) settled(ctx context.Context, date string) (bool, error) {
+	b, err := d.batch(ctx, date)
+	return b.GetStatus() == "settled", err
 }
 
 func (d dayStages) reconciled(ctx context.Context, date, lifecycle string) (bool, error) {
@@ -519,7 +591,7 @@ func (o *opsServer) exceptions(ctx context.Context, q url.Values) (templ.Compone
 		return nil, from("recon", err)
 	}
 	p := exceptionsPage{Filter: filter}
-	now := o.now()
+	now := o.now().UTC()
 	for _, e := range res.GetExceptions() {
 		p.Rows = append(p.Rows, exceptionRow{ID: e.GetId(), Date: e.GetBusinessDate(), Type: e.GetType(), Ref: e.GetRef(),
 			Detail: e.GetDetail(), Status: e.GetStatus(), Note: e.GetNote(), Opened: when(e.GetOpenedAt().AsTime(), now)})

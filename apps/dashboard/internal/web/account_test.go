@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestAccount_StatusIsPlainTextAndOnlyForExceptions(t *testing.T) {
 		{"id":"a2","name":"Booker","status":"frozen","balance":{"posted_minor":100,"held_minor":0,"available_minor":100}},
 		{"id":"a3","name":"Closer","status":"closing","balance":{"posted_minor":0,"held_minor":0,"available_minor":0}}]}`
 	body := g.get("/account").Body.String()
-	mustContain(t, body, `<span class="status status-warn">Frozen</span>`, `<span class="status">Closing</span>`, `<a class="shelf-card is-quiet" href="/sub-accounts">`)
+	mustContain(t, body, `<span class="status status-warn">Frozen</span>`, `<span class="status">Closing</span>`, `<a class="shelf-card is-quiet" href="/sub-accounts/a2">`)
 	if strings.Contains(body, ">Active<") {
 		t.Error("the normal state must carry no label")
 	}
@@ -107,13 +108,22 @@ func (g *rig) activityCalls() []string {
 	return out
 }
 
+// sparkFrom is the from= of the account page's sparkline read on the test clock: local midnight 13 days back.
+const sparkFrom = "from=2026-11-23"
+
+// rangeCalls are the account page's activity calls other than the sparkline's.
+func (g *rig) rangeCalls() []string {
+	return slices.DeleteFunc(g.activityCalls(), func(c string) bool { return strings.Contains(c, sparkFrom) })
+}
+
 func TestAccountPage_RangeIsExactNotAtLeast(t *testing.T) {
 	g := newRig(t)
 	g.fake.activity[""] = accountActivity // the clock is 2026-12-06, so the 7-day range starts on Nov 29
 	g.forgetCalls()
 	body := g.get("/account").Body.String()
-	// One call asks for the dates the page shows; the ledger's answer is the range, so there is nothing to read back to.
-	if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-11-29") || strings.Contains(calls[0], "cursor=") {
+	// One call asks for the dates the page shows; the ledger's answer is the range, so there is nothing to read back to. The
+	// sparkline's own read is left out here.
+	if calls := g.rangeCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from=2026-11-29") || strings.Contains(calls[0], "cursor=") {
 		t.Fatalf("the account page made %v, want one call with from=2026-11-29 and no cursor", calls)
 	}
 	mustContain(t, body, "Showing 4 of 4")
@@ -123,7 +133,7 @@ func TestAccountPage_RangeIsExactNotAtLeast(t *testing.T) {
 	for rng, from := range map[string]string{"today": "2026-12-06", "30d": "2026-11-06"} {
 		g.forgetCalls()
 		g.get("/account?range=" + rng)
-		if calls := g.activityCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from="+from) {
+		if calls := g.rangeCalls(); len(calls) != 1 || !strings.Contains(calls[0], "from="+from) {
 			t.Errorf("range %s made %v, want one call with from=%s", rng, calls, from)
 		}
 	}
@@ -134,8 +144,12 @@ func TestAccountPage_RangeIsExactNotAtLeast(t *testing.T) {
 	busy.fake.activity["p2"] = `{"holds":[],"transactions":[{"id":"t0","type":"capture","business_date":"2026-12-05","amount_minor":-100,"created_at":"2026-12-05T10:00:00Z"}]}`
 	busy.forgetCalls()
 	mustContain(t, busy.get("/account").Body.String(), "Showing 1 of the newest 200 in this range")
-	if calls := busy.activityCalls(); len(calls) != 1 {
+	if calls := busy.rangeCalls(); len(calls) != 1 {
 		t.Errorf("a busy range made %v, want one call", calls)
+	}
+	// With the sparkline's read, two calls in all, and neither follows a cursor.
+	if calls := busy.activityCalls(); len(calls) != 2 || strings.Contains(strings.Join(calls, " "), "cursor=") {
+		t.Errorf("a busy range made %v, want the range call and the sparkline call, no cursor", calls)
 	}
 }
 

@@ -50,6 +50,8 @@ type fakePour struct {
 	retryKeys, resolveKeys     []string
 	records                    []*pourv1.ClearingRecord
 	recordAsks                 []*pourv1.ListClearingRecordsRequest
+	closeNominals              []time.Time
+	schedule                   *pourv1.GetCloseScheduleResponse // nil answers Unavailable
 }
 
 func (p *fakePour) ListClearingRecords(_ context.Context, in *pourv1.ListClearingRecordsRequest, _ ...grpc.CallOption) (*pourv1.ListClearingRecordsResponse, error) {
@@ -157,6 +159,9 @@ func (l *fakeLedger) ListHolds(_ context.Context, in *ledgerv1.ListHoldsRequest,
 	l.asked = append(l.asked, in)
 	var out []*ledgerv1.Hold
 	for _, h := range l.holds {
+		if in.GetLifecycleId() != "" && h.GetLifecycleId() != in.GetLifecycleId() {
+			continue
+		}
 		if in.GetStatus() == ledgerv1.HoldStatus_HOLD_STATUS_UNSPECIFIED || h.GetStatus() == in.GetStatus() {
 			out = append(out, h)
 		}
@@ -205,25 +210,27 @@ func (r *fakeRecon) ResolveException(_ context.Context, in *reconv1.ResolveExcep
 }
 
 type opsRig struct {
-	t      *testing.T
-	pour   *fakePour
-	ledger *fakeLedger
-	recon  *fakeRecon
-	auth   string
-	now    time.Time
-	web    http.Handler
+	t       *testing.T
+	pour    *fakePour
+	ledger  *fakeLedger
+	recon   *fakeRecon
+	network *fakeNetwork
+	auth    string
+	now     time.Time
+	web     http.Handler
 }
 
 func newOpsRig(t *testing.T, auth, explorer string) *opsRig {
 	t.Helper()
 	g := &opsRig{t: t, auth: auth, now: testNow,
-		pour:   &fakePour{batches: map[string]*pourv1.Batch{}},
-		ledger: &fakeLedger{trial: &ledgerv1.TrialBalanceResponse{}},
-		recon:  &fakeRecon{resolved: map[string]string{}, runs: map[string]*reconv1.ReconRun{}},
+		pour:    &fakePour{batches: map[string]*pourv1.Batch{}},
+		ledger:  &fakeLedger{trial: &ledgerv1.TrialBalanceResponse{}},
+		recon:   &fakeRecon{resolved: map[string]string{}, runs: map[string]*reconv1.ReconRun{}},
+		network: &fakeNetwork{payouts: map[string][]ops.Payout{}},
 	}
 	h, err := web.New(web.Deps{
 		AccountsURL: "http://127.0.0.1:8090", BankSimURL: "http://127.0.0.1:9161", Now: func() time.Time { return g.now },
-		Ops: &ops.Clients{Ledger: g.ledger, Pour: g.pour, Recon: g.recon}, OpsAuth: auth, ExplorerURL: explorer,
+		Ops: &ops.Clients{Ledger: g.ledger, Pour: g.pour, Recon: g.recon, Network: g.network}, OpsAuth: auth, ExplorerURL: explorer,
 	})
 	if err != nil {
 		t.Fatal(err)

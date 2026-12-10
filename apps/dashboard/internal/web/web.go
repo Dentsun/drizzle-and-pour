@@ -1,10 +1,10 @@
 // Package web serves the dashboard's pages: sign up and log in, the account (with Add funds and the account mode), its
-// sub-accounts (with Move money) and its holds and postings, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
+// sub-accounts (with Move money), its holds and postings, its API clients, and the operator's ops view (ops.go). The pages are a thin client of accounts-api over REST and keep no state: the
 // session is the API's JWT in an HTTP-only cookie, and every poll asks the API again. Add funds asks bank-sim for a
 // simulated inbound transfer; the balance moves only when bank-sim's webhook reaches accounts-api.
 //
-// shortcut: v0 has no Kafka consumer or payment timeline and no "Connect Allowance". They need data accounts-api does
-// not expose; add them with the live dashboard.
+// shortcut: v0 has no Kafka consumer or payment timeline. They need data accounts-api does not expose; add them with the
+// live dashboard.
 package web
 
 import (
@@ -34,6 +34,7 @@ const (
 	accountPath      = "/account"
 	subaccountsPath  = "/sub-accounts"
 	transactionsPath = "/transactions"
+	apiClientsPath   = "/api-clients"
 	// callBudget bounds one page's calls to accounts-api; a poll that outlives the next poll is of no use.
 	callBudget    = 5 * time.Second
 	serverTrouble = "Something went wrong on our side. Try again in a moment."
@@ -93,6 +94,7 @@ func New(d Deps) (http.Handler, error) {
 	guard := http.NewCrossOriginProtection()
 	page := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, guard.Handler(secure(h))) }
 	page("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, accountPath, http.StatusSeeOther) })
+	page("/", s.notFound)
 	page("GET /signup", s.signupForm)
 	page("POST /signup", s.signup)
 	page("GET "+loginPath, s.loginForm)
@@ -102,12 +104,22 @@ func New(d Deps) (http.Handler, error) {
 	page("GET "+accountPath, s.live("Account", accountPath, "#hero,#activity,#shelf:innerHTML",
 		func(q url.Values) string { return parseAccountState(q).url() }, s.accountView))
 	page("POST "+addFundsPath, s.addFunds)
+	page("GET "+addFundsPath+"/{id}", s.fundsStatus)
 	page("POST "+modePath, s.setMode)
 	page("GET "+subaccountsPath, s.live("Sub-accounts", subaccountsPath, "",
 		func(q url.Values) string { return parseSubaccountsState(q).url() }, s.subaccountsView))
+	page("GET "+subaccountsPath+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		s.live("Sub-account", subaccountsPath, "", func(q url.Values) string { return subaccountState(id, q).url() }, s.subaccountView(id))(w, r)
+	})
 	page("POST "+movePath, s.moveMoney)
+	page("GET "+newSubaccountPath, s.newSubaccountForm)
+	page("POST "+newSubaccountPath, s.createSubaccount)
 	page("GET "+transactionsPath, s.live("Transactions", transactionsPath, "",
 		func(q url.Values) string { return parseTransactionsState(q).url() }, s.transactionsView))
+	page("GET "+apiClientsPath, s.listClients)
+	page("POST "+apiClientsPath, s.createClient)
+	page("POST "+apiClientsPath+"/{id}/revoke", s.revokeClient)
 	if d.Ops != nil {
 		if err := addOps(mux, page, *d.Ops, d.OpsAuth, d.ExplorerURL, now); err != nil {
 			return nil, err
@@ -129,6 +141,14 @@ func secure(next http.Handler) http.HandlerFunc {
 		h.Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(w, r)
 	}
+}
+
+// notFound answers an address no route serves. It asks accounts-api nothing: a session cookie only picks the link.
+func (s *server) notFound(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(cookieName)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	render(w, r, notFoundPage(err == nil && c.Value != ""))
 }
 
 func render(w http.ResponseWriter, r *http.Request, c templ.Component) {
@@ -156,8 +176,8 @@ func toLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, loginPath, http.StatusSeeOther)
 }
 
-// pageView builds one data page for the signed-in customer from the page's query.
-type pageView func(ctx context.Context, bearer string, who me, q url.Values) (templ.Component, error)
+// pageView builds one data page for the signed-in customer from the page's query. now is the clock in the viewer's zone.
+type pageView func(ctx context.Context, bearer string, who me, now time.Time, q url.Values) (templ.Component, error)
 
 // live serves one data page. The reply to a poll or a control (htmx) is the fragment alone; a browser navigation, or
 // htmx restoring a page from history, gets the whole page. An expired session (accounts-api answers 401) goes to log-in;
@@ -174,16 +194,18 @@ func (s *server) live(title, path, refresh string, selfURL func(url.Values) stri
 		ctx, cancel := context.WithTimeout(r.Context(), callBudget)
 		defer cancel()
 		var inner templ.Component
-		self, parts := selfURL(r.URL.Query()), refresh
+		self, parts, status := selfURL(r.URL.Query()), refresh, 0
 		who, err := s.api.me(ctx, c.Value)
 		if err == nil {
-			inner, err = view(ctx, c.Value, who, r.URL.Query())
+			inner, err = view(ctx, c.Value, who, s.nowFor(r), r.URL.Query())
 		}
 		switch {
 		case isStatus(err, http.StatusUnauthorized):
 			setSession(w, r, "", -1)
 			toLogin(w, r)
 			return
+		case errors.Is(err, errNotFound):
+			inner, self, parts, status = subaccountNotFound(), "", "", http.StatusNotFound // nothing to poll for
 		case err != nil:
 			slog.Warn("dashboard: page failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			inner = notice(failureNotice(err))
@@ -195,12 +217,27 @@ func (s *server) live(title, path, refresh string, selfURL func(url.Values) stri
 		box := liveBox(self, parts, inner)
 		w.Header().Set("Vary", "HX-Request")
 		w.Header().Add("Vary", "HX-History-Restore-Request")
+		if status != 0 {
+			w.WriteHeader(status)
+		}
 		if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true" {
 			render(w, r, box)
 			return
 		}
 		render(w, r, appShell(title, path, who.name(), box))
 	}
+}
+
+// pageName is the name a whole page that answers a form post shows in the top bar, as the pages that answer a GET do. A
+// reply to htmx has no top bar, and a failed read leaves the name out rather than the page.
+func (s *server) pageName(r *http.Request, bearer string) string {
+	if r.Header.Get("HX-Request") == "true" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), callBudget)
+	defer cancel()
+	who, _ := s.api.me(ctx, bearer)
+	return who.name()
 }
 
 func failureNotice(err error) string {

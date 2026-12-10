@@ -201,3 +201,64 @@ select exists (select 1 from merchants where merchant_id = @merchant_id and allo
 
 -- name: AnyMerchantAllowsOrigin :one
 select exists (select 1 from merchants where allowed_origins @> array[@origin::text]);
+
+-- name: LockPayouts :exec
+-- Serializes the payers of every network-sim process until the transaction ends.
+select pg_advisory_xact_lock(hashtextextended('network-sim:payouts', 0));
+
+-- name: ListDuePayouts :many
+-- Each merchant's share of every settled day it has no payout for yet. A record belongs to the merchant of its
+-- authorization, so a force post (no authorization) pays no one. Interchange is the purchases' fees less the refunds'
+-- take-backs; a record cut before interchange was stored counts 0.
+select r.business_date, a.merchant_id,
+       coalesce(sum(r.amount_minor) filter (where r.kind = 'purchase'), 0)::bigint as captures_minor,
+       coalesce(sum(r.amount_minor) filter (where r.kind = 'refund'), 0)::bigint as refunds_minor,
+       (coalesce(sum(coalesce(r.interchange_minor, 0)) filter (where r.kind = 'purchase'), 0)
+        - coalesce(sum(coalesce(r.interchange_minor, 0)) filter (where r.kind = 'refund'), 0))::bigint as interchange_minor
+from clearing_records r
+join authorizations a on a.lifecycle_id = r.lifecycle_id
+join settlements s on s.business_date = r.business_date
+where not exists (select 1 from payouts p where p.merchant_id = a.merchant_id and p.business_date = r.business_date)
+group by r.business_date, a.merchant_id
+order by r.business_date, a.merchant_id;
+
+-- name: NextPayoutNonce :one
+select coalesce(max(nonce) + 1, 0)::bigint from payouts;
+
+-- name: InsertPayout :execrows
+insert into payouts (merchant_id, business_date, currency, captures_minor, refunds_minor, interchange_minor, fee_minor,
+                     payout_minor, status, payout_address, nonce, tx_hash, raw_tx, created_at, updated_at)
+values (@merchant_id, @business_date, @currency, @captures_minor, @refunds_minor, @interchange_minor, @fee_minor,
+        @payout_minor, @status, sqlc.narg('payout_address'), sqlc.narg('nonce'), sqlc.narg('tx_hash'), sqlc.narg('raw_tx'), @now, @now)
+on conflict (merchant_id, business_date) do nothing;
+
+-- name: ListOpenPayouts :many
+select * from payouts where status in ('pending', 'sent') order by nonce;
+
+-- name: MarkPayoutSent :exec
+update payouts set status = 'sent', updated_at = @now
+where merchant_id = @merchant_id and business_date = @business_date and status = 'pending';
+
+-- name: FinishPayout :exec
+update payouts set status = @status, block_number = @block_number, updated_at = @now
+where merchant_id = @merchant_id and business_date = @business_date and status in ('pending', 'sent');
+
+-- name: ListMerchantPayouts :many
+select * from payouts
+where merchant_id = @merchant_id and business_date between @from_date and @to_date
+order by business_date;
+
+-- name: ListPayoutLifecycles :many
+-- The merchant's clearing records over the dates, in file order; the payout of each date lists their lifecycle IDs.
+select r.business_date, r.lifecycle_id, r.kind
+from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+where a.merchant_id = @merchant_id and r.business_date between @from_date and @to_date
+order by r.business_date, r.seq;
+
+-- name: ListLifecyclePayouts :many
+-- Every payout of a day on which the lifecycle has a record cleared for the payout's merchant: a purchase's day, and the
+-- day of each refund after it.
+select p.* from payouts p
+where exists (select 1 from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+              where r.lifecycle_id = @lifecycle_id and a.merchant_id = p.merchant_id and r.business_date = p.business_date)
+order by p.business_date, p.merchant_id;

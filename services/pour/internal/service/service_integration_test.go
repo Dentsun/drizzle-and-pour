@@ -64,6 +64,7 @@ func newEnv(t *testing.T) *env {
 	queue := "pour-test-" + uuid.NewString()
 	w := worker.New(tc, queue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
+	w.RegisterWorkflow(dayclose.CloseNow)
 	w.RegisterActivity(&dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: 10 * time.Second}, NetworkSimURL: e.sim.URL, PANKey: e.secret, Clock: clk,
 		Ledger: e.ledger, Policy: e.policy, Treasury: e.treasury, Recon: pourtest.NewFakeRecon(), NetworkConfirmTimeout: 10 * time.Minute,

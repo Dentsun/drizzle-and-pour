@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 )
 
@@ -34,6 +39,9 @@ type Config struct {
 	MerchantKeys map[string]string
 	// DevMerchantKeys is true when the variable was unset, so the public development key is in use.
 	DevMerchantKeys bool
+	// MerchantPayouts are the wallets each merchant's payouts go to (DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS, `ID=0xaddr,ID=0xaddr`,
+	// default Shop3's shop wallet, Anvil's account 3). A merchant without one is recorded no_address and paid nothing.
+	MerchantPayouts map[string]common.Address
 	// MerchantOrigins are the browser origins allowed to call the payment-token route, by merchant ID
 	// (DRIZZLE_NETWORK_SIM_MERCHANT_ORIGINS, `ID=origin,ID=origin`, an ID may repeat). Start-up makes them the only
 	// allowed origins. The default is Shop3's local page, http://localhost:8082.
@@ -45,6 +53,13 @@ type Config struct {
 	// default 31337, local Anvil; DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS, default a development wallet, Anvil's account 4).
 	ChainID           int64
 	SettlementAddress string
+	// SettlementKey signs the payouts from the settlement wallet (DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY, 64 hex digits, 0x
+	// optional). It must derive SettlementAddress. Nil, the default, means payouts are off. It is never logged.
+	SettlementKey *ecdsa.PrivateKey
+	// CrashPoint is a chaos-test hook (DRIZZLE_NETWORK_SIM_CRASH_POINT): empty is off, after_payout_store exits the process
+	// once, right after a payout is stored and before it is broadcast. CrashMarker (DRIZZLE_NETWORK_SIM_CRASH_MARKER, required
+	// with it) is the file whose existence stops it firing again.
+	CrashPoint, CrashMarker string
 	// RPCURL and TokenAddress are what the watcher reads the settlement wallet's USDC through (DRIZZLE_NETWORK_SIM_RPC_URL,
 	// default local Anvil; DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS, default the first deployment from Anvil's account 0).
 	RPCURL       string
@@ -88,6 +103,16 @@ func Load() (Config, error) {
 	if cfg.SettlementAddress = env("DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS", defaultSettlementAddress); !walletAddress.MatchString(cfg.SettlementAddress) {
 		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS must be 0x and 40 hex digits")
 	}
+	settlement := common.HexToAddress(cfg.SettlementAddress)
+	if cfg.MerchantPayouts, err = parseMerchantPayouts(env("DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS", defaultMerchantPayouts), settlement); err != nil {
+		return Config{}, err
+	}
+	if cfg.SettlementKey, err = parseSettlementKey(os.Getenv("DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY"), settlement, cfg.ChainID); err != nil {
+		return Config{}, err
+	}
+	if cfg.CrashPoint, cfg.CrashMarker, err = crashpoint.Load("DRIZZLE_NETWORK_SIM", CrashAfterPayoutStore); err != nil {
+		return Config{}, fmt.Errorf("config: %w", err)
+	}
 	if cfg.TokenAddress = env("DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS", defaultTokenAddress); !walletAddress.MatchString(cfg.TokenAddress) {
 		return Config{}, errors.New("config: DRIZZLE_NETWORK_SIM_TOKEN_ADDRESS must be 0x and 40 hex digits")
 	}
@@ -108,6 +133,9 @@ func env(key, def string) string {
 	}
 	return def
 }
+
+// CrashAfterPayoutStore is the one known CrashPoint.
+const CrashAfterPayoutStore = "after_payout_store"
 
 // defaultSettlementAddress is Anvil's account 4, a well-known development wallet; the testnet session sets a fresh one by env.
 const defaultSettlementAddress = "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65"
@@ -163,3 +191,56 @@ func parseMerchantKeys(s string) (map[string]string, error) {
 	}
 	return keys, nil
 }
+
+// defaultMerchantPayouts pays Shop3 to its own shop wallet, Anvil's account 3, the address its default configuration uses.
+const defaultMerchantPayouts = "SHOP30000000001=0x90F79bf6EB2c4f870365E785982E1f101E93b906"
+
+// parseMerchantPayouts reads `ID=0xaddr,ID=0xaddr`. It refuses the zero address and the settlement wallet: the watcher
+// would store a payout to the wallet as an incoming payment and could mark some day settled by it.
+func parseMerchantPayouts(s string, settlement common.Address) (map[string]common.Address, error) {
+	payouts := map[string]common.Address{}
+	for _, pair := range strings.Split(s, ",") {
+		id, hex, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok || id == "" || !walletAddress.MatchString(hex) {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS entries are ID=address, an address 0x and 40 hex digits")
+		}
+		addr := common.HexToAddress(hex)
+		if _, dup := payouts[id]; dup {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS repeats a merchant")
+		}
+		if addr == (common.Address{}) || addr == settlement {
+			return nil, errors.New("config: DRIZZLE_NETWORK_SIM_MERCHANT_PAYOUTS may not pay to the zero address or the settlement wallet")
+		}
+		payouts[id] = addr
+	}
+	return payouts, nil
+}
+
+var settlementKeyHex = regexp.MustCompile(`^(0x)?[0-9a-fA-F]{64}$`)
+
+// parseSettlementKey reads the payout signing key; empty means payouts are off. No error repeats the key or a parser's
+// message about it, which can quote a character of it. The published dev key of Anvil's account 4 is refused off the
+// local chain.
+func parseSettlementKey(s string, settlement common.Address, chainID int64) (*ecdsa.PrivateKey, error) {
+	if s == "" {
+		return nil, nil
+	}
+	if !settlementKeyHex.MatchString(s) {
+		return nil, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY must be 64 hex digits, 0x optional")
+	}
+	key, err := crypto.HexToECDSA(strings.TrimPrefix(s, "0x"))
+	if err != nil {
+		return nil, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY is not a valid private key")
+	}
+	addr := crypto.PubkeyToAddress(key.PublicKey)
+	if addr != settlement {
+		return nil, errors.New("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY does not derive DRIZZLE_NETWORK_SIM_SETTLEMENT_ADDRESS")
+	}
+	if addr == common.HexToAddress(defaultSettlementAddress) && chainID != localChainID {
+		return nil, fmt.Errorf("config: DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY is Anvil's published development key, refused on chain %d", chainID)
+	}
+	return key, nil
+}
+
+// localChainID is Anvil's, the only chain the published development key may sign for.
+const localChainID = 31337

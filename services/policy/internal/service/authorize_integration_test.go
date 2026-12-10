@@ -529,7 +529,7 @@ func TestAuthorize_LimitUpsertIsTheLastStatementBeforeCommit(t *testing.T) {
 		if err != nil || resp.Approved != tc.approved {
 			t.Fatalf("%s: resp %v, err %v; want approved=%v", tc.lifecycle, resp, err, tc.approved)
 		}
-		if last := pgtest.BeforeCommit(log.Take()); !strings.Contains(last, "limit_usage") {
+		if last := pgtest.BeforeCommit(log.Take()); !strings.HasPrefix(last, "-- name: ReserveDailyAndDecide ") {
 			t.Errorf("%s (approved=%v): the statement before the commit is %q, want the limit_usage upsert", tc.lifecycle, tc.approved, last)
 		}
 	}

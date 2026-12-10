@@ -1,0 +1,47 @@
+package web
+
+// subaccountBody is one sub-account's page. Its holds and postings are the Transactions page's panels.
+templ subaccountBody(p subaccountDetail) {
+	<div class="stack">
+		if p.Notice != "" {
+			if p.NoticeOK {
+				<p id="subaccount-notice" class="notice notice-ok" role="status">{ p.Notice }</p>
+			} else {
+				<p id="subaccount-notice" class="notice" role="alert">{ p.Notice }</p>
+			}
+		}
+		<div class="page-head">
+			<div>
+				<h1 class="t-title">{ p.Sub.Name }</h1>
+				<p class="lede">
+					@statusWord(p.Sub.Status)
+					if p.Sub.Card != nil {
+						<span class="t-code">{ cardMask(p.Sub.Card) }</span>
+					}
+				</p>
+			</div>
+			<a id="all-subaccounts" class="link" href="/sub-accounts">All sub-accounts</a>
+		</div>
+		<div class="setaside">
+			if p.Sub.Balance != nil {
+				<div>
+					<span class="t-label muted">Available</span>
+					<span class="t-figure-lg">{ FormatMoney(p.Sub.Balance.Available, p.Currency) }</span>
+				</div>
+				<span class="band-meta">{ FormatMoney(p.Sub.Balance.Held, p.Currency) } on hold of { FormatMoney(p.Sub.Balance.Posted, p.Currency) } posted.</span>
+			} else {
+				<span class="muted">Balance unavailable</span>
+			}
+		</div>
+		@activityPanels(p.Activity)
+	</div>
+}
+
+// subaccountNotFound is what a sub-account that is unknown, or not the customer's, shows: nothing of it.
+templ subaccountNotFound() {
+	<div class="stack">
+		<h1 class="t-title">Sub-account not found</h1>
+		<p class="lede">There is no sub-account of yours at this address.</p>
+		<a class="link" href="/sub-accounts">Back to sub-accounts</a>
+	</div>
+}

@@ -3,11 +3,17 @@
 package watcher_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"math/big"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,5 +265,60 @@ func TestWatcher_ConcurrentPolls_StoreOnce(t *testing.T) {
 	}
 	if got := e.count(t, "business_date is not null"); got != 1 {
 		t.Errorf("%d matched, want 1", got)
+	}
+}
+
+// syncBuffer is a log sink the watcher goroutine writes while the test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+func (b *syncBuffer) String() string { b.mu.Lock(); defer b.mu.Unlock(); return b.buf.String() }
+
+func TestWatcher_RunCallsEachThenStepAfterAPoll(t *testing.T) {
+	logs := &syncBuffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	e := newEnv(t)
+	e.closeDay(t, "2026-12-05", 450)
+	e.chain.transfer(1, 0, 5, wallet, 4_500_000)
+	e.chain.setHead(14)
+	var calls, settledFirst atomic.Int32
+	date := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	step := func(ctx context.Context) error {
+		if row, err := e.q.GetSettlementStatus(ctx, date); err == nil && row.TxHash != "" && calls.Load() == 0 {
+			settledFirst.Store(1)
+		}
+		calls.Add(1)
+		return nil
+	}
+	failing := func(context.Context) error {
+		return &url.Error{Op: "Post", URL: "https://rpc.example/v2/secret-key", Err: errors.New("connection refused")}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.w.Run(ctx, 10*time.Millisecond, failing, step); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for calls.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if calls.Load() < 3 {
+		t.Fatalf("the step ran %d times, want the loop to go on past the failing step", calls.Load())
+	}
+	if settledFirst.Load() != 1 {
+		t.Error("the first step ran before the poll marked the day settled")
+	}
+	if out := logs.String(); !strings.Contains(out, "connection refused") || strings.Contains(out, "secret-key") {
+		t.Errorf("the failing step should be logged without its URL, got %q", out)
 	}
 }

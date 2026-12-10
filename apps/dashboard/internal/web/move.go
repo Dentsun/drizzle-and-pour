@@ -95,7 +95,7 @@ func (s *server) moveMoney(w http.ResponseWriter, r *http.Request) {
 			f.Error += " The sub-accounts could not be loaded, so reload the page to try again."
 		}
 	}
-	moveReply(w, r, f)
+	moveReply(w, r, s.pageName(r, c.Value), f)
 }
 
 // only is the one sub-account an unconfirmed move went to. Without the list it still offers that ID, which the form check
@@ -123,10 +123,10 @@ func (s *server) moveOptions(ctx context.Context, bearer string) ([]subaccount, 
 }
 
 // moveReply answers htmx with the panel alone; a form posted without JavaScript gets it on a page of its own.
-func moveReply(w http.ResponseWriter, r *http.Request, f moveForm) {
+func moveReply(w http.ResponseWriter, r *http.Request, who string, f moveForm) {
 	if r.Header.Get("HX-Request") == "true" {
 		render(w, r, movePanel(f))
 		return
 	}
-	render(w, r, appShell("Move money", subaccountsPath, "", movePanel(f)))
+	render(w, r, appShell("Move money", subaccountsPath, who, movePanel(f)))
 }

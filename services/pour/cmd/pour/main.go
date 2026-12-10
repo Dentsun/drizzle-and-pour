@@ -107,6 +107,7 @@ func run(ctx context.Context) error {
 	w := worker.New(tc, dayclose.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(dayclose.DailyClose)
 	w.RegisterWorkflow(dayclose.ScheduledClose)
+	w.RegisterWorkflow(dayclose.CloseNow)
 	acts := &dayclose.Activities{
 		Pool: pool, HTTP: &http.Client{Timeout: fetchTimeout}, NetworkSimURL: cfg.NetworkSimURL, PANKey: cfg.PANKey, Clock: clk,
 		Ledger: ledgerv1.NewLedgerServiceClient(ledgerConn), Policy: policyv1.NewPolicyServiceClient(policyConn),

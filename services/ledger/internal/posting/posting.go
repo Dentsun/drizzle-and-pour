@@ -92,7 +92,7 @@ func (a accounts) allows(code string) bool {
 	if a.customer && IsCustomerCode(code) {
 		return true
 	}
-	if a.main && isMainCode(code) || a.agent && isAgentCode(code) {
+	if a.main && IsMainCode(code) || a.agent && isAgentCode(code) {
 		return true
 	}
 	for _, s := range a.system {
@@ -238,7 +238,7 @@ func Delta(kind string, d Direction, amountMinor int64) int64 {
 }
 
 // IsAccountCode reports whether code is a shape CreateAccount accepts: a main account or an agent sub-account.
-func IsAccountCode(code string) bool { return isMainCode(code) || isAgentCode(code) }
+func IsAccountCode(code string) bool { return IsMainCode(code) || isAgentCode(code) }
 
 // segments splits "customer:<a>:<b>..." into its parts after the prefix, or returns nil when code lacks the
 // prefix or any part is empty or contains whitespace.
@@ -265,15 +265,15 @@ func agentOwner(code string) (string, bool) {
 	return CustomerPrefix + parts[0], true
 }
 
-// isMainCode reports whether code is a customer's main account: "customer:<id>" and nothing more.
-func isMainCode(code string) bool { return len(segments(code)) == 1 }
+// IsMainCode reports whether code is a customer's main account: "customer:<id>" and nothing more.
+func IsMainCode(code string) bool { return len(segments(code)) == 1 }
 
 // ownerOf returns the customer that owns a main or agent sub-account code, or "" for any other code.
 func ownerOf(code string) string {
 	if owner, ok := agentOwner(code); ok {
 		return owner
 	}
-	if isMainCode(code) {
+	if IsMainCode(code) {
 		return code
 	}
 	return ""

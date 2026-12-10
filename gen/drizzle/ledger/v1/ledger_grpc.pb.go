@@ -19,17 +19,18 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	LedgerService_CreateAccount_FullMethodName    = "/drizzle.ledger.v1.LedgerService/CreateAccount"
-	LedgerService_PostTransaction_FullMethodName  = "/drizzle.ledger.v1.LedgerService/PostTransaction"
-	LedgerService_PlaceHold_FullMethodName        = "/drizzle.ledger.v1.LedgerService/PlaceHold"
-	LedgerService_IncrementHold_FullMethodName    = "/drizzle.ledger.v1.LedgerService/IncrementHold"
-	LedgerService_ReleaseHold_FullMethodName      = "/drizzle.ledger.v1.LedgerService/ReleaseHold"
-	LedgerService_CaptureHold_FullMethodName      = "/drizzle.ledger.v1.LedgerService/CaptureHold"
-	LedgerService_ExpireHolds_FullMethodName      = "/drizzle.ledger.v1.LedgerService/ExpireHolds"
-	LedgerService_GetBalance_FullMethodName       = "/drizzle.ledger.v1.LedgerService/GetBalance"
-	LedgerService_ListTransactions_FullMethodName = "/drizzle.ledger.v1.LedgerService/ListTransactions"
-	LedgerService_ListHolds_FullMethodName        = "/drizzle.ledger.v1.LedgerService/ListHolds"
-	LedgerService_TrialBalance_FullMethodName     = "/drizzle.ledger.v1.LedgerService/TrialBalance"
+	LedgerService_CreateAccount_FullMethodName     = "/drizzle.ledger.v1.LedgerService/CreateAccount"
+	LedgerService_PostTransaction_FullMethodName   = "/drizzle.ledger.v1.LedgerService/PostTransaction"
+	LedgerService_PlaceHold_FullMethodName         = "/drizzle.ledger.v1.LedgerService/PlaceHold"
+	LedgerService_IncrementHold_FullMethodName     = "/drizzle.ledger.v1.LedgerService/IncrementHold"
+	LedgerService_ReleaseHold_FullMethodName       = "/drizzle.ledger.v1.LedgerService/ReleaseHold"
+	LedgerService_CaptureHold_FullMethodName       = "/drizzle.ledger.v1.LedgerService/CaptureHold"
+	LedgerService_ExpireHolds_FullMethodName       = "/drizzle.ledger.v1.LedgerService/ExpireHolds"
+	LedgerService_GetBalance_FullMethodName        = "/drizzle.ledger.v1.LedgerService/GetBalance"
+	LedgerService_ListTransactions_FullMethodName  = "/drizzle.ledger.v1.LedgerService/ListTransactions"
+	LedgerService_ListHolds_FullMethodName         = "/drizzle.ledger.v1.LedgerService/ListHolds"
+	LedgerService_TrialBalance_FullMethodName      = "/drizzle.ledger.v1.LedgerService/TrialBalance"
+	LedgerService_SummarizeCustomer_FullMethodName = "/drizzle.ledger.v1.LedgerService/SummarizeCustomer"
 )
 
 // LedgerServiceClient is the client API for LedgerService service.
@@ -64,6 +65,8 @@ type LedgerServiceClient interface {
 	ListHolds(ctx context.Context, in *ListHoldsRequest, opts ...grpc.CallOption) (*ListHoldsResponse, error)
 	// TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
 	TrialBalance(ctx context.Context, in *TrialBalanceRequest, opts ...grpc.CallOption) (*TrialBalanceResponse, error)
+	// SummarizeCustomer sums the stored balances of a customer's main account and every agent sub-account in one read.
+	SummarizeCustomer(ctx context.Context, in *SummarizeCustomerRequest, opts ...grpc.CallOption) (*SummarizeCustomerResponse, error)
 }
 
 type ledgerServiceClient struct {
@@ -184,6 +187,16 @@ func (c *ledgerServiceClient) TrialBalance(ctx context.Context, in *TrialBalance
 	return out, nil
 }
 
+func (c *ledgerServiceClient) SummarizeCustomer(ctx context.Context, in *SummarizeCustomerRequest, opts ...grpc.CallOption) (*SummarizeCustomerResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SummarizeCustomerResponse)
+	err := c.cc.Invoke(ctx, LedgerService_SummarizeCustomer_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // LedgerServiceServer is the server API for LedgerService service.
 // All implementations must embed UnimplementedLedgerServiceServer
 // for forward compatibility.
@@ -216,6 +229,8 @@ type LedgerServiceServer interface {
 	ListHolds(context.Context, *ListHoldsRequest) (*ListHoldsResponse, error)
 	// TrialBalance compares total debit-normal and credit-normal balances; with as_of, rebuilt from entries.
 	TrialBalance(context.Context, *TrialBalanceRequest) (*TrialBalanceResponse, error)
+	// SummarizeCustomer sums the stored balances of a customer's main account and every agent sub-account in one read.
+	SummarizeCustomer(context.Context, *SummarizeCustomerRequest) (*SummarizeCustomerResponse, error)
 	mustEmbedUnimplementedLedgerServiceServer()
 }
 
@@ -258,6 +273,9 @@ func (UnimplementedLedgerServiceServer) ListHolds(context.Context, *ListHoldsReq
 }
 func (UnimplementedLedgerServiceServer) TrialBalance(context.Context, *TrialBalanceRequest) (*TrialBalanceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TrialBalance not implemented")
+}
+func (UnimplementedLedgerServiceServer) SummarizeCustomer(context.Context, *SummarizeCustomerRequest) (*SummarizeCustomerResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SummarizeCustomer not implemented")
 }
 func (UnimplementedLedgerServiceServer) mustEmbedUnimplementedLedgerServiceServer() {}
 func (UnimplementedLedgerServiceServer) testEmbeddedByValue()                       {}
@@ -478,6 +496,24 @@ func _LedgerService_TrialBalance_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _LedgerService_SummarizeCustomer_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SummarizeCustomerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(LedgerServiceServer).SummarizeCustomer(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: LedgerService_SummarizeCustomer_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(LedgerServiceServer).SummarizeCustomer(ctx, req.(*SummarizeCustomerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // LedgerService_ServiceDesc is the grpc.ServiceDesc for LedgerService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -528,6 +564,10 @@ var LedgerService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TrialBalance",
 			Handler:    _LedgerService_TrialBalance_Handler,
+		},
+		{
+			MethodName: "SummarizeCustomer",
+			Handler:    _LedgerService_SummarizeCustomer_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -22,13 +22,20 @@ templ opsShell(title, active string, body templ.Component) {
 	}
 }
 
-templ daysBody(rows []dayRow, shown int) {
+// daysBody lists the days. closeAt is the nominal time the Close the day now button sends; schedule says whether a
+// daily close is scheduled.
+templ daysBody(rows []dayRow, shown int, closeAt, schedule string) {
 	<div class="stack">
 		<div class="page-head">
 			<h1 class="t-title">Days</h1>
+			<form method="post" action="/ops/days/close">
+				<input type="hidden" name="at" value={ closeAt }/>
+				<button id="close-now" class="btn btn-accent" type="submit">Close the day now</button>
+			</form>
 		</div>
 		<section class="panel">
-			@band("clock", "Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			@band("Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			<p id="close-schedule" class="panel-body caption">{ schedule }</p>
 			if len(rows) == 0 {
 				<p class="empty">No day was closed in this range.</p>
 			}
@@ -83,7 +90,11 @@ templ dayButton(action, label string, r dayRow) {
 // confirmStep repeats the action's fields with confirm=yes; only that second post reaches pour.
 templ confirmStep(f confirmForm) {
 	<section class="panel">
-		@band("check", f.Label+" for "+f.Date+"?", "")
+		if f.Date != "" {
+			@band(f.Label+" for "+f.Date+"?", "")
+		} else {
+			@band(f.Label+"?", "")
+		}
 		<form class="panel-body" method="post" action={ templ.SafeURL("/ops/days/" + f.Action) }>
 			<p>{ f.Explain }</p>
 			<input type="hidden" name="date" value={ f.Date }/>
@@ -128,7 +139,7 @@ templ moneyBody(p moneyPage) {
 			<h1 class="t-title">Money</h1>
 		</div>
 		<section class="panel">
-			@band("wallet", "Trial balance", "Posted balances, from the ledger")
+			@band("Trial balance", "Posted balances, from the ledger")
 			<div class="panel-body">
 				if p.Balanced {
 					<p class="status">Balanced</p>
@@ -150,7 +161,7 @@ templ moneyBody(p moneyPage) {
 			}
 		</section>
 		<section class="panel">
-			@band("clock", "Hold aging", "Active holds by age")
+			@band("Hold aging", "Active holds by age")
 			for _, a := range p.Aging {
 				<div class="row">
 					<div class="row-main">
@@ -175,7 +186,7 @@ templ timelineBody(rows []timelineRow, shown int) {
 			<h1 class="t-title">Timeline</h1>
 		</div>
 		<section class="panel">
-			@band("activity", "Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.")
+			@band("Card payments", "The newest "+strconv.Itoa(shown)+", with how far each got. Times in UTC.")
 			if len(rows) == 0 {
 				<p class="empty">No card payment yet.</p>
 			}
@@ -184,7 +195,10 @@ templ timelineBody(rows []timelineRow, shown int) {
 					<div class="row-main">
 						<span class="name">{ r.Stage }</span>
 						<span class="caption">{ "Authorized " + r.Started + " · last change " + r.Changed }</span>
-						<span class="ref">{ r.Lifecycle + " · account " + r.Account }</span>
+						<span class="ref">
+							<a id={ "payment-" + r.Lifecycle } class="link" href={ templ.SafeURL(r.Href) }>{ r.Lifecycle }</a>
+							{ " · account " + r.Account }
+						</span>
 						<ol class="chips stages" aria-label="Stages reached">
 							for _, s := range r.Stages {
 								<li class="chip" data-done={ strconv.FormatBool(s.Done) }>
@@ -207,6 +221,52 @@ templ timelineBody(rows []timelineRow, shown int) {
 	</div>
 }
 
+// paymentBody is one card payment's hops in order, each with what it moved and where there is one its transaction.
+templ paymentBody(p paymentPage) {
+	<div class="stack">
+		<div class="page-head">
+			<h1 class="t-title">Payment</h1>
+			<a id="back" class="link" href="/ops/timeline">Back to the timeline</a>
+		</div>
+		<section class="panel">
+			@band("Follow the money", "Times in UTC.")
+			<p class="panel-body"><span class="ref">{ p.Lifecycle + " · account " + p.Account }</span></p>
+			<ol class="hops">
+				for _, h := range p.Hops {
+					<li class="hop" data-done={ strconv.FormatBool(h.Done) } data-hop={ h.Slug }>
+						<div class="row">
+							<div class="row-main">
+								<span class="name">{ h.Name }</span>
+								if h.Done {
+									<span class="caption">{ hopWhen(h) }</span>
+								} else {
+									<span class="caption status-warn">{ "Pending" + hopDay(h) }</span>
+								}
+								if h.To != "" {
+									<span class="ref">{ "To " + h.To }</span>
+								}
+								if h.HashLink != "" {
+									<a class="ref link" href={ templ.URL(h.HashLink) } rel="noreferrer">{ h.Hash }</a>
+								} else if h.Hash != "" {
+									<span class="ref">{ h.Hash }</span>
+								}
+								if h.Note != "" {
+									<span class="caption">{ h.Note }</span>
+								}
+							</div>
+							<div class="row-side">
+								if h.Amount != "" {
+									<span class="amount">{ h.Amount }</span>
+								}
+							</div>
+						</div>
+					</li>
+				}
+			</ol>
+		</section>
+	</div>
+}
+
 templ exceptionsBody(p exceptionsPage) {
 	<div class="stack">
 		<div class="page-head">
@@ -218,7 +278,7 @@ templ exceptionsBody(p exceptionsPage) {
 			</nav>
 		</div>
 		<section class="panel">
-			@band("check", "From recon", "In the order they opened. Times in UTC.")
+			@band("From recon", "In the order they opened. Times in UTC.")
 			if len(p.Rows) == 0 {
 				<p class="empty">Nothing here.</p>
 			}

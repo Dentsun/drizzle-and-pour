@@ -215,6 +215,53 @@ func TestHostedOverlay_RunsTheNightlyJobs(t *testing.T) {
 	}
 }
 
+const closeScheduleEnv = "DRIZZLE_POUR_CLOSE_SCHEDULE"
+
+var cronJobSchedule = regexp.MustCompile(`(?m)^  schedule: "?([^"\n]+)"?$`)
+
+// The VM overlay and the Compose fallback schedule pour's daily close once a day, after the nightly jobs: the reset,
+// then the load, then the close, so the close settles the load's traffic instead of racing the reset. Compose, the local
+// cluster and the hosted check on k3d (built on the local cluster) run no schedule: their tests close days themselves.
+func TestHostedOverlay_SchedulesTheDailyCloseAfterTheNightlyJobs(t *testing.T) {
+	vm := docs(render(t, hostedDir))
+	entry := envEntry(t, vm, "pour", closeScheduleEnv)
+	if len(entry) != 2 || !strings.HasPrefix(entry[1], "value: ") {
+		t.Fatalf("pour's %s is %v, want a literal value", closeScheduleEnv, entry)
+	}
+	closeAt := strings.Trim(strings.TrimPrefix(entry[1], "value: "), `"'`)
+	jobs := map[string]int{}
+	for _, d := range vm {
+		if m := cronJobSchedule.FindStringSubmatch(strings.Join(d.lines, "\n")); d.kind == "CronJob" && m != nil {
+			jobs[d.name] = hour(m[1])
+		}
+	}
+	reset, load, ok := jobs["demo-reset"], jobs["demo-load"], len(jobs) == 2
+	if ch := hour(closeAt); !ok || ch <= load || ch <= reset {
+		t.Errorf("the daily close runs at %q, want daily and in an hour after demo-reset (%d) and demo-load (%d)", closeAt, reset, load)
+	}
+	if !slices.Contains(composeService(t, composeFile, "pour"), closeScheduleEnv+`: "`+closeAt+`"`) {
+		t.Errorf("the Compose fallback's pour does not set %s to the cluster's %q", closeScheduleEnv, closeAt)
+	}
+	for _, dir := range []string{filepath.Join(k8sDir, "overlays", "local"), filepath.Join(hostedDir, "k3d")} {
+		if strings.Contains(render(t, dir), closeScheduleEnv) {
+			t.Errorf("%s sets %s; only the hosted demo schedules the close", dir, closeScheduleEnv)
+		}
+	}
+	composeFiles, err := filepath.Glob("../../deploy/compose/*.yml")
+	if err != nil || len(composeFiles) == 0 {
+		t.Fatalf("no Compose files: %v", err)
+	}
+	for _, f := range composeFiles {
+		raw, err := os.ReadFile(f) //nolint:gosec // the repository's own Compose files
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), closeScheduleEnv) {
+			t.Errorf("%s sets %s; Compose closes days itself", f, closeScheduleEnv)
+		}
+	}
+}
+
 // load.sh against a stand-in network-sim: one POST /v1/load with the seed's card, the key and the basic auth, and
 // neither the card nor the password in curl's argv.
 func TestLoadScript_PostsTheSeedCard(t *testing.T) {

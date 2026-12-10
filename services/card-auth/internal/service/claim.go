@@ -14,12 +14,7 @@ import (
 // oneBaseAuthIndex is the unique index that allows a lifecycle one base authorization.
 const oneBaseAuthIndex = "auth_messages_one_base_auth_idx"
 
-const (
-	// waitGrace is how long past the deadline an in-flight claim still counts as alive: its owner may be marking the
-	// row void_pending, which takes up to 20 ms.
-	waitGrace = 20 * time.Millisecond
-	pollEvery = 2 * time.Millisecond
-)
+const pollEvery = 2 * time.Millisecond
 
 // claim is the outcome of claiming a message. When owner is false, row is the settled state of an earlier attempt.
 // restarted is set when this attempt took over a stale claim and so starts a new deadline. refused is set when the
@@ -62,13 +57,15 @@ func (h *Handler) claim(ctx context.Context, r *request) (claim, error) {
 	return h.awaitSettled(ctx, q, r.key)
 }
 
-// awaitSettled polls the row until it leaves in_flight. A row older than the deadline plus the grace has no live owner:
-// one waiter wins the takeover and runs the steps again (every call downstream is keyed, so that is safe), the rest
-// keep polling. The wait is capped, and when the cap is hit there is no reply.
+// awaitSettled polls the row until it leaves in_flight. A row older than the deadline plus the mark budget has no live
+// owner (past its deadline the owner may still be marking the row void_pending, which takes up to the mark budget): one
+// waiter wins the takeover and runs the steps again (every call downstream is keyed, so that is safe), the rest keep
+// polling. The wait is capped at three deadlines plus the mark budget, so it always reaches the takeover point, and
+// when the cap is hit there is no reply.
 func (h *Handler) awaitSettled(ctx context.Context, q *db.Queries, key string) (claim, error) {
-	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*h.opts.Deadline)
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*h.opts.Deadline+h.opts.MarkBudget)
 	defer cancel()
-	stale := h.opts.Deadline + waitGrace
+	stale := h.opts.Deadline + h.opts.MarkBudget
 	for {
 		row, err := q.GetMessage(waitCtx, key)
 		if err != nil {

@@ -222,7 +222,8 @@ func TestComposeFallback_SetsTheClusterEdgeControls(t *testing.T) {
 	has("recon", `DRIZZLE_OPS_AUTH_REQUIRED: "1"`)
 	has("dashboard", "DRIZZLE_DASHBOARD_OPS_AUTH: ${DRIZZLE_DASHBOARD_OPS_AUTH:?")
 	has("accounts-api", `DRIZZLE_TRUST_FORWARDED_FOR: "1"`, "DRIZZLE_TRUSTED_PROXIES: ${DRIZZLE_COMPOSE_SUBNET")
-	has("network-sim", "DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:?", "SHOP30000000001=https://shop.${DRIZZLE_DOMAIN")
+	// Empty turns payouts off; otherwise the dev key compose.services.yml defaults to would sign.
+	has("network-sim", "DRIZZLE_NETWORK_SIM_MERCHANT_KEYS: ${DRIZZLE_NETWORK_SIM_MERCHANT_KEYS:?", "SHOP30000000001=https://shop.${DRIZZLE_DOMAIN", `DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY: ""`)
 	// drizzlectl's chain RPC default is 127.0.0.1, which inside the seed container is the container itself.
 	has("seed", "DRIZZLE_CHAIN_RPC_URL: ${DRIZZLE_CHAIN_RPC_URL:-http://anvil:8545}")
 	has("grafana", `GF_AUTH_DISABLE_LOGIN_FORM: "true"`, `GF_AUTH_BASIC_ENABLED: "false"`, `GF_USERS_ALLOW_SIGN_UP: "false"`)

@@ -140,18 +140,7 @@ func TestMarkVoid_NotStarvedByABurstOnOneCard(t *testing.T) {
 	opts := realOptions()
 	opts.Deadline, opts.PolicyBudget, opts.MarkBudget = time.Second, 500*time.Millisecond, 20*time.Millisecond
 	e := newEnv(t, 1_000_000, opts)
-	// Connect the mark pool ahead, as card-auth's main does: 20 ms is too little to dial.
-	var warm []*pgxpool.Conn
-	for range e.h.markPool.Config().MaxConns {
-		c, err := e.h.markPool.Acquire(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		warm = append(warm, c)
-	}
-	for _, c := range warm {
-		c.Release()
-	}
+	e.warmMarkPool()
 
 	var (
 		pinOnce sync.Once

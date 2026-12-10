@@ -103,7 +103,6 @@ type activityRow struct {
 	at                              time.Time
 }
 
-// shortcut: postings name no sub-account; title transfers by sub-account name when the page has the list.
 func holdRow(h hold, now time.Time) activityRow {
 	title := "Card payment"
 	if h.MerchantName != "" {
@@ -112,8 +111,18 @@ func holdRow(h hold, now time.Time) activityRow {
 	return activityRow{Title: title, When: when(h.CreatedAt, now), Expires: expiresIn(h.ExpiresAt, now), Ref: h.LifecycleID, Amount: -h.Held, Hold: true, at: h.CreatedAt}
 }
 
-func postingRow(p posting, now time.Time) activityRow {
+// postingRow is one posting. names maps sub-account ids to names, so a transfer says which sub-account it moved money
+// to or from; one the map lacks keeps the plain wording.
+func postingRow(p posting, now time.Time, names map[string]string) activityRow {
 	title, kind := postingLabel(p.Type)
+	if name := names[p.SubaccountID]; name != "" {
+		switch p.Type {
+		case "subaccount_allocate":
+			title = "Moved to " + name
+		case "subaccount_return":
+			title = "Returned from " + name
+		}
+	}
 	if p.MerchantName != "" {
 		switch p.Type {
 		case "capture", "clearing":
@@ -154,9 +163,9 @@ func postingLabel(typ string) (title, kind string) {
 	return words, words
 }
 
-// activityRows merges the holds created at or after since with the postings, newest first. The postings are not
-// filtered again: accounts-api already kept those within the range's business dates.
-func activityRows(a activity, since, now time.Time) []activityRow {
+// activityRows merges the holds and postings created at or after since, newest first; a zero since keeps all. accounts-api
+// kept the postings whose business date is in the range's days, and that can start earlier than since, so they are cut here too.
+func activityRows(a activity, since, now time.Time, names map[string]string) []activityRow {
 	var rows []activityRow
 	for _, h := range a.Holds {
 		if !h.CreatedAt.Before(since) {
@@ -164,16 +173,18 @@ func activityRows(a activity, since, now time.Time) []activityRow {
 		}
 	}
 	for _, p := range a.Transactions {
-		rows = append(rows, postingRow(p, now))
+		if !p.CreatedAt.Before(since) {
+			rows = append(rows, postingRow(p, now, names))
+		}
 	}
 	slices.SortStableFunc(rows, func(x, y activityRow) int { return y.at.Compare(x.at) })
 	return rows
 }
 
-// when is a time as the rows show it, in UTC: "Today, 17:04", "Yesterday, 11:12", "Dec 3, 14:22".
-// shortcut: UTC for everyone (the page says so); use the viewer's time zone when the dashboard learns it.
+// when is a time as the rows show it, in the zone of now: "Today, 17:04", "Yesterday, 11:12", "Dec 3, 14:22". The
+// customer's pages pass a now in the viewer's zone (nowFor), the ops pages one in UTC.
 func when(t, now time.Time) string {
-	t, now = t.UTC(), now.UTC()
+	t = t.In(now.Location())
 	sameDay := func(a, b time.Time) bool {
 		ay, am, ad := a.Date()
 		by, bm, bd := b.Date()
