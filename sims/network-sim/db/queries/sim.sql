@@ -254,3 +254,11 @@ select r.business_date, r.lifecycle_id, r.kind
 from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
 where a.merchant_id = @merchant_id and r.business_date between @from_date and @to_date
 order by r.business_date, r.seq;
+
+-- name: ListLifecyclePayouts :many
+-- Every payout of a day on which the lifecycle has a record cleared for the payout's merchant: a purchase's day, and the
+-- day of each refund after it.
+select p.* from payouts p
+where exists (select 1 from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+              where r.lifecycle_id = @lifecycle_id and a.merchant_id = p.merchant_id and r.business_date = p.business_date)
+order by p.business_date, p.merchant_id;

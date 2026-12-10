@@ -22,6 +22,7 @@ func (h *Handler) clearingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/clearing-files/{date}", h.clearingFile)
 	mux.HandleFunc("GET /v1/settlement-advice/{date}", h.settlementAdvice)
 	mux.HandleFunc("GET /v1/settlements/{date}", h.settlement)
+	mux.HandleFunc("GET /v1/payouts", h.lifecyclePayouts)
 	mux.HandleFunc("GET /v1/interchange", h.getInterchange)
 	mux.HandleFunc("PUT /v1/interchange", h.putInterchange)
 }
@@ -173,6 +174,22 @@ func (h *Handler) settlement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, jsonReply(http.StatusOK, st), false)
+}
+
+// lifecyclePayouts lists the payouts of one payment's clearing days, for the dashboard's ops view (ADR 0128). A read
+// of the control API like the settlement above, so it takes no merchant key: the edge gates the control paths.
+func (h *Handler) lifecyclePayouts(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("lifecycle_id")
+	if !sim.ValidLifecycleID(id) {
+		write(w, errorReply(http.StatusBadRequest, "invalid_request", "lifecycle_id is required: 15 digits"), false)
+		return
+	}
+	payouts, err := h.sim.PayoutsOfLifecycle(r.Context(), id)
+	if err != nil {
+		write(w, failure(err), false)
+		return
+	}
+	write(w, jsonReply(http.StatusOK, map[string]any{"payouts": payouts}), false)
 }
 
 type interchangeMode struct {

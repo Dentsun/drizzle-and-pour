@@ -745,6 +745,52 @@ func (q *Queries) ListDuePayouts(ctx context.Context) ([]ListDuePayoutsRow, erro
 	return items, nil
 }
 
+const listLifecyclePayouts = `-- name: ListLifecyclePayouts :many
+select p.merchant_id, p.business_date, p.currency, p.captures_minor, p.refunds_minor, p.interchange_minor, p.fee_minor, p.payout_minor, p.status, p.payout_address, p.nonce, p.tx_hash, p.raw_tx, p.block_number, p.created_at, p.updated_at from payouts p
+where exists (select 1 from clearing_records r join authorizations a on a.lifecycle_id = r.lifecycle_id
+              where r.lifecycle_id = $1 and a.merchant_id = p.merchant_id and r.business_date = p.business_date)
+order by p.business_date, p.merchant_id
+`
+
+// Every payout of a day on which the lifecycle has a record cleared for the payout's merchant: a purchase's day, and the
+// day of each refund after it.
+func (q *Queries) ListLifecyclePayouts(ctx context.Context, lifecycleID string) ([]Payout, error) {
+	rows, err := q.db.Query(ctx, listLifecyclePayouts, lifecycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payout
+	for rows.Next() {
+		var i Payout
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.BusinessDate,
+			&i.Currency,
+			&i.CapturesMinor,
+			&i.RefundsMinor,
+			&i.InterchangeMinor,
+			&i.FeeMinor,
+			&i.PayoutMinor,
+			&i.Status,
+			&i.PayoutAddress,
+			&i.Nonce,
+			&i.TxHash,
+			&i.RawTx,
+			&i.BlockNumber,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMerchantPayouts = `-- name: ListMerchantPayouts :many
 select merchant_id, business_date, currency, captures_minor, refunds_minor, interchange_minor, fee_minor, payout_minor, status, payout_address, nonce, tx_hash, raw_tx, block_number, created_at, updated_at from payouts
 where merchant_id = $1 and business_date between $2 and $3
