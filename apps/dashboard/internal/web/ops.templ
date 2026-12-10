@@ -34,7 +34,7 @@ templ daysBody(rows []dayRow, shown int, closeAt, schedule string) {
 			</form>
 		</div>
 		<section class="panel">
-			@band("Day close", "The last "+strconv.Itoa(shown)+" business dates. Times in UTC.")
+			@band("Day close", "The newest "+strconv.Itoa(shown)+" business dates, a close dated after today included. Times in UTC.")
 			<p id="close-schedule" class="panel-body caption">{ schedule }</p>
 			if len(rows) == 0 {
 				<p class="empty">No day was closed in this range.</p>

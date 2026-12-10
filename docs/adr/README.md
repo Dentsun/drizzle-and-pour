@@ -169,6 +169,7 @@ Some ADRs name working files that are not in this repository: the design spec, `
 - 0128 Ops payment page: hops from the services that own them; the payout read is a network-sim control-API read by lifecycle ID, the hold a `lifecycle_id` filter on the ledger's `ListHolds`
 - 0129 Dashboard design refresh: refreshed Drizzle tokens, white cards and underline nav, two radii, a CSS droplet mark and a 14-day balance sparkline (supersedes the glass, header-band and copied-tokens rules of 0079)
 - 0130 The README is a product page: the reference material (services, layout, checks, hosting, milestones) moves to docs/reference.md and docs/development.md
+- 0131 The ops days page lists the newest 30 business dates, future-dated closes included
 
 ## Release CI fixes
 

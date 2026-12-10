@@ -90,6 +90,11 @@ func (p *fakePour) ListBatches(_ context.Context, in *pourv1.ListBatchesRequest,
 	if p.down {
 		return nil, status.Error(codes.Unavailable, "connection refused")
 	}
+	from, errFrom := time.Parse(time.DateOnly, in.GetFrom())
+	to, errTo := time.Parse(time.DateOnly, in.GetTo())
+	if errFrom != nil || errTo != nil || to.Before(from) || to.Sub(from) > 366*24*time.Hour {
+		return nil, status.Error(codes.InvalidArgument, "the range pour accepts is at most 366 days, from before to")
+	}
 	out := &pourv1.ListBatchesResponse{}
 	for d, b := range p.batches {
 		if d >= in.GetFrom() && d <= in.GetTo() {
@@ -502,6 +507,27 @@ func TestOps_Days_ShowEachBlockedDayItsWayOut(t *testing.T) {
 		}
 	}
 	before(t, body, "2026-12-05", "2026-12-01")
+}
+
+// Each Close the day now moves network-sim's business date one day on, so a second close in a day is dated tomorrow.
+func TestOps_Days_ListTheNewestDatesIncludingFutureDatedCloses(t *testing.T) {
+	g := newOpsRig(t, "", "")
+	day := func(offset int) string { return testNow.AddDate(0, 0, offset).Format(time.DateOnly) }
+	for offset := -29; offset <= 2; offset++ {
+		b := blocked("")
+		b.BusinessDate, b.Status = day(offset), "settled"
+		g.pour.set(b)
+	}
+	body := g.do("GET", "/ops/days", nil).Body.String()
+	mustContain(t, body, `id="day-`+day(2)+`"`)
+	mustContain(t, body, `id="day-`+day(1)+`"`)
+	before(t, body, `id="day-`+day(2)+`"`, `id="day-`+day(0)+`"`)
+	for _, gone := range []string{day(-29), day(-28)} {
+		if strings.Contains(body, `id="day-`+gone+`"`) {
+			t.Errorf("%s shown; want only the newest 30 dates", gone)
+		}
+	}
+	mustContain(t, body, `id="day-`+day(-27)+`"`)
 }
 
 func TestOps_Days_LinkTheHashToTheExplorerWhenSet(t *testing.T) {
