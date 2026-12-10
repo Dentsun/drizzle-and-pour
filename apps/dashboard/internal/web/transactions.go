@@ -14,8 +14,9 @@ const transactionsPageSize = 50
 
 // transactionsState is the transactions page's choices: the filter (all, hold for holds only, done for postings only
 // or refunds) and the cursor where this page of postings starts ("" is the newest).
-// Path is where the list lives when it is not the Transactions page: a sub-account's page, which has no filter.
-type transactionsState struct{ Filter, Cursor, Path string }
+// Path is where the list lives when it is not the Transactions page: a sub-account's page, which has no filter. Notice is the
+// code of the notice that page shows (see noticeText); it stays in the page's own URL, so a poll does not drop it, and in no link.
+type transactionsState struct{ Filter, Cursor, Path, Notice string }
 
 func parseTransactionsState(q url.Values) transactionsState {
 	cursor := q.Get("cursor")
@@ -27,14 +28,17 @@ func parseTransactionsState(q url.Values) transactionsState {
 
 func (s transactionsState) url() string {
 	if s.Path != "" {
-		return link(s.Path, "cursor", s.Cursor)
+		return link(s.Path, "cursor", s.Cursor, "notice", s.Notice)
 	}
 	return link(transactionsPath, "filter", s.Filter, "cursor", s.Cursor)
 }
 func (s transactionsState) with(v string) string { s.Filter, s.Cursor = v, ""; return s.url() }
 
 // atCursor is the link to the page that starts at cursor.
-func (s transactionsState) atCursor(cursor string) string { s.Cursor = cursor; return s.url() }
+func (s transactionsState) atCursor(cursor string) string {
+	s.Cursor, s.Notice = cursor, ""
+	return s.url()
+}
 
 func (s transactionsState) shows(v ...string) bool {
 	return s.Filter == "all" || slices.Contains(v, s.Filter)

@@ -1,0 +1,47 @@
+package web
+
+// newSubaccountBody is the New sub-account page. It is a plain form post, not htmx: the answer is a redirect to the new
+// sub-account's page, which a swapped fragment could not show.
+templ newSubaccountBody(p newSubaccountPage) {
+	<div class="stack">
+		<div class="page-head">
+			<div>
+				<h1 class="t-title">New sub-account</h1>
+				<p class="lede">A sub-account has its own card and its own balance. Every sub-account comes with a card.</p>
+			</div>
+			<a id="cancel-new" class="link" href="/sub-accounts">Cancel</a>
+		</div>
+		<section class="panel">
+			<div class="panel-body">
+				<form id="new-subaccount-form" class="fields" method="post" action="/sub-accounts/new">
+					<input type="hidden" name="idem" value={ p.Idem }/>
+					<label class="field" for="new-name">
+						Name
+						<input id="new-name" name="name" value={ p.Name } maxlength="100" required autocomplete="off"/>
+					</label>
+					<label class="field" for="new-amount">
+						Opening amount in dollars (optional)
+						<input id="new-amount" name="amount" value={ p.Amount } inputmode="decimal" placeholder="25.00" autocomplete="off"/>
+						<span class="caption">Moved from your main balance once the sub-account exists.</span>
+					</label>
+					<label class="field" for="new-per-txn">
+						Limit per payment in dollars (optional)
+						<input id="new-per-txn" name="per_txn_limit" value={ p.PerTxn } inputmode="decimal" placeholder="500.00" autocomplete="off"/>
+						<span class="caption">Empty uses the default.</span>
+					</label>
+					<label class="field" for="new-daily">
+						Limit per day in dollars (optional)
+						<input id="new-daily" name="daily_limit" value={ p.Daily } inputmode="decimal" placeholder="2000.00" autocomplete="off"/>
+						<span class="caption">Empty uses the default.</span>
+					</label>
+					if p.Error != "" {
+						<p class="form-error" role="alert">{ p.Error }</p>
+					}
+					<div>
+						<button id="new-submit" class="btn btn-accent" type="submit">Create sub-account</button>
+					</div>
+				</form>
+			</div>
+		</section>
+	</div>
+}

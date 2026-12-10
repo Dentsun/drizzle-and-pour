@@ -168,3 +168,4 @@ a, button, input { transition: background-color 150ms ease-out, color 150ms ease
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+.notice-ok { color: var(--positive); }

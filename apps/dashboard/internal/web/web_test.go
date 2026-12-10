@@ -54,6 +54,9 @@ type fakeAccounts struct {
 	movements    map[string]movement // sub-account allocations and returns by path and Idempotency-Key
 	refuseMoves  bool                // answers every new movement 422 insufficient_funds
 	movesDown    bool                // answers every movement 503, as if the move never got a reply
+	creations    map[string]creation // sub-accounts created by reference; see createRoutes
+	createDown   bool                // answers every new sub-account 503, as if the create never got a reply
+	createRefuse bool                // answers every new sub-account 400 invalid_request
 	apiClients   []apiClient         // API clients by creation order; see apiClientRoutes
 	clientsDown  bool                // answers every new API client 503, as if the create never got a reply
 	listDown     bool                // answers the API-client list 503
@@ -76,6 +79,7 @@ func newFake() *fakeAccounts {
 		subActivity: map[string]string{},
 		email:       `,"email":"` + testEmail + `"`,
 		movements:   map[string]movement{},
+		creations:   map[string]creation{},
 	}
 }
 
@@ -252,6 +256,7 @@ func (f *fakeAccounts) handler() http.Handler {
 		}
 	})
 	f.movementRoutes(mux)
+	f.createRoutes(mux)
 	f.apiClientRoutes(mux)
 	return mux
 }

@@ -3,6 +3,13 @@ package web
 // subaccountBody is one sub-account's page. Its holds and postings are the Transactions page's panels.
 templ subaccountBody(p subaccountDetail) {
 	<div class="stack">
+		if p.Notice != "" {
+			if p.NoticeOK {
+				<p id="subaccount-notice" class="notice notice-ok" role="status">{ p.Notice }</p>
+			} else {
+				<p id="subaccount-notice" class="notice" role="alert">{ p.Notice }</p>
+			}
+		}
 		<div class="page-head">
 			<div>
 				<h1 class="t-title">{ p.Sub.Name }</h1>

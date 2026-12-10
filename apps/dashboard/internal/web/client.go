@@ -264,6 +264,31 @@ func (c *client) moveMoney(ctx context.Context, bearer, key, subaccountID, route
 	return c.call(ctx, http.MethodPost, "/v1/sub-accounts/"+url.PathEscape(subaccountID)+"/"+route, bearer, key, in, nil)
 }
 
+// newSubaccount is what the New sub-account form sends. A limit of 0 is left out, so accounts-api's default applies.
+type newSubaccount struct {
+	Name                    string
+	PerTxnMinor, DailyMinor int64
+}
+
+// createSubaccount creates a sub-account, and its card, under reference, which accounts-api keys on (it ignores an
+// Idempotency-Key): the same reference and body return the stored sub-account. It returns the new sub-account's ID and
+// decodes nothing else: the reply of the call that made it holds the card number, which the dashboard never shows or keeps.
+func (c *client) createSubaccount(ctx context.Context, bearer, accountID, reference string, in newSubaccount) (string, error) {
+	body := struct {
+		Name        string `json:"name"`
+		Reference   string `json:"reference"`
+		PerTxnMinor int64  `json:"per_txn_limit_minor,omitempty"`
+		DailyMinor  int64  `json:"daily_limit_minor,omitempty"`
+	}{in.Name, reference, in.PerTxnMinor, in.DailyMinor}
+	var out struct {
+		Subaccount struct {
+			ID string `json:"id"`
+		} `json:"subaccount"`
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/accounts/"+url.PathEscape(accountID)+"/sub-accounts", bearer, "", body, &out)
+	return out.Subaccount.ID, err
+}
+
 // bankTransfer is bank-sim's record of an inbound transfer; its webhook to accounts-api is what moves the balance.
 type bankTransfer struct {
 	ID        string `json:"id"`
