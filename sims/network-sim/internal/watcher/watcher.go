@@ -50,21 +50,25 @@ func New(pool *pgxpool.Pool, chain Chain, token, wallet common.Address, clk cloc
 	return &Watcher{pool: pool, q: db.New(pool), chain: chain, token: token, wallet: wallet, clock: clk}
 }
 
-// Run polls every interval until ctx ends. A failed poll is logged and tried again: the chain may not be up yet.
-func (w *Watcher) Run(ctx context.Context, every time.Duration) {
+// Run polls every interval until ctx ends, and after each poll runs each then step in order, each with its own
+// timeout: a step that acts on a settled day runs right after the poll that may have settled it. A failed poll or step
+// is logged and tried again on the next round: the chain may not be up yet.
+func (w *Watcher) Run(ctx context.Context, every time.Duration, then ...func(context.Context) error) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		pctx, cancel := context.WithTimeout(ctx, pollTimeout)
-		err := w.Poll(pctx)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			// A transport error's text holds the request URL, and a keyed RPC URL carries the key in its path.
-			var urlErr *url.Error
-			if errors.As(err, &urlErr) {
-				err = fmt.Errorf("chain unreachable: %s: %w", urlErr.Op, urlErr.Err)
+		for _, step := range append([]func(context.Context) error{w.Poll}, then...) {
+			sctx, cancel := context.WithTimeout(ctx, pollTimeout)
+			err := step(sctx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				// A transport error's text holds the request URL, and a keyed RPC URL carries the key in its path.
+				var urlErr *url.Error
+				if errors.As(err, &urlErr) {
+					err = fmt.Errorf("chain unreachable: %s: %w", urlErr.Op, urlErr.Err)
+				}
+				slog.Warn("network-sim: settlement watcher", "err", err)
 			}
-			slog.Warn("network-sim: settlement watcher", "err", err)
 		}
 		select {
 		case <-ctx.Done():

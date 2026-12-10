@@ -16,11 +16,13 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/Dentsun/drizzle-and-pour/platform/clock"
+	"github.com/Dentsun/drizzle-and-pour/platform/crashpoint"
 	"github.com/Dentsun/drizzle-and-pour/platform/iso8583"
 	"github.com/Dentsun/drizzle-and-pour/platform/otel"
 	"github.com/Dentsun/drizzle-and-pour/platform/pg"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/api"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/config"
+	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/payout"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/sim"
 	"github.com/Dentsun/drizzle-and-pour/sims/network-sim/internal/watcher"
 )
@@ -87,7 +89,20 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer chain.Close()
-	go watcher.New(pool, chain, common.HexToAddress(cfg.TokenAddress), common.HexToAddress(cfg.SettlementAddress), clk).Run(ctx, settlementPoll)
+	var afterPoll []func(context.Context) error
+	if cfg.SettlementKey != nil {
+		payer := payout.New(pool, chain, clk, payout.Options{
+			Token: common.HexToAddress(cfg.TokenAddress), ChainID: cfg.ChainID, Key: cfg.SettlementKey, Addresses: cfg.MerchantPayouts,
+		})
+		if cfg.CrashPoint == config.CrashAfterPayoutStore {
+			slog.Warn("network-sim: crash point set, the first payout stored exits the process before it is broadcast", "crash_point", cfg.CrashPoint, "marker", cfg.CrashMarker)
+			payer.AfterStore = crashpoint.Once(cfg.CrashPoint, cfg.CrashMarker, os.Exit)
+		}
+		afterPoll = append(afterPoll, payer.Tick)
+	} else {
+		slog.Info("network-sim: DRIZZLE_NETWORK_SIM_SETTLEMENT_KEY is unset, so merchant payouts are off")
+	}
+	go watcher.New(pool, chain, common.HexToAddress(cfg.TokenAddress), common.HexToAddress(cfg.SettlementAddress), clk).Run(ctx, settlementPoll, afterPoll...)
 	handler := api.New(s, pool, clk)
 	go handler.RunSweep(ctx, time.Minute)
 	srv := &http.Server{Addr: cfg.Addr, Handler: handler.Routes(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
